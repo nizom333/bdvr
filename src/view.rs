@@ -108,6 +108,8 @@ pub struct Land {
     pub base: String,
     pub rule: Rule,
     pub since: Option<Timestamp>,
+    /// Почему после «Влить» остановились снова; `None` — всё проверено.
+    pub why: Option<String>,
     /// Вернули с замечанием или согласились, но очередь поручение ещё не прочла.
     pub sent: bool,
 }
@@ -404,6 +406,7 @@ fn land(shot: &Shot, how: &How) -> Option<Land> {
         base: line(&past::road(shot, how).base),
         rule: held.rule,
         since: shot.stood,
+        why: held.why.as_deref().map(text),
         sent: false,
     })
 }

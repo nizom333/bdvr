@@ -1240,6 +1240,32 @@ mod tests {
     }
 
     #[test]
+    fn resume_is_refused_only_while_the_queue_stands_on_work_that_waits_for_the_merge() {
+        let (home, project, board) = repo("resume-table");
+        whole(&project, &board, &[]);
+        let _led = lead(&board);
+        let kept = digest::landing(&board).expect("доска").expect("запись");
+        let other = digest::Landing { name: "shop-x".into(), ..kept.clone() };
+        let stuck = || Some(Pause::Whole { error: "нет Docker".into() });
+        for (pause, landing, refused) in [
+            (stuck(), Some(&kept), true),
+            (stuck(), None, false),
+            (stuck(), Some(&other), false),
+            // Запись переживает «Вернуть с замечанием»: очередь уже занята доделкой.
+            (Some(Pause::User), Some(&kept), false),
+            (Some(Pause::NothingReady), Some(&kept), false),
+            (None, Some(&kept), false),
+        ] {
+            let mut queue = board.queue().expect("доска").expect("очередь");
+            queue.pause = pause.clone();
+            board.save(&queue).expect("очередь");
+            digest::set_landing(&board, landing).expect("запись");
+            let answer = perform(&home, &project, Act::Resume);
+            assert_eq!(answer.is_err(), refused, "{pause:?} {landing:?}: {answer:?}");
+        }
+    }
+
+    #[test]
     fn a_commit_to_the_shared_branch_is_shown_and_lands_after_reading() {
         let (home, project, board) = repo("own-commit");
         let old = whole(&project, &board, &[]);

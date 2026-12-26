@@ -41,7 +41,7 @@ function enter(e: KeyboardEvent) {
       </p>
     </div>
     <h3>{{ words.read.ask(land.title, land.base) }}</h3>
-    <p>{{ words.read.passed }}</p>
+    <p class="why">{{ land.why ?? words.read.passed }}</p>
     <Places v-if="shown.places.length" :places="shown.places" :words="words" @open="(file, from) => emit('changes', from, file)" />
     <form @submit.prevent="back">
       <textarea v-model="remark" rows="1" :placeholder="words.read.remarkWhole" :aria-label="words.read.remarkWhole" @keydown.enter="enter"></textarea>

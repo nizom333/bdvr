@@ -717,6 +717,11 @@ impl Eyes {
         let answer = world.demands();
         for (id, demand) in self.heard(world, "поручения", answer).unwrap_or_default() {
             match demand {
+                // Готовое ждёт «Влить», и встать очередь уже встала: своя пауза стёрла бы это ожидание, и
+                // «Продолжить» влила бы без него. Заменённой программе пауза нужна, чтобы выйти.
+                Demand::Pause if matches!(engine.queue().pause, Some(Pause::Whole { .. })) && !world.replaced() => {
+                    world.say(None, words::STANDS_ALREADY);
+                }
                 Demand::Pause => engine.pause(),
                 Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget, accept } => {
                     opt.parallel = parallel.map_or(opt.parallel, usize::from);

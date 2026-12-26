@@ -610,6 +610,9 @@ pub const NOBODY: &str = "очередь никто не ведёт";
 /// Пометка к причине остановки: вся строка [`OUTDATED`] рядом с ней не помещается.
 pub const OUTDATED_MARK: &str = "bdvr прежней версии";
 
+/// Ответ на паузу очереди, что стоит на готовом.
+pub const STANDS_ALREADY: &str = "очередь и так стоит: задачи сделаны, дальше решаете вы";
+
 pub const OUTDATED: &str = "очередь идёт на прежней версии bdvr. Перейти: bdvr pause, дождаться начатых, bdvr resume";
 
 pub const LEFT_FOR_NEW: &str = "программу заменили, очередь вышла: bdvr resume запустит новую версию";

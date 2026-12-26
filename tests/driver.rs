@@ -847,6 +847,23 @@ fn finished_set_is_checked_as_a_whole() {
     assert_eq!(w.launches, 1);
 }
 
+/// Своя пауза стёрла бы ожидание «Влить», и «Продолжить» влила бы без него.
+#[test]
+fn a_pause_does_not_replace_the_wait_for_a_word_about_the_whole() {
+    for replaced in [false, true] {
+        let mut w = Fake::new(&[Plan::Ready]);
+        w.ends = vec![End::Stuck("влейте сами".into())];
+        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+        driver::run(&mut engine, &mut w, OPT).unwrap();
+        w.replaced = replaced;
+        w.demands.push((1, Demand::Pause));
+        driver::run(&mut engine, &mut w, OPT).unwrap();
+        // На новую версию переходят паузой: такая очередь кончится сразу, и продолжат её из терминала.
+        let left = if replaced { Pause::User } else { Pause::Whole { error: "влейте сами".into() } };
+        assert_eq!(engine.queue().pause, Some(left), "{replaced}");
+    }
+}
+
 /// Приёмка в конце эпика открыла сделанную задачу снова: вторая её сессия тоже не нужна после сдачи.
 #[test]
 fn a_task_done_again_has_its_second_session_closed() {

@@ -3801,6 +3801,35 @@ fn an_urgent_fix_waits_for_a_look_and_lands_in_both_branches() {
     assert_eq!(released.unwrap().code(), Some(1), "недоделанное из develop не выпущено");
 }
 
+/// «Продолжить» в окне закрыта, пока на доске есть эта запись.
+#[test]
+fn work_already_shown_waits_for_the_merge_button_again_after_a_failed_run() {
+    let s = Stand::new("shown_again");
+    s.file("project/.bdv/config.json", r#"{"git":{"land":"ask"}}"#);
+    s.git(&["add", ".bdv/config.json"]);
+    s.git(&["commit", "-qm", "настройки"]);
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file("tasks.json", EPIC);
+    stands(&s, &["run", "--epic", "shop-5"], "Сначала посмотрите сами");
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let held = || bdvr::digest::landing(&board).unwrap();
+    assert_eq!(held().expect("ждёт").why, None);
+
+    s.git(&["switch", "-q", "shop-5-integration"]);
+    s.file("project/shop-6.txt", "поправлено\n");
+    stands(&s, &["resume"], "незакоммиченные правки");
+    let again = held().expect("после ошибки ждёт снова");
+    assert!(again.why.is_some_and(|why| why.contains("shop-6.txt")));
+
+    s.git(&["commit", "-qam", "своё"]);
+    let out = s.run(&["resume"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(s.git(&["show", "develop:shop-6.txt"]), "поправлено\n");
+    assert_eq!(held(), None, "влито");
+}
+
 /// Статусы задач своего хранилища по ID.
 fn statuses(store: &Store) -> Vec<(String, String)> {
     store.list().unwrap().into_iter().map(|x| (x.id, x.status.name().to_owned())).collect()

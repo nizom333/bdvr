@@ -321,6 +321,8 @@ export interface Land {
   base: string
   rule: 'ask' | 'risky'
   since: string | null
+  /** Почему после «Влить» остановились снова; `null` — всё проверено. */
+  why: string | null
 }
 
 /** Разница перед слиянием — `src/diff.rs`. */

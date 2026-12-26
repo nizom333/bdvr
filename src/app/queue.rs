@@ -1317,8 +1317,6 @@ impl Real {
 
     pub(crate) fn start_whole(&mut self, work: Work) -> Result<End> {
         let ending = self.ending(work)?;
-        // Новый прогон — прежней остановки больше нет.
-        digest::set_landing(&self.board, None)?;
         // Прошлый раз оборвался, уже убрав ветку: проверять нечего, а закрыть могли не успеть.
         if ending.is_tidied()? && digest::landed_since(&self.board, &ending.name, ending.queue)? {
             return self.finish_whole(Whole::Passed);
@@ -1613,6 +1611,14 @@ impl Real {
         settings::find("retro.every").ok().and_then(|e| settings::resolve(e, &files).0.int()).unwrap_or_default()
     }
 
+    /// Очередь встала на готовом: записывает, ждёт ли оно «Влить».
+    fn hold_landing(&self, why: Option<String>) -> Result<()> {
+        let ending = self.ending(self.work.clone().context("общей ветки нет")?)?;
+        let held = ending.awaits()?;
+        let held = held.map(|(range, rule)| digest::Landing { name: ending.name.clone(), range, rule, why });
+        digest::set_landing(&self.board, held.as_ref())
+    }
+
     /// Закрывает готовое, а о том, что исправит агент, заводит задачу: её возьмёт эта же очередь.
     pub(crate) fn finish_whole(&mut self, whole: Whole) -> Result<End> {
         let work = self.work.clone().context("общей ветки нет")?;
@@ -1682,10 +1688,8 @@ impl Real {
                 let late = words::late(minutes, "checks.final_minutes");
                 return Ok(End::Stuck(format!("полный прогон {late}. Вывод: {log}")));
             }
-            Whole::Read { places, code, range } => {
+            Whole::Read { places, code, .. } => {
                 ending.shown(code)?;
-                let held = digest::Landing { name: ending.name.clone(), range, rule: digest::Rule::Risky };
-                digest::set_landing(&self.board, Some(&held))?;
                 let base = ending.work.base.as_deref().unwrap_or(setup::BASE);
                 return Ok(End::Stuck(words::read_first(&places, base, &ending.work.into)));
             }
@@ -1694,13 +1698,7 @@ impl Real {
                 return Ok(End::Stuck(words::git_changed_whole(&what)));
             }
             Whole::Own { what, handed } => {
-                // С pull request вливает сервер: кнопки у человека нет.
-                let ask = (ending.flow.land == Land::Ask).then(|| handed.range().clone());
                 ending.hand(handed)?;
-                if let Some(range) = ask {
-                    let held = digest::Landing { name: ending.name.clone(), range, rule: digest::Rule::Ask };
-                    digest::set_landing(&self.board, Some(&held))?;
-                }
                 return Ok(End::Stuck(what));
             }
             Whole::Half { from, to, why } => return Ok(End::Stuck(words::half_landed(&from, &to, &why))),
@@ -2479,6 +2477,14 @@ impl World for Real {
     fn end(&mut self) -> End {
         // Без общей ветки целое — это папка человека: проверка и ревью в ней за ним.
         let Some(work) = self.work.clone() else { return End::Done };
+        let first = match &self.whole {
+            Final::Over(whole, _) => match whole.as_ref() {
+                Ok(Whole::Read { .. }) => true,
+                Ok(Whole::Own { handed, .. }) => handed.is_first(),
+                _ => false,
+            },
+            _ => false,
+        };
         let next = match std::mem::take(&mut self.whole) {
             Final::Ahead => self.start_whole(work),
             Final::Goes => {
@@ -2497,7 +2503,19 @@ impl World for Real {
             }
             Final::Over(whole, _) => (*whole).and_then(|w| self.finish_whole(w)),
         };
-        next.unwrap_or_else(|e| End::Stuck(format!("{e:#}")))
+        let first = first && next.is_ok();
+        let end = next.unwrap_or_else(|e| End::Stuck(format!("{e:#}")));
+        // Прежнюю запись меняет только новый конец: не записалось — окно пусть лучше спросит лишний раз, чем вольёт
+        // без спроса.
+        let kept = match &end {
+            End::Stuck(why) => self.hold_landing((!first).then(|| why.clone())),
+            End::Done => digest::set_landing(&self.board, None),
+            End::Running | End::More => Ok(()),
+        };
+        if let Err(e) = kept {
+            self.say(None, &format!("не записать, ждёт ли готовое слова человека: {e:#}"));
+        }
+        end
     }
 
     fn chosen(&self, is: &Issue, session: &str) -> Option<String> {

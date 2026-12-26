@@ -519,7 +519,7 @@ function held(): Screen {
 function land(): Screen {
   const base = screen(track('you'), {})
   return {
-    view: { ...base.view, now: [], land: { id: 'shop-pay', title: 'Оплата картой', base: 'develop', rule: 'ask', since: at('14:08') } },
+    view: { ...base.view, now: [], land: { id: 'shop-pay', title: 'Оплата картой', base: 'develop', rule: 'ask', since: at('14:08'), why: null } },
     cards: {},
     first: 'shop-pay',
     review: {

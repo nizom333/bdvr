@@ -111,6 +111,13 @@ fn a_branch_with_a_key_is_told_until_it_goes_to_the_server() {
 }
 
 #[test]
+fn a_wait_for_the_merge_written_by_the_former_program_is_read() {
+    let old = r#"{"name":"shop","range":["a","b"],"rule":"ask"}"#;
+    let held: digest::Landing = serde_json::from_str(old).unwrap();
+    assert_eq!((held.name.as_str(), held.why), ("shop", None));
+}
+
+#[test]
 fn what_stands_names_the_command_that_moves_it() {
     let dir = TempDir::new().unwrap();
     let board = open(&dir);

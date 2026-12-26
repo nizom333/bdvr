@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::accept::{self, Check, Prints};
 use crate::board::Flaky;
 use crate::config::{self, Personal, Stamp};
+use crate::digest;
 use crate::environ;
 use crate::finish::{self, Accepted, Accepting, CHECK, CHECK_TAIL, Flaw, Outside, Proof};
 use crate::flow::{Flow, Land, Push};
@@ -95,6 +96,11 @@ impl Handed {
     /// Основная ветка и общая, как их отдали человеку.
     pub fn range(&self) -> &Range {
         &self.range
+    }
+
+    /// Это первый показ готового, а не новость о том, что человек уже смотрел.
+    pub fn is_first(&self) -> bool {
+        self.there.is_none()
     }
 }
 
@@ -1178,24 +1184,12 @@ impl Ending {
         if self.is_bare() || self.seen() {
             return Ok(None);
         }
-        let past = self.past();
-        let paths = self.work.risky(tips)?.into_iter().map(|place| Place { place, why: words::RISKY_PATH.into() });
-        // Совет ревью точнее метки, а метка — пути: об одном файле говорим один раз.
-        let mut places: Vec<Place> = past.read.clone();
-        for p in self.risky.iter().cloned().chain(paths) {
-            if !places.iter().any(|known| file(&known.place) == file(&p.place)) {
-                places.push(p);
-            }
-        }
+        let (places, code) = self.places(tips)?;
         if places.is_empty() {
             return Ok(None);
         }
         // Согласие — на то, что показали: другой код в тех же местах показывают снова.
-        let mut code = String::new();
-        for p in &places {
-            code += &self.work.entry(&tips.task, file(&p.place))?;
-        }
-        if past.shown.as_ref() == Some(&code) {
+        if self.past().shown.as_ref() == Some(&code) {
             return Ok(None);
         }
         out.look(&places, (tips.into.clone(), tips.task.clone()));
@@ -1206,6 +1200,55 @@ impl Ending {
         out.say(&words::read_places(&places));
         self.shown(code)?;
         Ok(None)
+    }
+
+    /// Рискованные места и какой в них код.
+    fn places(&self, tips: &Tips) -> Result<(Vec<Place>, String)> {
+        let paths = self.work.risky(tips)?.into_iter().map(|place| Place { place, why: words::RISKY_PATH.into() });
+        // Совет ревью точнее метки, а метка — пути: об одном файле говорим один раз.
+        let mut places = self.past().read;
+        for p in self.risky.iter().cloned().chain(paths) {
+            if !places.iter().any(|known| file(&known.place) == file(&p.place)) {
+                places.push(p);
+            }
+        }
+        let mut code = String::new();
+        for p in &places {
+            code += &self.work.entry(&tips.task, file(&p.place))?;
+        }
+        Ok((places, code))
+    }
+
+    /// Влил бы следующий прогон без нового показа: готовое человеку уже отдавали. Тогда очередь, на чём бы ни
+    /// остановилась, ждёт «Влить», а не «Продолжить»: в общую ветку могли докоммитить.
+    pub fn awaits(&self) -> Result<Option<(Range, digest::Rule)>> {
+        let Some(base) = self.work.base.as_deref().filter(|_| !self.is_bare()) else { return Ok(None) };
+        let into = self.work.commit(base)?;
+        let tip = match self.past().handed {
+            _ if self.work.has(&self.work.into)? => self.work.tip()?,
+            Some(handed) => handed.range.1,
+            None => return Ok(None),
+        };
+        // Влитое уже не ждёт: дальше только закрыть или перенести в рабочую ветку.
+        if self.work.spent(&tip)? {
+            return Ok(None);
+        }
+        let rule = match self.flow.land {
+            Land::Pr => None,
+            Land::Ask => self.seen().then_some(digest::Rule::Ask),
+            Land::Auto if self.accept_changes => None,
+            Land::Auto => {
+                let waits = match self.work.joined(&tip)? {
+                    Ok(tips) => {
+                        let (places, code) = self.places(&tips)?;
+                        !places.is_empty() && (self.seen() || self.past().shown == Some(code))
+                    }
+                    Err(_) => self.seen(),
+                };
+                waits.then_some(digest::Rule::Risky)
+            }
+        };
+        Ok(rule.map(|rule| ((into, tip), rule)))
     }
 
     /// Человеку показали эти настройки git, личный файл или приёмочные проверки: очередь продолжат — значит, он согласен.

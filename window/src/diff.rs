@@ -439,7 +439,7 @@ pub(crate) mod tests {
         git(project, &["branch", "-f", "shop-e-integration", "a"]);
         let range = (git(project, &["rev-parse", "develop"]), git(project, &["rev-parse", "a"]));
         let tip = range.1.clone();
-        let held = digest::Landing { name: "shop-e".into(), range, rule: digest::Rule::Ask };
+        let held = digest::Landing { name: "shop-e".into(), range, rule: digest::Rule::Ask, why: None };
         digest::set_landing(board, Some(&held)).expect("запись");
         let places = advised.iter().map(|(place, why)| Place { place: (*place).into(), why: (*why).into() }).collect();
         let look = digest::Look { at: Timestamp::UNIX_EPOCH, name: "shop-e".into(), places, range: Default::default() };

@@ -1067,7 +1067,8 @@ fn a_whole_waiting_for_the_word_is_offered_to_land_only_while_the_queue_stands_o
     let queue = shot.queue.as_mut().unwrap();
     queue.target = Target::Epic("shop".into());
     queue.pause = Some(Pause::Whole { error: "влейте сами".into() });
-    let held = |name: &str| Some(Landing { name: name.into(), range: ("a".into(), "b".into()), rule: Rule::Ask });
+    let held =
+        |name: &str| Some(Landing { name: name.into(), range: ("a".into(), "b".into()), rule: Rule::Ask, why: None });
     let land = |shot: &Shot| View::of(shot, t(30)).land;
 
     assert_eq!(land(&shot), None, "записи нет");
@@ -1076,6 +1077,9 @@ fn a_whole_waiting_for_the_word_is_offered_to_land_only_while_the_queue_stands_o
     shot.landing = held("shop");
     let found = land(&shot).expect("эпик ждёт");
     assert_eq!((found.id.as_str(), found.rule, found.since), ("shop", Rule::Ask, Some(t(20))));
+    assert_eq!(found.why, None, "остановились впервые: всё проверено");
+    shot.landing.as_mut().unwrap().why = Some("закоммитьте\n\u{1b}[2Jpay.rs".into());
+    assert_eq!(land(&shot).unwrap().why.as_deref(), Some("закоммитьте\n[2Jpay.rs"));
     shot.queue.as_mut().unwrap().pause = None;
     assert_eq!(land(&shot), None, "очередь идёт дальше: согласие уже дано");
 }

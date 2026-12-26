@@ -4,7 +4,8 @@ import { expect, test } from 'vitest'
 import type { Core, Demand, Review } from '../core'
 import { ru } from '../words'
 import Changes from './default/read/Changes.vue'
-import { useReview } from './default/read/review'
+import LandCard from './default/read/LandCard.vue'
+import { useReview, type Shown } from './default/read/review'
 
 const review = (read: boolean, editor: string | null): Review => ({
   tip: 'abc',
@@ -54,4 +55,18 @@ test('код из файла показан текстом, а без редак
   expect(button(ru.read.open('PhpStorm'))).toBeUndefined()
   expect(page.findAll('button').some((b) => b.text().startsWith('Открыть'))).toBe(false)
   page.unmount()
+})
+
+test('карточка эпика называет, почему после «Влить» остановились снова', () => {
+  const card = (why: string | null) =>
+    mount(LandCard, {
+      props: {
+        land: { id: 'e', title: 'Оплата', base: 'develop', rule: 'ask', since: null, why },
+        shown: { places: [], unread: 0, trouble: '', review: null } as unknown as Shown,
+        words: ru, core: {} as Core, path: '/p', busy: false, trouble: '',
+      },
+    }).text()
+  expect(card(null)).toContain(ru.read.passed)
+  expect(card('закоммитьте pay.php')).toContain('закоммитьте pay.php')
+  expect(card('закоммитьте pay.php')).not.toContain(ru.read.passed)
 })

@@ -13,6 +13,7 @@ use anyhow::{Result, bail};
 use bdvr::accept::{self, Added, Prints};
 use bdvr::board::Flaky;
 use bdvr::config::{Personal, Stamp};
+use bdvr::digest::Rule;
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::Words;
 use bdvr::finish::{self, Finish, Flaw, Outside, Proof, Times};
@@ -4693,6 +4694,57 @@ fn changes_the_person_forgot_to_commit_stop_the_landing() {
     git(&p.main(), &["commit", "-qam", "своё"]);
     assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
     assert_eq!(git(&p.main(), &["show", "develop:b.txt"]), "поправлено");
+}
+
+/// Что ответит следующий прогон без нового показа, то и ждёт «Влить»: строка таблицы — одно сочетание условий.
+#[test]
+fn work_already_shown_waits_for_the_merge_button_whatever_stopped_the_queue() {
+    let rule = |ending: &Ending| ending.awaits().unwrap().map(|(_, rule)| rule);
+    let p = Project::online();
+    p.shared(&[("src/auth.rs", "1\n")]);
+    let ask = p.flowing(Land::Ask, Push::None);
+    assert_eq!(rule(&ask), None, "ещё не показывали: прогон покажет сам");
+    p.handed(&ask);
+    let old = p.here("rel");
+    assert_eq!(ask.awaits().unwrap(), Some(((p.here("develop"), old.clone()), Rule::Ask)));
+
+    p.shared(&[("src/auth.rs", "2\n")]);
+    let now = (p.here("develop"), p.here("rel"));
+    assert_eq!(ask.awaits().unwrap(), Some((now, Rule::Ask)), "докоммитили после показа");
+    let with = |change: &dyn Fn(&mut Ending)| {
+        let mut other = ask.clone();
+        change(&mut other);
+        rule(&other)
+    };
+    assert_eq!(with(&|e| e.merged.push("2".into())), None, "новую работу очереди покажут");
+    assert_eq!(with(&|e| e.queue = "2026-12-24T10:00:00Z".parse().unwrap()), None, "другая очередь покажет сама");
+    assert_eq!(with(&|e| e.flow.land = Land::Pr), None, "вливает сервер");
+    assert_eq!(with(&|e| e.work.base = None), None, "вливать некуда");
+    assert_eq!(with(&|e| e.flow.land = Land::Auto), Some(Rule::Risky), "правило сменили, а место рискованное");
+    let trusting = |e: &mut Ending| (e.flow.land, e.accept_changes) = (Land::Auto, true);
+    assert_eq!(with(&trusting), None, "человек велел не спрашивать");
+
+    git(&p.main(), &["branch", "-D", "rel"]);
+    assert_eq!(ask.awaits().unwrap(), Some(((p.here("develop"), old.clone()), Rule::Ask)), "ветку удалили");
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    git(&p.main(), &["merge", "-q", "--no-ff", "-m", "сам", &old]);
+    assert_eq!(rule(&ask), None, "уже влито");
+}
+
+#[test]
+fn risky_code_already_shown_waits_for_the_merge_button_until_it_changes() {
+    let p = Project::online();
+    p.shared(&[("src/auth.rs", "1\n")]);
+    let ending = p.flowing(Land::Auto, Push::None);
+    let rule = || ending.awaits().unwrap().map(|(_, rule)| rule);
+    assert_eq!(rule(), None, "ещё не показывали");
+    let Whole::Read { code, .. } = ending.run(&p).unwrap() else { panic!("влито без человека") };
+    ending.shown(code).unwrap();
+    assert_eq!(rule(), Some(Rule::Risky));
+    p.shared(&[("b.txt", "2\n")]);
+    assert_eq!(rule(), Some(Rule::Risky), "рискованное место прежнее: прогон о нём не спросит");
+    p.shared(&[("src/auth.rs", "2\n")]);
+    assert_eq!(rule(), None, "изменилось: прогон покажет снова");
 }
 
 #[test]

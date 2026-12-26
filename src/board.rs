@@ -114,6 +114,9 @@ pub struct Plan {
     pub parallel: u8,
     /// Не звать: то же, что выбор «только в беде».
     pub accept: bool,
+    /// «Звать меня: всегда».
+    #[serde(default)]
+    pub always: bool,
 }
 
 /// Поручение человека очереди.
@@ -153,6 +156,8 @@ pub enum Demand {
     /// паузу не снимает.
     Call {
         accept: bool,
+        #[serde(default)]
+        always: bool,
     },
     /// Вернуть отложенную задачу.
     Retry {

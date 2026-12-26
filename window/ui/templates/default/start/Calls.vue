@@ -3,18 +3,19 @@ import { computed } from 'vue'
 import { moment, type Start } from '../../../core'
 import type { Words } from '../../../words'
 import { clock } from '../queue/clock'
+import { levelOf, type Level } from './level'
 
 /** «Звать меня»: у каждой карточки свой прогноз при выбранном числе задач сразу. */
 const { words, start, now, parallel } = defineProps<{ words: Words; start: Start; now: number; parallel: number }>()
-const accept = defineModel<boolean>('accept', { required: true })
+const level = defineModel<Level>('level', { required: true })
 
 const cards = computed(() =>
-  [true, false].map((value) => {
-    const found = start.variants.find((v) => v.parallel === parallel && v.accept === value)?.forecast
+  (['trouble', 'important', 'always'] as const).map((value) => {
+    const found = start.variants.find((v) => v.parallel === parallel && levelOf(v) === value)?.forecast
     const t = words.start
     return {
       value,
-      name: value ? t.cards.trouble : t.cards.important,
+      name: t.cards[value],
       said: !found ? '' : found.person.length ? t.calls(found.person.length) : t.never,
       end: found?.end ? clock(moment(found.end, now), words) : '—',
     }
@@ -25,8 +26,8 @@ const cards = computed(() =>
 <template>
   <div class="calls" role="radiogroup" :aria-label="words.callMe">
     <h2 aria-hidden="true">{{ words.callMe }}</h2>
-    <button v-for="card in cards" :key="`${card.value}`" type="button" role="radio" :aria-checked="accept === card.value" @click="accept = card.value">
-      <span class="name">{{ card.name }}<i :class="{ none: card.value }" aria-hidden="true"></i></span>
+    <button v-for="card in cards" :key="card.value" type="button" role="radio" :aria-checked="level === card.value" @click="level = card.value">
+      <span class="name">{{ card.name }}<i :class="card.value" aria-hidden="true"></i></span>
       <b>{{ card.end }}</b>
       <span>{{ card.said }}</span>
       <span class="into">{{ words.start.into(start.view.road.base) }}</span>
@@ -71,7 +72,7 @@ button:first-of-type {
   border-radius: 12px 4px 4px 12px;
 }
 
-button:nth-of-type(2) {
+button:nth-of-type(3) {
   border-radius: 4px 12px 12px 4px;
 }
 
@@ -97,7 +98,12 @@ i {
   background: var(--you);
 }
 
-i.none {
+i.always {
+  margin-right: 10px;
+  box-shadow: 5px 0 var(--you), 10px 0 var(--you);
+}
+
+i.trouble {
   width: 9px;
   height: 2px;
   margin-bottom: 4px;

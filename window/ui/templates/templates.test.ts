@@ -11,7 +11,7 @@ const view: View = {
   running: true,
   paused: false,
   resume: null,
-  accept: false,
+  accept: false, always: false,
   road: { epic: true, base: 'develop', live: null, stops: [], branch: null },
   unreleased: [], version: null, land: null,
   card: null,
@@ -113,7 +113,7 @@ const tasks = Array.from({ length: 2000 }, (_, i) => ({
   depth: 0,
   program: false,
   step: null,
-  steps: [], waits_for: [], risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false,
+  steps: [], waits_for: [], risky: false, bug: false, stop: false, mode: 'auto' as const, own: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false,
 }))
 const many: View = { ...view, progress: null, sections: [{ mark: 'ready', name: 'Можно начать', count: 2000, rows: tasks }] }
 
@@ -183,7 +183,7 @@ const card: Card = {
   model: 'opus-5-5',
   planned: { model: null, effort: null },
   started: true,
-  stop: false,
+  stop: false, mode: 'auto' as const, own: false,
   tokens: null,
   report: null,
   changes: null,
@@ -414,13 +414,14 @@ test('«Звать меня» уходит поручением, а отказ �
   await press(`${choice}:first-of-type`)
 
   expect(trouble!.text()).toBe(ru.calls.trouble)
-  expect(asked).toEqual([{ do: 'call', accept: true }])
+  await press(`${choice}:last-of-type`)
+  expect(asked).toEqual([{ do: 'call', accept: true, always: false }, { do: 'call', accept: false, always: true }])
   expect(page.text()).toContain(ru.refusals.no_review())
 })
 
 test('назад и вперёд возвращают раздел, а инспектор убирается кнопкой', async () => {
   const shot = stepping(['code', 'merge'], view.road)
-  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, risky: false, criteria: [], after: [], before: [], words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, planned: { model: null, effort: null }, started: true, stop: false, tokens: null, report: null, changes: null, time: null, events: [], doing: [] }
+  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, risky: false, criteria: [], after: [], before: [], words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, planned: { model: null, effort: null }, started: true, stop: false, mode: 'auto' as const, own: false, tokens: null, report: null, changes: null, time: null, events: [], doing: [] }
   const { page, press } = await driven({ ...shot, card })
   const title = () => page.find('h1').text()
   const nav = (label: string) => `button[aria-label="${label}"]`

@@ -55,6 +55,11 @@ li.you {
   color: var(--you-on);
 }
 
+li.mine {
+  border-color: var(--you);
+  background: var(--you-soft);
+}
+
 li.selected {
   border-color: var(--text);
   outline: 1px solid var(--text);

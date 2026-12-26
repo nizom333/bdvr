@@ -6,10 +6,10 @@ import { templates } from '.'
 
 const row = (n: string, title: string, more: Partial<Row> = {}): Row => ({
   id: `shop-${n}`, number: n, title, mark: 'ready', words: '', complexity: null, depth: 0, program: false, step: null, steps: [], waits_for: [],
-  risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false, ...more,
+  risky: false, bug: false, stop: false, mode: 'auto', own: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false, ...more,
 })
 const view: View = {
-  project: 'shop', running: false, paused: false, resume: null, accept: false, road: { epic: false, base: 'develop', live: null, stops: [], branch: null },
+  project: 'shop', running: false, paused: false, resume: null, accept: false, always: false, road: { epic: false, base: 'develop', live: null, stops: [], branch: null },
   edited: 0,
   unreleased: [], version: null, land: null, card: null, reading: false, progress: null, now: [], queue: [], five_hours: null, week: null, troubles: [], places: [],
   asked: [], forecast: null, next: [], chain: false,
@@ -96,7 +96,7 @@ test('действия уходят разом в порядке щелчков,
   await panel().find('form').trigger('submit')
   await flushPromises()
   const issues = ['shop-53', 'shop-41']
-  expect(asked).toEqual([{ do: 'mode', issues, stop: true }, { do: 'group', issues, name: 'rel' }])
+  expect(asked).toEqual([{ do: 'mode', issues, mode: 'stop' }, { do: 'group', issues, name: 'rel' }])
 
   await click(0)
   await click(1, { metaKey: true })
@@ -145,7 +145,7 @@ test('щелчок открывает инспектор: у неначатой 
   const card: View['card'] = {
     id: 'shop-52', number: '52', title: 'Картинки', mark: 'waits', program: false, complexity: 'medium', risky: false,
     criteria: ['Страница легче 1 МБ'], after: ['41'], before: ['53'], words: 'после задачи 41', step: null, time_here: null, ask: null,
-    sent: false, session: null, model: null, planned: { model: null, effort: null }, started: false, stop: false, tokens: null,
+    sent: false, session: null, model: null, planned: { model: null, effort: null }, started: false, stop: false, mode: 'auto', own: false, tokens: null,
     report: null, changes: null, time: null, events: [], doing: [],
   }
   page.unmount()

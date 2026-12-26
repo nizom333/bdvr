@@ -740,7 +740,8 @@ impl Eyes {
                     engine.reorder(issues);
                     world.say(None, words::REORDERED);
                 }
-                Demand::Call { accept } => {
+                Demand::Call { accept, always } => {
+                    engine.call_always(always);
                     if accept {
                         engine.accept_cuts();
                     }

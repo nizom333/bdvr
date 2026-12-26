@@ -55,6 +55,7 @@ const count = computed(() => {
           v-for="task in view.now"
           :key="task.id"
           :task="task"
+          :mine="view.queue.find((r) => r.id === task.id)?.mine"
           :words="words"
           :number="number(task.id)"
           :ahead="ahead(task.id, task.program)"

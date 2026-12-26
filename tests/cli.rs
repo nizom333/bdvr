@@ -4010,7 +4010,7 @@ fn a_planned_start_is_taken_by_the_leader_or_by_the_next_run() {
     s.file("tasks.json", tasks);
     let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
     let at = Timestamp::now() + Duration::from_secs(3600);
-    let plan = Plan { target: Target::Group("search".into()), at: Some(at), parallel: 2, accept: false };
+    let plan = Plan { target: Target::Group("search".into()), at: Some(at), parallel: 2, accept: false, always: false };
     board.set_plan(Some(&plan)).unwrap();
 
     let out = s.run(&["run", "--group", "rel"]);
@@ -4269,4 +4269,18 @@ fn an_agent_goes_on_in_the_copy_where_the_person_wrote() {
     assert!(out.contains("запущена") && out.contains("влить разрешаете вы"), "{out}");
     assert_eq!(fs::read_to_string(at.join("shop-1.txt")).unwrap(), "всё моё\nshop-1\n");
     assert!(!s.run(&["mine", "shop-1", "--agent"]).status.success(), "код писал уже агент");
+}
+
+#[test]
+fn a_task_marked_as_mine_waits_for_the_person_until_it_is_given_back() {
+    let s = Stand::new("mine_marked");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","mode:mine"]}]"#);
+    let run = s.command(&["run", "--group", "rel"]).stdout(Stdio::piped()).spawn().unwrap();
+    s.until(&["log"], "пишите код здесь");
+
+    assert!(s.run(&["mine", "shop-1", "--agent"]).status.success());
+
+    let out = text(&run.wait_with_output().unwrap());
+    assert!(out.contains("запущена"), "{out}");
+    assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("mode:mine"));
 }

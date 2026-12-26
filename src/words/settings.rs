@@ -476,7 +476,10 @@ pub fn changed(key: &str, was: &Value, now: &Value) -> String {
 }
 
 /// Строка ленты: в окне поменяли «Звать меня».
-pub fn called(accept: bool) -> &'static str {
+pub fn called(accept: bool, always: bool) -> &'static str {
+    if always {
+        return "звать меня: всегда — каждая задача покажет план и встанет перед слиянием";
+    }
     if accept {
         "«Звать меня»: только в беде"
     } else {

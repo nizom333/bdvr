@@ -4,6 +4,7 @@ import type { View } from '../../core'
 import type { Words } from '../../words'
 import Icon from './Icon.vue'
 import { icon, stepName, walk } from './walk'
+import { showsPlan } from './inspector/modes'
 
 const { view, words, selected } = defineProps<{ view: View; words: Words; selected: string }>()
 
@@ -12,6 +13,8 @@ const said = computed(() => {
   const row = path.value?.row
   if (!row) return ''
   const asks = view.card?.id === row.id && view.card.ask?.answers
+  if (row.mine) return words.yoursLine
+  if (showsPlan(row)) return words.planReady
   if (asks && view.running && row.mark === 'yours') return words.askedAndWaits
   return row.words && `${row.words[0]!.toLocaleUpperCase()}${row.words.slice(1)}.`
 })

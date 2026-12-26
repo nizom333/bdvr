@@ -2698,6 +2698,9 @@ fn mode_puts_one_label_and_refuses_what_it_cannot_lead() {
         assert!(out.status.success(), "{}", text(&out));
         assert_eq!(labels(), want, "{mode}");
     }
+    // «Сама» — своё слово задачи: «звать меня всегда» её не останавливает.
+    let all = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(all.lines().next().unwrap().contains("mode:auto"), "{all}");
     for (id, why) in [("shop-2", "уже закрыта"), ("shop-5", "эпик")] {
         let out = s.run(&["mode", "steps", "shop-1", id]);
         assert!(!out.status.success() && text(&out).contains(why), "{}", text(&out));

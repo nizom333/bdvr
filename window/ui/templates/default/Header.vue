@@ -51,10 +51,11 @@ const state = computed(() => {
 const calls = computed(() => [
   { value: 'trouble', label: words.calls.trouble, bars: 0 },
   { value: 'important', label: words.calls.important, bars: 1 },
+  { value: 'always', label: words.calls.always, bars: 3 },
 ])
-const called = computed(() => (view.accept ? 'trouble' : 'important'))
+const called = computed(() => (view.always ? 'always' : view.accept ? 'trouble' : 'important'))
 function call(value: string) {
-  if (value !== called.value) emit('act', { do: 'call', accept: value === 'trouble' })
+  if (value !== called.value) emit('act', { do: 'call', accept: value === 'trouble', always: value === 'always' })
 }
 
 const trail = computed<Button[]>(() => [

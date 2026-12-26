@@ -33,12 +33,15 @@ pub struct Start {
     pub command: Option<String>,
     pub parallel: u8,
     pub accept: bool,
+    /// «Звать меня: всегда».
+    pub always: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Variant {
     pub parallel: u8,
     pub accept: bool,
+    pub always: bool,
     pub forecast: Option<Forecast>,
 }
 
@@ -78,6 +81,7 @@ pub fn start(shot: &mut Shot, target: &Target, at: Option<Timestamp>, now: Times
     let mut how = shot.how.as_ref().unwrap_or(&shot.settled).clone();
     let parallel = plan.as_ref().map_or(how.parallel, |p| p.parallel).clamp(1, 3);
     let accept = plan.as_ref().map_or_else(|| how.accepts(), |p| p.accept);
+    let always = plan.as_ref().map_or(how.always, |p| p.always);
     (how.branch, how.ask) = (None, false);
 
     let mut queue = Queue::new(target.clone(), now);
@@ -89,13 +93,13 @@ pub fn start(shot: &mut Shot, target: &Target, at: Option<Timestamp>, now: Times
     let mut variants = Vec::new();
     let mut shown = None;
     for n in 1..=3 {
-        for called in [false, true] {
+        for (called, every) in [(true, false), (false, false), (false, true)] {
             let mut how = how.clone();
-            (how.parallel, how.called, how.accept_changes) = (n, Some(called), called);
+            (how.parallel, how.called, how.accept_changes, how.always) = (n, Some(called), called, every);
             shot.how = Some(how);
             let mut view = View::of(shot, now);
-            variants.push(Variant { parallel: n, accept: called, forecast: view.forecast.take() });
-            if (n, called) == (parallel, accept) {
+            variants.push(Variant { parallel: n, accept: called, always: every, forecast: view.forecast.take() });
+            if (n, called, every) == (parallel, accept && !always, always) {
                 shown = Some(view);
             }
         }
@@ -110,5 +114,5 @@ pub fn start(shot: &mut Shot, target: &Target, at: Option<Timestamp>, now: Times
     let forest = shot.forest.as_ref()?;
     let unclear = view.queue.iter().filter(|r| r.step != Some(4) && forest.get(&r.id).is_some_and(rate::unspecified));
     let unclear = unclear.map(|r| r.id.clone()).collect();
-    Some(Start { view, variants, after, unclear, led, plan, command, parallel, accept })
+    Some(Start { view, variants, after, unclear, led, plan, command, parallel, accept, always })
 }

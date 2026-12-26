@@ -15,6 +15,7 @@ use crate::machine::Strain;
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::plan::{self, Plan};
 use crate::rate;
+use crate::words;
 
 /// Сколько после запуска отсутствие сессии в списке не значит, что она закончила.
 pub const LAUNCH_GRACE: SignedDuration = SignedDuration::from_secs(20);
@@ -72,6 +73,9 @@ pub const SETTLED: SignedDuration = SignedDuration::from_secs(6);
 
 /// Сколько не меняется сохранённое человеком, прежде чем его проверять: «сохранить всё» пишет файлы по одному.
 pub const SAVED: SignedDuration = SignedDuration::from_secs(3);
+
+/// Чаще этого сохранённое не проверяют: пока человек пишет, проверка не должна занимать компьютер подряд.
+pub const AGAIN: SignedDuration = SignedDuration::from_secs(10);
 
 /// Сколько занятая сессия не пишет в журнал, прежде чем её место отдают: дольше молчит
 /// только зависшая или очень долгая команда.
@@ -469,6 +473,12 @@ pub struct Queue {
     /// Задачи, код которых пишет человек: их работу сдаёт он, и непрошедшая возвращается ему.
     #[serde(default)]
     pub mine: BTreeSet<String>,
+    /// «Звать меня: всегда»: задача без своего режима идёт по шагам.
+    #[serde(default)]
+    pub always: bool,
+    /// Задачи, у которых уже есть код: правило «всегда» плана им задним числом не просит.
+    #[serde(default)]
+    pub coded: BTreeSet<String>,
     /// Чем кончилась проверка последнего сохранённого в каждой из них.
     #[serde(default)]
     pub trials: BTreeMap<String, Trial>,
@@ -539,6 +549,8 @@ impl Queue {
             begin: None,
             plans: BTreeMap::new(),
             mine: BTreeSet::new(),
+            always: false,
+            coded: BTreeSet::new(),
             trials: BTreeMap::new(),
         }
     }
@@ -605,6 +617,7 @@ impl Queue {
         self.tried.remove(issue);
         self.raised.remove(issue);
         self.plans.remove(issue);
+        self.coded.remove(issue);
         self.mine.remove(issue);
         self.trials.remove(issue);
     }
@@ -1078,6 +1091,7 @@ impl Engine {
         let session = q.job(issue).map(|j| &j.session).or_else(|| q.parked(issue).map(|p| &p.session));
         let session = session.cloned().flatten();
         self.queue.mine.insert(issue.to_owned());
+        self.queue.coded.insert(issue.to_owned());
         self.queue.trials.remove(issue);
         // Согласия и находки были о работе агента. Убранная из очереди возвращается тем, что её взяли.
         self.queue.agreed.remove(issue);
@@ -1089,6 +1103,19 @@ impl Engine {
         self.queue.unstick();
         self.park(issue, session, Why::Taking, now);
         Ok(())
+    }
+
+    /// Задача «Делаю сам», до которой дошла очередь: код отдают человеку.
+    fn hand_to_person(&mut self, issue: &str, v: &View) -> Decision {
+        match self.take_over(issue, v.forest, v.alone, v.now) {
+            Ok(()) => self.prepare(v).unwrap_or(Decision::Wait),
+            // Агенту её не отдают: человек выбрал писать сам и должен узнать, почему не вышло.
+            Err(why) => {
+                self.queue.mine.insert(issue.to_owned());
+                let flaw = Some(Flaw::Failed { error: words::not_taken(&why) });
+                self.park(issue, None, Why::Mine { flaw }, v.now)
+            }
+        }
     }
 
     /// Задача, которую берёт человек: её готовят раньше всего и на паузе тоже.
@@ -1159,6 +1186,7 @@ impl Engine {
                     let first = Trial { mark, at: v.now, passed: None, tail: String::new() };
                     self.queue.trials.insert(p.issue.clone(), first);
                 }
+                Some(t) if t.passed.is_some() && v.now.duration_since(t.at) < AGAIN => {}
                 known if known.is_some_and(|t| t.mark == mark) || v.now.duration_since(since) < SAVED => {}
                 _ => found = found.or(Some((p.issue.clone(), mark))),
             }
@@ -1249,7 +1277,17 @@ impl Engine {
 
     /// Нужен ли задаче план и согласие с ним, прежде чем писать код.
     fn unplanned(&self, issue: &str, v: &View) -> bool {
-        v.forest.get(issue).is_some_and(rate::steps) && !self.queue.plans.get(issue).is_some_and(|p| p.agreed)
+        v.forest.get(issue).is_some_and(|is| self.wants_plan(is))
+            && !self.queue.plans.get(issue).is_some_and(|p| p.agreed)
+    }
+
+    fn wants_plan(&self, is: &Issue) -> bool {
+        rate::steps(is, self.queue.always && !self.queue.coded.contains(&is.id))
+    }
+
+    /// Человек поменял «Звать меня»; `always` — нужен перед каждым планом и слиянием.
+    pub fn call_always(&mut self, always: bool) {
+        self.queue.always = always;
     }
 
     /// План, который пора составить.
@@ -1485,7 +1523,7 @@ impl Engine {
         }
         // Задачу сняли с режима: дальше она — обычная новая.
         if p.why.plans() && !is.closed() {
-            if !rate::steps(is) {
+            if !self.wants_plan(is) {
                 self.queue.stuck.remove(&p.issue);
                 self.queue.plans.remove(&p.issue);
                 self.queue.parked.retain(|x| x.issue != p.issue);
@@ -2104,6 +2142,9 @@ impl Engine {
         if !self.queue.bare.contains(&next) && unclear(v, &next) {
             return self.park(&next, None, Why::NoCriteria, v.now);
         }
+        if v.forest.get(&next).is_some_and(rate::mine) && !self.queue.mine.contains(&next) {
+            return self.hand_to_person(&next, v);
+        }
         // Вернувший задачу человек уже разрешил ей новую сессию: сюда она не попадёт.
         if v.idle.contains(&next) {
             self.told = false;
@@ -2159,6 +2200,7 @@ impl Engine {
             return self.park(issue, None, Why::Launches, v.now);
         }
         *n += 1;
+        self.queue.coded.insert(issue.to_owned());
         // Задачу открыли снова: прежнее слияние — не о новой работе, и сделанной она не числится.
         // Появление в `done` заново — знак остановить и новую сессию.
         self.queue.done.retain(|d| d != issue);

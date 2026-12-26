@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { Ask } from '../../../core'
 import { press } from '../../../motion'
 import type { Words } from '../../../words'
 import type { Choice } from './choices'
 
 /** Готовые варианты и поле своими словами. */
-const props = defineProps<{ ask: Ask; words: Words; busy: boolean; choices: Choice[]; answer: (text: string) => Promise<void> }>()
+const props = defineProps<{ ask: Ask; words: Words; busy: boolean; choices: Choice[]; answer: (text: string) => Promise<void>; hint?: string }>()
 const own = ref('')
+const label = computed(() => props.hint ?? (props.ask.kind === 'held' ? props.words.remark : props.words.ownWords))
 
 function send() {
   if (own.value.trim()) props.answer(own.value.trim())
@@ -35,8 +36,8 @@ function enter(e: KeyboardEvent) {
     <textarea
       v-model="own"
       rows="1"
-      :placeholder="ask.kind === 'held' ? words.remark : words.ownWords"
-      :aria-label="ask.kind === 'held' ? words.remark : words.ownWords"
+      :placeholder="label"
+      :aria-label="label"
       @keydown.enter="enter"
     ></textarea>
     <button type="submit" class="send" :disabled="busy || !own.trim()" @pointerdown="press">{{ busy ? words.sending : words.send }}</button>

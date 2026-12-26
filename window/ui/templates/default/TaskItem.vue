@@ -10,17 +10,19 @@ import { progress } from './progress'
 import { sign } from './sign'
 import OpenSession from './OpenSession.vue'
 
-const { task, words, number, ahead } = defineProps<{
+const { task, words, number, ahead, mine } = defineProps<{
   task: Now
   words: Words
   number: string
+  /** «Делаю сам»: есть только у задачи, код которой пишет человек. */
+  mine?: object | null
   /** Шаг прогноза, в котором задача идёт сейчас. */
   ahead?: Ahead
   selected: boolean
 }>()
 defineEmits<{ select: [] }>()
 
-const look = computed(() => sign(task))
+const look = computed(() => sign({ ...task, mine }))
 const busy = computed(() => task.mark === 'works')
 const at = computed(() => progress(task, ahead, words, now.value))
 </script>
@@ -120,7 +122,8 @@ b {
   line-height: 15px;
 }
 
-.you .said {
+.you .said,
+.mine .said {
   color: var(--you-text);
   font-weight: 500;
 }

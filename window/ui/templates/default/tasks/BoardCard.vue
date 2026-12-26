@@ -9,7 +9,7 @@ const { row, words } = defineProps<{ row: Row; words: Words; marked: boolean }>(
 defineEmits<{ click: [event: MouseEvent]; open: [] }>()
 
 const spoken = computed(() =>
-  [words.cardTask(row.number), row.title, row.words, row.complexity && words.levels[row.complexity], row.risky && words.risky, words.modes[row.stops.length ? 'stop' : 'auto']].filter(Boolean).join(', '),
+  [words.cardTask(row.number), row.title, row.words, row.complexity && words.levels[row.complexity], row.risky && words.risky, words.modes[row.mode === 'auto' && row.stops.length ? 'stop' : row.mode]].filter(Boolean).join(', '),
 )
 const windowed = inject(OpenTask, () => {}, true)
 </script>

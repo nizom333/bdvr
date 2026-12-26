@@ -21,12 +21,13 @@ export interface Plan {
   at: string | null
   parallel: number
   accept: boolean
+  always: boolean
 }
 
 /** Что покажет экран «Начать» — `Start` в `src/view/start.rs`. */
 export interface Start {
   view: View
-  variants: { parallel: number; accept: boolean; forecast: Forecast | null }[]
+  variants: { parallel: number; accept: boolean; always: boolean; forecast: Forecast | null }[]
   after: string | null
   unclear: string[]
   led: boolean
@@ -34,6 +35,7 @@ export interface Start {
   command: string | null
   parallel: number
   accept: boolean
+  always: boolean
 }
 
 export interface View {
@@ -49,6 +51,8 @@ export interface View {
   resume: string | null
   /** Очередь принимает убранные тесты и рискованные места сама — «в беде». */
   accept: boolean
+  /** «Звать меня: всегда»: каждая задача покажет план и встанет перед слиянием. */
+  always: boolean
   road: Road
   /** Что уже в основной ветке и ждёт выпуска: эпики по одному, баги одной строкой. */
   unreleased: { epic: string | null; bugs: number; since: string }[]
@@ -119,7 +123,7 @@ export interface Ahead {
 /** Когда понадобится человек; сколько он будет отвечать — предположение. */
 export interface Need {
   what: What
-  stop: 'answer' | 'start' | 'criteria' | 'own' | 'read' | 'land'
+  stop: 'answer' | 'start' | 'plan' | 'criteria' | 'own' | 'read' | 'land'
   from: Moment
   to: Moment
 }
@@ -195,6 +199,8 @@ export interface Section {
   rows: Row[]
 }
 
+export type Mode = 'auto' | 'stop' | 'step' | 'mine'
+
 export interface Row {
   /** Подпись строки — предупреждение; ставит только экран «Начать». */
   warn?: boolean
@@ -216,6 +222,9 @@ export interface Row {
   bug: boolean
   /** Помечена «с остановкой». */
   stop: boolean
+  /** Режим, по которому задача идёт; `own` — его выбрали у неё самой. */
+  mode: Mode
+  own: boolean
   /** Эпик, в котором задача лежит. */
   epic: { id: string; title: string } | null
   groups: string[]
@@ -266,6 +275,8 @@ export interface Card {
   started: boolean
   /** «С остановкой»: перед слиянием ждёт человека. */
   stop: boolean
+  mode: Mode
+  own: boolean
   tokens: { spent: number; cap: number } | null
   /** Что сессия сказала напоследок. */
   report: string | null
@@ -345,11 +356,11 @@ export type Dropped = { rule: 'label' } | { rule: 'call' } | { rule: 'land'; pro
 
 /** Поручения очереди — `Act` в `src/act.rs`. */
 export type Demand =
-  | { do: 'start'; target: Target; at: string | null; parallel: number; accept: boolean }
+  | { do: 'start'; target: Target; at: string | null; parallel: number; accept: boolean; always: boolean }
   | { do: 'unstart'; target: Target }
   | { do: 'pause' }
   | { do: 'resume' }
-  | { do: 'call'; accept: boolean }
+  | { do: 'call'; accept: boolean; always: boolean }
   | { do: 'answer'; issue: string; text: string }
   | { do: 'chain'; on: boolean }
   | { do: 'new'; title: string }
@@ -360,7 +371,9 @@ export type Demand =
   | { do: 'stronger'; issue: string; since: string }
   | { do: 'unmet'; issue: string; since: string; what: string }
   | { do: 'auto'; on: boolean }
-  | { do: 'mode'; issues: string[]; stop: boolean }
+  | { do: 'mode'; issues: string[]; mode: Mode | 'rule' }
+  | { do: 'submit'; issue: string }
+  | { do: 'folder'; issue: string }
   | { do: 'model'; issue: string; model: string; effort: string }
   | { do: 'order'; issues: string[] }
   | { do: 'defer'; issues: string[] }
@@ -374,9 +387,10 @@ export type Demand =
 export type Refusal =
   | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' | 'denied' | 'project_calls' | 'no_review' | 'project_forbids' | 'no_editor' | 'no_file' }
   | { why: 'not_led'; command: string }
-  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held' | 'changed' | 'started' | 'unread'; issue: string }
+  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held' | 'changed' | 'started' | 'unread' | 'coded'; issue: string }
   | { why: 'not_session' | 'foreign_session'; session: string }
   | { why: 'unsent' }
+  | { why: 'not_taken'; reason: string }
   | { why: 'other'; text: string }
 
 export interface Limit {

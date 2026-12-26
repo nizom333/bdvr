@@ -4,6 +4,7 @@ import type { Demand, Row, Target } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
 import Edge from '../inspector/Edge.vue'
+import { ICONS } from '../inspector/modes'
 import { useTell } from '../inspector/tell'
 import './chosen.css'
 
@@ -14,7 +15,8 @@ const emit = defineEmits<{ done: []; start: [target: Target] }>()
 
 const issues = computed(() => props.rows.map((r) => r.id))
 /** Общий режим; разный — не отмечен никакой. */
-const mode = computed(() => (props.rows.every((r) => r.stop) ? 'stop' : props.rows.some((r) => r.stop) ? '' : 'auto'))
+const own = (r: Row) => (r.own ? r.mode : 'rule')
+const mode = computed(() => (props.rows.every((r) => own(r) === own(props.rows[0]!)) ? own(props.rows[0]!) : ''))
 const naming = ref<'group' | 'start' | false>(false)
 const name = ref('')
 const { busy, trouble, tell: run } = useTell(props.words)
@@ -44,12 +46,13 @@ async function group() {
     </header>
     <section class="modes" role="radiogroup" :aria-label="words.table.modeAll">
       <h3>{{ words.table.modeAll }}</h3>
-      <button v-for="m in ['auto', 'stop'] as const" :key="m" type="button" role="radio" :aria-checked="mode === m" :disabled="busy" @click="act({ do: 'mode', issues, stop: m === 'stop' })">
-        <Icon :name="m" />
+      <button v-for="m in ['rule', 'auto', 'stop', 'step', 'mine'] as const" :key="m" type="button" role="radio" :aria-checked="mode === m" :disabled="busy" @click="act({ do: 'mode', issues, mode: m })">
+        <Icon :name="m === 'rule' ? 'rule' : ICONS[m]" />
         <span>{{ words.modes[m] }}</span>
         <svg class="way" width="84" height="11" viewBox="0 0 84 11" aria-hidden="true">
           <path d="M0 5.5H84" />
-          <rect v-if="m === 'stop'" x="62" y="0" width="2" height="11" rx="1" />
+          <rect v-if="m === 'stop' || m === 'step'" x="62" y="0" width="2" height="11" rx="1" />
+          <rect v-if="m === 'step'" x="10" y="0" width="2" height="11" rx="1" />
         </svg>
       </button>
     </section>

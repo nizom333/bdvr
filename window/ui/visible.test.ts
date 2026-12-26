@@ -15,7 +15,7 @@ const row = (number: string, title: string): Row => ({
   depth: 0,
   program: false,
   step: null,
-  steps: [], waits_for: [], risky: false, bug: false, stop: false, epic: null, groups: [],
+  steps: [], waits_for: [], risky: false, bug: false, stop: false, mode: 'auto', own: false, epic: null, groups: [],
 })
 const sections: Part[] = [
   { key: 'ready', mark: 'ready', name: 'Можно начать', rows: [row('41', 'Возврат денег'), row('52', 'Чек')] },

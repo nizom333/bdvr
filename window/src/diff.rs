@@ -333,6 +333,26 @@ fn opening(apps: &[PathBuf], folder: &Path, path: &str, line: u32) -> Result<(Pa
     Ok((bin, args))
 }
 
+/// Открывает копию задачи в редакторе целиком.
+pub fn open_folder(home: &Path, project: &Path, issue: &str) -> Result<()> {
+    let scope = scope(home, project, &act::board(home, project)?, issue)?;
+    let (_, bin) = editor(&apps(home)).ok_or(Refusal::NoEditor)?;
+    start(bin, [folder(project, &scope.branch).into_os_string()])
+}
+
+/// Редактор, запущенный отсюда, живёт долго: ждём в стороне, чтобы не остался мёртвый процесс.
+fn start(bin: PathBuf, args: impl IntoIterator<Item = OsString>) -> Result<()> {
+    let mut child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(anyhow::Error::from)?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub fn diff_review(project: PathBuf, issue: String) -> Result<Review> {
     review(&crate::home()?, &project, &issue)
@@ -349,16 +369,7 @@ pub fn open_file(project: PathBuf, issue: String, path: String, line: u32) -> Re
     let home = crate::home()?;
     let scope = scope(&home, &project, &act::board(&home, &project)?, &issue)?;
     let (bin, args) = opening(&apps(&home), &folder(&project, &scope.branch), &path, line)?;
-    let mut child = Command::new(bin)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(anyhow::Error::from)?;
-    // Редактор, запущенный отсюда, живёт долго: ждём в стороне, чтобы не остался мёртвый процесс.
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    start(bin, args)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUpdated, ref, useTemplateRef, watch } from 'vue'
-import type { Card, Core, Demand, View } from '../../../core'
+import type { Card, Core, Demand, View, Mode as Way } from '../../../core'
 import type { Shown } from '../read/review'
 import { slide } from '../../../motion'
 import type { Words } from '../../../words'
@@ -10,10 +10,13 @@ import Edge from './Edge.vue'
 import Facts from './Facts.vue'
 import Feed from './Feed.vue'
 import Files from './Files.vue'
+import Mine from './Mine.vue'
 import Mode from './Mode.vue'
+import Plan from './Plan.vue'
 import Question from './Question.vue'
 import Session from './Session.vue'
 import Steps from './Steps.vue'
+import { toggled } from './modes'
 import { useRoad } from './road'
 import { useTell } from './tell'
 
@@ -58,13 +61,13 @@ watch(
   },
 )
 
-const { steps, stops, rule, at } = useRoad(() => props.card, () => props.view)
+const { row, steps, stops, rule, at } = useRoad(() => props.card, () => props.view)
 // Очередь есть, а вести её некому: карточка задачи из этой очереди говорит, чем продолжить.
 // С вопросом наверху остальное сжимается: ответ и лента должны быть на виду.
 const asking = computed(() => !!props.card.ask && !sent.value)
 const resume = computed(() => (props.card.step !== null || props.card.ask ? props.view.resume : null))
 
-const mode = (stop: boolean) => run(() => props.tell({ do: 'mode', issues: [props.card.id], stop }))
+const mode = (mode: Way | 'rule') => run(() => props.tell({ do: 'mode', issues: [props.card.id], mode }))
 
 const remember = () => (shownFull = props.card.pending ? undefined : props.card.id)
 onMounted(() => {
@@ -94,12 +97,14 @@ onUpdated(remember)
         <span>{{ card.words }}</span>
         <span v-if="at >= 0">{{ words.stepN(at + 1, steps.length) }}</span>
       </p>
-      <Question v-if="card.ask && asking" :card="card" :ask="card.ask" :words="words" :running="view.running" :fresh="shownFull === card.id" :tell="tell" @sent="answered = question ?? undefined" v-bind="{ shown, core, path }" @changes="(from, file) => emit('changes', from, file)" />
+      <Plan v-if="card.ask?.kind === 'plan' && asking" :key="`${card.ask.since}`" :card="card" :ask="card.ask" :words="words" :tell="tell" @sent="answered = question ?? undefined" />
+      <Question v-else-if="card.ask && asking" :card="card" :ask="card.ask" :words="words" :running="view.running" :fresh="shownFull === card.id" :tell="tell" @sent="answered = question ?? undefined" v-bind="{ shown, core, path }" @changes="(from, file) => emit('changes', from, file)" />
+      <Mine v-if="row?.mine" :key="card.id" :issue="card.id" :mine="row.mine" :path="path" :words="words" :tell="tell" />
       <p v-if="sent" class="note" role="status"><Icon name="done" />{{ words.sent }}</p>
       <p v-if="resume && card.sent" class="note">{{ words.keptAnswer }}</p>
       <Session :issue="card.id" :session="card.session" :resume="resume" :words="words" :copy="copy" />
-      <Mode v-if="card.mark !== 'done'" :stop="card.stop" :rule="rule" :words="words" :trouble="trouble" @pick="mode" />
-      <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :stops="stops" :words="words" :busy="busy" :short="asking" @toggle="mode(!card.stop)" />
+      <Mode v-if="card.mark !== 'done'" :card="card" :rule="rule" :words="words" :trouble="trouble" @pick="mode" />
+      <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :stops="stops" :words="words" :busy="busy" :short="asking" @toggle="mode(toggled(card, view.always))" />
       <About v-if="!card.started && !card.pending" :card="card" :words="words" />
       <Facts v-if="!asking && !card.pending" :card="card" :words="words" :tell="tell" />
       <Files v-if="card.changes?.files.length" :changes="card.changes" :words="words" :open="files" @toggle="files = !files" />

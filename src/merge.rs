@@ -250,6 +250,8 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
             || label == rate::RISK
             || label == rate::STOP
             || label == rate::STEPS
+            || label == rate::AUTO
+            || label == rate::MINE
         {
             add_labels.insert(label.clone());
         }

@@ -259,11 +259,11 @@ fn the_choice_of_the_window_outlives_resume_until_the_project_forbids_it() {
     how.review.enabled = false;
     board.put(how::KEY, &how).unwrap();
     // Ревью выключено: убранный тест после очереди никто не увидит.
-    assert_eq!(how::call(&board, &[], true).unwrap(), Some(Uncalled::NoReview));
+    assert_eq!(how::call(&board, &[], true, false).unwrap(), Some(Uncalled::NoReview));
     how.review.enabled = true;
     board.put(how::KEY, &how).unwrap();
 
-    assert_eq!(how::call(&board, &[], true).unwrap(), None);
+    assert_eq!(how::call(&board, &[], true, false).unwrap(), None);
     let mut how = board.note::<How>(how::KEY).unwrap().unwrap();
     assert!(how.accepts());
     assert_eq!(how.revise(None, &[]), Vec::<String>::new());
@@ -324,7 +324,7 @@ fn resume_takes_the_call_command_the_person_has_now() {
 fn a_remembered_choice_does_not_pass_risky_places_without_the_review() {
     let dir = tempfile::TempDir::new().unwrap();
     let board = Board::open(dir.path(), dir.path()).unwrap();
-    assert_eq!(how::call(&board, &[], true).unwrap(), None);
+    assert_eq!(how::call(&board, &[], true, false).unwrap(), None);
 
     // Следующий `run --no-review` берёт выбор с доски: окно говорит «на важном», и слияние ждёт.
     let mut how = How::new(flags(&[]), vec![]);

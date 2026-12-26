@@ -6,6 +6,7 @@ import { useNow } from '../now'
 import Timeline from '../queue/Timeline.vue'
 import { useTell } from '../inspector/tell'
 import Calls from './Calls.vue'
+import { levelOf, type Level } from './level'
 import OwnTime from './OwnTime.vue'
 import Rows from './Rows.vue'
 import { said } from './shown'
@@ -21,7 +22,9 @@ const start = shallowRef<Start>()
 const failed = ref('')
 const at = ref<string | null>(null)
 const parallel = ref(2)
-const accept = ref(false)
+const level = ref<Level>('important')
+/** Что из выбранного уходит поручением. */
+const calls = computed(() => ({ accept: level.value === 'trouble', always: level.value === 'always' }))
 const { busy, trouble, tell: run } = useTell(words)
 
 let asked = 0
@@ -38,7 +41,7 @@ async function load() {
     opened = name
     at.value = fresh.plan?.at ?? null
     parallel.value = fresh.plan?.parallel ?? fresh.parallel
-    accept.value = fresh.plan?.accept ?? fresh.accept
+    level.value = levelOf(fresh.plan ?? fresh)
     emit('named', fresh.view.progress?.title ?? '', words.start.fresh(words.table.count(fresh.view.queue.length), 'epic' in target))
     const first = fresh.unclear[0] ?? fresh.view.queue[0]?.id
     if (first) emit('select', first)
@@ -48,7 +51,7 @@ async function load() {
 }
 watch([() => view, () => target, at], load, { immediate: true })
 
-const forecast = computed(() => start.value?.variants.find((v) => v.parallel === parallel.value && v.accept === accept.value)?.forecast ?? null)
+const forecast = computed(() => start.value?.variants.find((v) => v.parallel === parallel.value && levelOf(v) === level.value)?.forecast ?? null)
 const shown = computed<View | undefined>(() => start.value && { ...start.value.view, forecast: forecast.value, queue: said(start.value, forecast.value, words, now.value) })
 /** Шкала не начатого идёт от его первого часа, а не от «сейчас». */
 const opens = computed(() => {
@@ -59,7 +62,7 @@ const unclear = computed(() => shown.value?.queue.filter((r) => r.warn) ?? [])
 const planned = computed(() => {
   const plan = start.value?.plan
   const time = (value: string | null) => (value ? Date.parse(value) : null)
-  return !!plan && time(plan.at) === time(at.value) && plan.parallel === parallel.value && plan.accept === accept.value
+  return !!plan && time(plan.at) === time(at.value) && plan.parallel === parallel.value && levelOf(plan) === level.value
 })
 const send = (what: Demand) => run(async () => (await tell(what), await load()))
 </script>
@@ -68,9 +71,9 @@ const send = (what: Demand) => run(async () => (await tell(what), await load()))
   <div class="start">
     <p v-if="failed || trouble" class="trouble" role="alert">{{ failed || trouble }}</p>
     <template v-if="start && shown">
-      <When v-model:at="at" v-model:parallel="parallel" :words="words" :now="now" :after="start.after" :planned="planned" :busy="busy" @put="send({ do: 'start', target, at, parallel, accept })" @cancel="send({ do: 'unstart', target })" />
+      <When v-model:at="at" v-model:parallel="parallel" :words="words" :now="now" :after="start.after" :planned="planned" :busy="busy" @put="send({ do: 'start', target, at, parallel, ...calls })" @cancel="send({ do: 'unstart', target })" />
       <p v-if="!start.led" class="idle">{{ start.command ? words.start.idle(start.command) : words.start.idleBare }}</p>
-      <Calls v-model:accept="accept" :words="words" :start="start" :now="now" :parallel="parallel">
+      <Calls v-model:level="level" :words="words" :start="start" :now="now" :parallel="parallel">
         <OwnTime v-model:at="at" :words="words" :now="now" />
       </Calls>
       <Unclear v-if="unclear.length" :core="core" :words="words" :path="path" :rows="unclear" @show="$emit('select', $event)" />

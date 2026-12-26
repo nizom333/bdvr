@@ -60,7 +60,7 @@ const row = (
   program = false,
   more: Partial<Row> = {},
 ): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: path(step, mark),
-  waits_for: [], risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false, ...more })
+  waits_for: [], risky: false, bug: false, stop: false, mode: more.stop ? 'stop' : 'auto', own: !!more.stop, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false, ...more })
 
 const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
 const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0, false, { risky: true, stops: ['merge'], asks: true })
@@ -102,6 +102,8 @@ const card: Card = {
   planned: { model: 'opus', effort: 'medium' },
   started: true,
   stop: true,
+  mode: 'stop',
+  own: true,
   tokens: null,
   report: 'Возврат написан и покрыт тестами, осталось решить, кто его подтверждает.',
   changes: { branch: 'shop-pay.3', files: [{ path: 'app/Services/Refund.php', added: 46, removed: 2 }] },
@@ -122,6 +124,7 @@ const view: View = {
   paused: false,
   resume: null,
   accept: false,
+  always: false,
   road: { epic: true, base: 'develop', live: 'main', stops: ['base', 'live'], branch: 'shop-pay-integration' },
   unreleased: [
     { epic: 'Личный кабинет', bugs: 0, since: '2026-12-24T01:38:00+05:00' },
@@ -296,6 +299,8 @@ function calm(): Screen {
     words: waits.words,
     ask: null,
     stop: false,
+    mode: 'auto',
+    own: false,
     model: 'opus',
     tokens: { spent: 4_200_000, cap: 20_000_000 },
     events: [{ at: at('14:21'), text: 'Задача 3 решила сама: после проверки', by: 'agent' }, ...card.events],
@@ -340,6 +345,8 @@ function stopped(): Screen {
     step: 1,
     time_here: { secs: 180, since: null },
     stop: false,
+    mode: 'auto',
+    own: false,
     session: 'cd34',
     report: 'Письмо отправляется, осталась задержка при недоступной почте.',
     changes: { branch: 'shop-pay.4', files: [{ path: 'app/Mail/Receipt.php', added: 82, removed: 0 }] },
@@ -396,6 +403,8 @@ function limit(): Screen {
     time_here: null,
     ask: null,
     stop: false,
+    mode: 'auto',
+    own: false,
     session: 'cd34',
     model: 'sonnet',
     planned: { model: 'sonnet', effort: 'medium' },
@@ -526,7 +535,88 @@ function land(): Screen {
 }
 
 /** Экраны макета; имя — как у образца в `shots/`. */
+/** «Звать меня: всегда»: задача 6 показывает план, кода ещё нет. */
+function planned(): Screen {
+  const stepped = (r: Row, over: Partial<Row> = {}): Row => ({ ...r, mode: 'step', stops: ['code', 'merge'], ...over })
+  const held = (r: Row, words: string): Row => stepped(r, { mark: 'yours', words, step: 3, steps: path(3, 'yours'), stops: ['merge'] })
+  const [first, second] = list.queue
+  const shows = stepped(retry, { mark: 'yours', words: 'план готов, ждёт вас', step: 0, steps: path(0, 'yours'), risky: true })
+  const queue = [first!, second!, stepped(refund, { words: 'идёт приёмка', mark: 'works', program: true, step: 2, steps: path(2, 'works'), asks: false, stops: ['merge'] }),
+    held(receipt, 'прочитайте и влейте'), held(history, 'прочитайте и влейте'), shows, stepped(report, { words: 'после задачи 5' })]
+  const shown: Card = {
+    ...card,
+    id: shows.id,
+    number: shows.number,
+    title: shows.title,
+    complexity: 'simple',
+    words: 'показывает план',
+    time_here: { secs: 420, since: null },
+    ask: {
+      kind: 'plan',
+      retry: true,
+      since: at('14:31'),
+      title: 'показывает план, кода ещё нет',
+      details: '1. Три повтора: через 1, 10 и 60 минут\n2. После третьего покупатель получает письмо\n3. Один ключ на заказ: дважды деньги не спишутся',
+      options: [],
+      answers: true,
+      stronger: null,
+      criterion: null,
+      auto: null,
+    },
+    started: true,
+    stop: true,
+    mode: 'step',
+    own: false,
+    report: null,
+    changes: null,
+  }
+  return {
+    view: { ...list, always: true, queue, now: [now(shows, 'показывает план', 420), now(queue[3]!, 'ждёт слияния', 600)], sections: [] },
+    cards: { [shows.id]: shown },
+    start: 'list',
+  }
+}
+
+/** «Делаю сам»: код задачи 6 пишет человек. */
+function mine(): Screen {
+  const base = kanban()
+  const yours: Row = {
+    ...retry,
+    mark: 'yours',
+    words: 'пишете вы, проверит программа',
+    mode: 'mine',
+    own: true,
+    step: 0,
+    steps: track('you'),
+    mine: { since: at('14:06'), folder: '.claude/worktrees/shop-pay-6', passed: false, tail: 'FAIL RetryPaymentTest: письмо после третьей попытки не ушло', flaw: null },
+  }
+  const shown: Card = {
+    ...card,
+    id: yours.id,
+    number: yours.number,
+    title: yours.title,
+    complexity: 'simple',
+    words: yours.words,
+    time_here: { secs: 900, since: null },
+    ask: null,
+    stop: false,
+    mode: 'mine',
+    own: true,
+    session: null,
+    report: null,
+    changes: null,
+  }
+  return {
+    ...base,
+    start: 'board',
+    view: { ...base.view, queue: base.view.queue.map((r) => (r.id === yours.id ? yours : r.id === refund.id ? { ...r, mark: 'works', asks: false } : r)), now: [now(yours, 'пишете вы', 900), ...base.view.now.filter((n) => n.id !== refund.id)] },
+    cards: { [yours.id]: shown },
+  }
+}
+
 export const screens: Record<string, Screen> = {
+  Steps: planned(),
+  Mine: mine(),
   Start: starting(timed(screen(track('you'), {}), busy)),
   Read: held(),
   Land: land(),

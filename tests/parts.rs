@@ -159,6 +159,9 @@ fn a_task_cannot_choose_its_own_tests() {
     assert_eq!(sh(&check), "check PARTS=--test=docs", "текстов окно не касается");
     sh("git reset -q --hard into; mkdir window; echo x > window/a.js; git add .; git commit -qm d");
     assert_eq!(sh(&check), "window\ncheck PARTS=none", "окно bdvr не касается");
+    sh("git reset -q --hard into; echo '//' > src/page.rs");
+    assert_eq!(sh(&check), "window\ncheck PARTS=--lib --test=page", "сохранённое без коммита тоже изменено");
+    sh("git reset -q --hard into");
     sh("git branch -f into; git rm -q scripts/parts.sh; git commit -qm d; git branch -f into
         echo '//2' > src/page.rs; git commit -qam e");
     assert_eq!(sh(&check), "window\ncheck PARTS=all", "выбирать нечем");

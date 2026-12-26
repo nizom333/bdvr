@@ -7,6 +7,7 @@ import type { IconName } from '../Icon.vue'
 import { useNow } from '../now'
 import { clock } from './clock'
 import StepTile, { type Tile } from './StepTile.vue'
+import { showsPlan } from '../inspector/modes'
 
 /** Четыре шага задачи: пройденные — точки на линии, нынешний — плитка, от слияния линия идёт к эпику. */
 const { row, view, words } = defineProps<{ row: Row; view: View; words: Words; first: boolean; last: boolean; spine: number }>()
@@ -30,6 +31,7 @@ const tile = computed<Tile | undefined>(() => {
     const since = view.asked.findLast((a) => a.task === row.id && !a.to)?.from
     const under = since ? clock(since, words) : time ? words.minutes(minutes(time, now.value)) : ''
     if (at === 3) return { tone: 'you', word: words.list.tile.land, under, icon: null }
+    if (showsPlan(row)) return { tone: 'you', word: words.list.tile.plan, under, icon: 'pause' as const }
     return { tone: 'you', word: row.asks ? words.list.tile.ask : words.list.tile.stuck, under, icon: row.asks ? ('ask' as const) : ('fail' as const) }
   }
   const under = time ? words.minutes(minutes(time, now.value)) : ''

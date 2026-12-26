@@ -6,6 +6,7 @@ use bdvr::digest::{Landing, Rule};
 use bdvr::engine::{Job, Parked, Pause, Queue, Trial, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::flow::Flow;
+use bdvr::forecast::Stop;
 use bdvr::forecast::{Ahead, Took, What};
 use bdvr::forest::{Forest, Target};
 use bdvr::how::{self, How};
@@ -52,13 +53,17 @@ fn a_group_not_yet_started_is_shown_as_it_will_run_and_the_board_stays_as_it_was
     assert_eq!(start.view.queue.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
     assert_eq!(start.unclear, ["c"]);
     assert_eq!(start.command.as_deref(), Some("bdvr run --group rel"));
-    assert_eq!((start.led, start.after, start.variants.len()), (false, None, 6));
-    let of = |parallel| start.variants.iter().find(|v| v.parallel == parallel && !v.accept).unwrap();
+    assert_eq!((start.led, start.after, start.variants.len()), (false, None, 9), "три уровня на три числа мест");
+    let of = |parallel| start.variants.iter().find(|v| v.parallel == parallel && !v.accept && !v.always).unwrap();
     let forecast = |parallel| of(parallel).forecast.as_ref().unwrap();
     let first = forecast(1).places[0][0].from;
     assert_eq!(first.on(t(30)), t(600), "раньше выбранного часа ничего не начнётся");
     let end = |parallel| forecast(parallel).end.unwrap().on(t(30));
     assert!(end(2) < end(1), "по две кончают раньше, чем по одной");
+    let every = start.variants.iter().find(|v| v.parallel == 1 && v.always).unwrap().forecast.as_ref().unwrap();
+    let stops = |f: &bdvr::forecast::Forecast, stop| f.person.iter().filter(|n| n.stop == stop).count();
+    assert_eq!((stops(every, Stop::Plan), stops(every, Stop::Read)), (2, 3), "план и остановка у каждой с критериями");
+    assert!(every.person.len() > forecast(1).person.len(), "при «всегда» зовут чаще");
     assert!(shot.queue.is_none() && shot.how.is_none() && !shot.running, "снимок вернулся как был");
     assert!(view::start(&mut shot, &Target::Group("нет".into()), None, t(30)).is_none());
 }

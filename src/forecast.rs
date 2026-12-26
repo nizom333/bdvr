@@ -160,6 +160,8 @@ pub enum Stop {
     Answer,
     /// Просили спрашивать перед каждой задачей.
     Start,
+    /// Согласиться с планом «по шагам».
+    Plan,
     /// Не сказано, что значит «готово».
     Criteria,
     /// Задачу делает он сам.
@@ -347,7 +349,8 @@ impl<'a> Plan<'a> {
                 stop: self.stop(is),
             };
             if let Some(p) = parked {
-                (task.back, task.stop) = (true, None);
+                let planning = p.why == Why::Planning;
+                (task.back, task.stop) = (true, planning.then_some(Stop::Plan));
                 task.floor = match &p.why {
                     Why::Limit { until } | Why::Server { until } => Moment::new(*until),
                     why if why.returns() => self.soon,
@@ -395,6 +398,13 @@ impl<'a> Plan<'a> {
         self.answer(what, if asks { Stop::Start } else { Stop::Answer }, self.given.stood)
     }
 
+    /// Покажет ли задача план до кода — то же правило, что в `engine`.
+    fn plans_first(&self, is: &Issue) -> bool {
+        let q = self.given.queue;
+        rate::steps(is, self.given.how.always && !q.coded.contains(&is.id))
+            && !q.plans.get(&is.id).is_some_and(|p| p.agreed)
+    }
+
     fn stop(&self, is: &Issue) -> Option<Stop> {
         let q = self.given.queue;
         let asked = matches!(&q.pause, Some(Pause::Ask { issue }) if *issue == is.id);
@@ -402,6 +412,10 @@ impl<'a> Plan<'a> {
             Some(Stop::Own)
         } else if rate::unspecified(is) && !q.bare.contains(&is.id) {
             Some(Stop::Criteria)
+        } else if rate::mine(is) {
+            Some(Stop::Own)
+        } else if self.plans_first(is) {
+            Some(Stop::Plan)
         } else {
             (self.given.how.ask && !asked).then_some(Stop::Start)
         }
@@ -430,7 +444,8 @@ impl<'a> Plan<'a> {
 
     /// Когда работа задачи окажется в общей ветке: «с остановкой» до слияния читает человек.
     fn landed(&mut self, id: &str, to: Moment) -> Moment {
-        if !self.given.forest.get(id).is_some_and(rate::stops) {
+        let always = self.given.how.always;
+        if !self.given.forest.get(id).is_some_and(|is| rate::stops(is, always)) {
             return to;
         }
         let read = self.person(What::Task(id.into()), Stop::Read, to, ANSWER);

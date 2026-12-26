@@ -66,6 +66,9 @@ pub struct How {
     /// «Звать меня» из окна: сильнее файла человека и живёт, пока проект не запретил (`call`).
     #[serde(default)]
     pub called: Option<bool>,
+    /// «Звать меня: всегда»: план и остановка перед слиянием у каждой задачи без своего режима.
+    #[serde(default)]
+    pub always: bool,
     /// `queue.land_groups`. Со значением запуска: `resume` ветку посреди работы не перенаправляет.
     #[serde(default)]
     pub land_groups: bool,
@@ -175,6 +178,9 @@ fn forbidden(files: &[Layer]) -> bool {
 /// Запись доски: «Звать меня» этого проекта. Переживает очередь: следующий `run` без флага берёт её.
 pub const CALL: &str = "call";
 
+/// Запись доски: выбрано «всегда».
+pub const ALWAYS: &str = "call always";
+
 /// Почему очередь не станет принимать сама.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Uncalled {
@@ -186,17 +192,19 @@ pub enum Uncalled {
 
 /// Человек выбрал, звать ли его (`accept` — не звать). Очередь на доске берёт это сразу: ворота
 /// читают её запись перед каждой задачей.
-pub fn call(board: &Board, files: &[Layer], accept: bool) -> Result<Option<Uncalled>> {
+pub fn call(board: &Board, files: &[Layer], accept: bool, always: bool) -> Result<Option<Uncalled>> {
+    let accept = accept && !always;
     let how = board.note::<How>(KEY)?;
     if let Some(why) = uncalled(how.as_ref(), files, accept) {
         return Ok(Some(why));
     }
     board.put(CALL, &Some(accept))?;
+    board.put(ALWAYS, &always)?;
     if let Some(mut how) = how {
-        (how.called, how.accept_changes) = (Some(accept), accept);
+        (how.called, how.accept_changes, how.always) = (Some(accept), accept, always);
         board.put(KEY, &how)?;
     }
-    board.tell(Timestamp::now(), None, words::called(accept))?;
+    board.tell(Timestamp::now(), None, words::called(accept, always))?;
     Ok(None)
 }
 

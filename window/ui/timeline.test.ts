@@ -12,11 +12,11 @@ const need = (task: string, from: string, to: string, stop: Need['stop'] = 'answ
 const row = (id: string, more: Partial<Row> = {}): Row => ({
   id, number: id, title: `задача ${id}`, mark: 'ready', words: 'ждёт', complexity: null, depth: 0, program: false, step: null,
   steps: (['code', 'check', 'accept', 'merge', 'review', 'run'] as const).map((name) => ({ name, state: 'ahead', from: null, to: null, time: { secs: 0, since: null } })),
-  waits_for: [], risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false, ...more,
+  waits_for: [], risky: false, bug: false, stop: false, mode: 'auto', own: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false, ...more,
 })
 
 const view = (more: Partial<View> = {}): View => ({
-  project: 'p', edited: 0, running: true, paused: false, resume: null, accept: false, chain: false,
+  project: 'p', edited: 0, running: true, paused: false, resume: null, accept: false, always: false, chain: false,
   road: { epic: true, base: 'develop', live: null, stops: [], branch: null },
   unreleased: [], version: null, land: null,
   card: null, reading: false, progress: { title: null, parts: [0, 0, 0, 1, 2] }, now: [],

@@ -2966,11 +2966,12 @@ fn what_the_person_saves_is_checked_once_when_it_settles() {
     e.tried("a", Some((Some(false), "упал тест".into())), t(201));
     assert_eq!(e.queue().trials["a"].passed, Some(false));
     assert_eq!(why(&e, "a"), Some(&Why::Mine { flaw: None }), "проверка на ходу человека не зовёт");
-    assert_eq!(e.step(&saved(3, 105, 202)), tried, "сохранённое за это время тоже проверят");
-    e.tried("a", None, t(203));
-    assert_eq!(e.step(&saved(3, 105, 204)), tried, "оборванную повторят");
-    e.tried("a", Some((Some(true), String::new())), t(205));
-    assert_eq!(e.step(&saved(3, 105, 206)), Decision::Wait);
+    assert_eq!(e.step(&saved(3, 105, 210)), Decision::Wait, "не чаще раза в 10 секунд");
+    assert_eq!(e.step(&saved(3, 105, 211)), tried, "сохранённое за это время тоже проверят");
+    e.tried("a", None, t(212));
+    assert_eq!(e.step(&saved(3, 105, 213)), tried, "оборванную повторят");
+    e.tried("a", Some((Some(true), String::new())), t(214));
+    assert_eq!(e.step(&saved(3, 105, 215)), Decision::Wait);
 
     // Сданное проверяют целиком, а коммит очереди — не новое сохранение.
     e.recheck("a");
@@ -2983,4 +2984,52 @@ fn what_the_person_saves_is_checked_once_when_it_settles() {
     e.checked("a", Err(broken()));
     e.step(&saved(5, 332, 340));
     assert_eq!(e.step(&saved(5, 332, 341)), tried, "сохранённое, пока проверяли сданное, — новое");
+}
+
+#[test]
+fn when_the_person_is_always_called_a_task_without_its_own_mode_shows_a_plan_first() {
+    let f = Forest::new(
+        serde_json::from_value(json!([
+            {"id": "a", "title": "a", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel"], "created_at": t(0)},
+            {"id": "b", "title": "b", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel", "mode:auto"], "created_at": t(1)},
+        ]))
+        .unwrap(),
+    );
+    let mut e = engine();
+    e.call_always(true);
+
+    assert_eq!(e.step(&view(&f, t(0), 2)), plan("a"));
+    assert_eq!(e.step(&view(&f, t(0), 2)), launch("b"), "«сама» выбрана самой задаче");
+    e.launched("b", "qb".into(), t(0));
+
+    e.call_always(false);
+    assert_eq!(e.step(&view(&f, t(60), 2)), launch("a"), "уровень сняли — ждать согласия незачем");
+}
+
+#[test]
+fn a_task_that_already_has_code_is_not_asked_for_a_plan_when_the_level_rises() {
+    let f = stepped(&["a"], &[]);
+    let mut e = engine();
+    assert_eq!(fill(&mut e, &view(&f, t(0), 1)), ["a"]);
+
+    e.call_always(true);
+    e.sessions(state("qa", State::Done), t(60));
+    let again = e.step(&view(&f, t(120), 1));
+    assert_ne!(again, plan("a"));
+    assert!(e.queue().plans.is_empty() && why(&e, "a") != Some(&Why::Planning));
+}
+
+#[test]
+fn a_task_marked_as_the_persons_own_is_handed_to_them_when_the_queue_reaches_it() {
+    let f = Forest::new(
+        serde_json::from_value(json!([
+            {"id": "a", "title": "a", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel", "mode:mine"], "created_at": t(0)},
+        ]))
+        .unwrap(),
+    );
+    let mut e = engine();
+    e.call_always(true);
+
+    assert_eq!(e.step(&view(&f, t(0), 1)), Decision::Prepare { issue: "a".into(), session: None });
+    assert!(e.queue().mine.contains("a") && e.queue().plans.is_empty(), "план человеку не нужен");
 }

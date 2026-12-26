@@ -2044,12 +2044,14 @@ pub(crate) fn mode(root: &Path, project: &Path, tasks: &Door, mode: Mode, issues
             q.job(&id).is_some() || q.parked(&id).is_some_and(|p| p.session.is_some() && !p.why.plans())
         });
         ensure!(mode != Mode::Steps || !coded, "{id}: код уже пишут, план составлять поздно");
+        let yours = queue.as_ref().is_some_and(|q| q.mine.contains(&id));
+        ensure!(!yours, "{id}: код пишете вы: сначала bdvr mine {id} --agent");
         found.push(is);
     }
     let own = match mode {
         Mode::Steps => Some(rate::STEPS),
         Mode::Stop => Some(rate::STOP),
-        Mode::Auto => None,
+        Mode::Auto => Some(rate::AUTO),
     };
     for is in found {
         let has = |label: &str| is.labels.iter().any(|l| l == label);
@@ -2057,7 +2059,7 @@ pub(crate) fn mode(root: &Path, project: &Path, tasks: &Door, mode: Mode, issues
         if let Some(label) = own.filter(|l| !has(l)) {
             tasks.label(&is.id, label)?;
         }
-        for label in [rate::STEPS, rate::STOP].into_iter().filter(|l| Some(*l) != own && has(l)) {
+        for label in rate::MODES.into_iter().filter(|l| Some(*l) != own && has(l)) {
             tasks.unlabel(&is.id, label)?;
         }
         println!("{}: {}", is.id, words::mode(own));

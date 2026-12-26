@@ -10,11 +10,11 @@ const steps: Step[] = NAMES.map((name) => ({ name, state: 'ahead', from: null, t
 
 const row = (n: number, title: string, more: Partial<Row> = {}): Row => ({
   id: `shop-find.${n}`, number: `${n}`, title, mark: 'ready', words: '', complexity: 'medium', depth: 0, program: false, step: null, steps,
-  waits_for: [], risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false, ...more,
+  waits_for: [], risky: false, bug: false, stop: false, mode: 'auto', own: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false, ...more,
 })
 
 const rows = [
-  row(1, 'Индекс товаров', { stop: true, risky: true, stops: ['merge'] }),
+  row(1, 'Индекс товаров', { stop: true, mode: 'auto', own: false, risky: true, stops: ['merge'] }),
   row(2, 'Строка поиска в шапке'),
   row(3, 'Фильтр по цене и цвету', { waits_for: ['1'] }),
   row(4, 'Подсказки при вводе'),
@@ -53,7 +53,7 @@ function forecast(called: boolean): Forecast {
 const card: Card = {
   id: rows[3]!.id, number: '4', title: rows[3]!.title, mark: 'ready', program: false, complexity: 'medium', risky: false,
   after: [], before: [], words: 'нет критериев, пропустит', step: null, time_here: null, ask: null, sent: false, session: null,
-  model: null, planned: { model: 'sonnet', effort: 'medium' }, started: false, stop: false, tokens: null, report: null, changes: null,
+  model: null, planned: { model: 'sonnet', effort: 'medium' }, started: false, stop: false, mode: 'auto', own: false, tokens: null, report: null, changes: null,
   time: null, criteria: [], events: [], doing: [],
 }
 
@@ -65,7 +65,7 @@ export function starting(base: Screen): Screen {
       road: { epic: true, base: 'develop', live: 'main', stops: ['base'], branch: 'shop-search-integration' },
       progress: { title: 'Поиск по каталогу', parts: [0, 0, 0, 0, 6] },
     },
-    variants: [1, 2, 3].flatMap((parallel) => [false, true].map((accept) => ({ parallel, accept, forecast: forecast(!accept) }))),
+    variants: [1, 2, 3].flatMap((parallel) => (['trouble', 'important', 'always'] as const).map((level) => ({ parallel, accept: level === 'trouble', always: level === 'always', forecast: forecast(level !== 'trouble') }))),
     after: ahead('16:25').at,
     unclear: [card.id],
     led: true,
@@ -73,6 +73,7 @@ export function starting(base: Screen): Screen {
     command: null,
     parallel: 2,
     accept: false,
+    always: false,
   }
   return { ...base, view, cards: { ...base.cards, [card.id]: card }, first: card.id, starts: { epic: 'shop-search' }, ahead: start }
 }

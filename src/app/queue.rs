@@ -448,13 +448,15 @@ fn follow(world: &mut Real, done: &Queue) -> Result<bool> {
     how.branch = None;
     if let Some(plan) = &plan {
         how.parallel = plan.parallel;
-        (how.called, how.accept_changes) = (Some(plan.accept), plan.accept);
+        (how.called, how.accept_changes, how.always) = (Some(plan.accept), plan.accept, plan.always);
         world.board.put(how::CALL, &Some(plan.accept))?;
+        world.board.put(how::ALWAYS, &plan.always)?;
     }
     world.board.put(how::KEY, &how)?;
     let said = words::chain_next(&target);
     let inside = forest.ids(&target);
     let mut queue = Queue::new(target, Timestamp::now());
+    queue.always = how.always;
     queue.inherit(world.board.raised()?, &forest);
     queue.dropped = dropped.intersection(&inside).cloned().collect();
     queue.budget = done.budget;
@@ -766,7 +768,9 @@ impl Outside for Hands {
     }
 
     fn stops(&self, issue: &str) -> Result<bool> {
-        Ok(self.tasks.list()?.iter().any(|is| is.id == issue && rate::stops(is)))
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let always = board.note::<How>(how::KEY)?.is_some_and(|how| how.always);
+        Ok(self.tasks.list()?.iter().any(|is| is.id == issue && rate::stops(is, always)))
     }
 
     fn neighbours(&self, issue: &str) -> Result<Vec<String>> {
@@ -2975,13 +2979,16 @@ pub(crate) fn start(
         how.parallel = if named { how.parallel } else { plan.parallel };
         if !flagged {
             world.board.put(how::CALL, &Some(plan.accept))?;
+            world.board.put(how::ALWAYS, &plan.always)?;
         }
     }
     // Флаг — более новое слово, чем выбор в окне.
     if flagged {
         world.board.put(how::CALL, &None::<bool>)?;
+        world.board.put(how::ALWAYS, &false)?;
     } else {
         how.called = world.board.note::<Option<bool>>(how::CALL)?.flatten();
+        how.always = world.board.note::<bool>(how::ALWAYS)?.unwrap_or_default();
         how.follow(&config::applied(home, project).0);
     }
     world.board.put(how::KEY, &how)?;
@@ -3002,6 +3009,7 @@ pub(crate) fn start(
         world.picks.lifted(world.model.as_deref(), own, Some(r.level)).0 == Some(r.level.model())
     });
     queue.inherit(raised, &forest);
+    queue.always = how.always;
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);
     if let Some(plan) = plan {
@@ -3086,6 +3094,7 @@ pub(crate) fn resume(
         gone.retain(|id| !remembered.contains_key(id) || forest.get(id).is_some_and(|is| !is.closed()));
     }
     let mut engine = Engine::new(queue);
+    engine.call_always(how.always);
     let claude = queue_claude(&board, home, project);
     for id in &gone {
         driver::start_over(&mut engine, &mut Past { board: &board, claude: &claude }, id)?;
@@ -3199,6 +3208,11 @@ pub(crate) fn mine(root: &Path, project: &Path, tasks: &Door, issue: &str, check
         return pass(&board, &Demand::Check { issue });
     }
     if agent {
+        // Метка «делаю сам» снимается раньше: иначе очередь тут же вернёт задачу человеку.
+        let gives = board.queue()?.is_some_and(|q| Engine::new(q).gives(&issue));
+        if gives && forest.get(&issue).is_some_and(rate::mine) {
+            tasks.unlabel(&issue, rate::MINE)?;
+        }
         return pass(&board, &Demand::Give { issue });
     }
     let how = board.note::<How>(how::KEY)?.unwrap_or_default();

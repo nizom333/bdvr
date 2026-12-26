@@ -11,6 +11,8 @@ const SIGNS = {
   done: { tone: 'idle', icon: 'done' },
 } as const
 
-export function sign({ mark, program }: { mark: Mark; program: boolean }) {
+export function sign({ mark, program, mine }: { mark: Mark; program: boolean; mine?: object | null }) {
+  // «Делаю сам»: задача у человека, но очередь его не торопит.
+  if (mine) return { tone: 'mine', icon: 'self' } as const
   return mark === 'works' && program ? ({ tone: 'program', icon: 'test' } as const) : SIGNS[mark]
 }

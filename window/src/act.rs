@@ -25,6 +25,9 @@ pub enum Act {
     /// «Звать меня»: `accept` — очередь принимает сама.
     Call {
         accept: bool,
+        /// «Всегда»: человек нужен перед каждым планом и слиянием.
+        #[serde(default)]
+        always: bool,
     },
     Answer {
         issue: String,
@@ -51,6 +54,8 @@ pub enum Act {
         at: Option<Timestamp>,
         parallel: u8,
         accept: bool,
+        #[serde(default)]
+        always: bool,
     },
     /// Отменить назначенный запуск.
     Unstart {
@@ -85,10 +90,18 @@ pub enum Act {
         tip: String,
         text: String,
     },
-    /// «С остановкой» (`stop`) или «Сама».
+    /// «Режим» задач.
     Mode {
         issues: Vec<String>,
-        stop: bool,
+        mode: Way,
+    },
+    /// «Сдать на проверку» свою работу.
+    Submit {
+        issue: String,
+    },
+    /// «Открыть в редакторе» копию задачи.
+    Folder {
+        issue: String,
     },
     Model {
         issue: String,
@@ -128,6 +141,18 @@ pub enum Act {
     },
 }
 
+/// Что выбрали в «Режиме».
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Way {
+    /// По правилу: без своей метки.
+    Rule,
+    Auto,
+    Stop,
+    Step,
+    Mine,
+}
+
 const MODELS: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -146,6 +171,14 @@ pub enum Refusal {
     EmptyTitle,
     ForeignTask {
         issue: String,
+    },
+    /// «По шагам» у задачи, код которой уже пишут.
+    Coded {
+        issue: String,
+    },
+    /// Себе задачу сейчас не взять; `reason` — почему.
+    NotTaken {
+        reason: String,
     },
     NotAsked {
         issue: String,
@@ -286,12 +319,18 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Read { key } => return diff::mark_read(&board, key.clone()),
         Act::Land { issue, tip, since } => return land(home, project, &board, issue, tip, *since),
         Act::Return { issue, tip, text } => return send_back(home, project, &board, issue, tip, text),
-        Act::Start { target, at, parallel, accept } => {
+        Act::Start { target, at, parallel, accept, always } => {
             return start(
                 home,
                 project,
                 &board,
-                Plan { target: target.clone(), at: *at, parallel: (*parallel).clamp(1, 3), accept: *accept },
+                Plan {
+                    target: target.clone(),
+                    at: *at,
+                    parallel: (*parallel).clamp(1, 3),
+                    accept: *accept && !*always,
+                    always: *always,
+                },
             );
         }
         Act::Unstart { target } => return unstart(&board, target),
@@ -302,13 +341,8 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Merge { issues } => return merge(home, project, &board, issues),
         Act::Criteria { issue, criteria } => return fixes::write(home, project, &board, issue, criteria),
         Act::Path { issue, from } => return fixes::repath(home, project, &board, issue, from),
-        Act::Mode { issues, stop } => {
-            // Метка без значения: «начало» — она вся.
-            let (pin, value) = rate::STOP.split_at(rate::STOP.len() - "merge".len());
-            return issues
-                .iter()
-                .try_for_each(|issue| mark(home, project, &board, issue, &[(pin, stop.then_some(value))]));
-        }
+        Act::Mode { issues, mode } => return set_mode(home, project, &board, issues, *mode),
+        Act::Folder { issue } => return diff::open_folder(home, project, issue),
         Act::Model { issue, model, effort } => {
             ensure(MODELS.contains(&model.as_str()) && EFFORTS.contains(&effort.as_str()), || {
                 other(format!("{model}, {effort}"))
@@ -359,8 +393,9 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             let (parallel, ask) = (how.as_ref().map(|h| h.parallel), how.map(|h| h.ask));
             Demand::Resume { parallel, ask, week_limit, patience, budget: None, day_budget: None, accept }
         }
-        Act::Call { accept } => {
-            match how::call(&board, &config::applied(home, project).0, accept)? {
+        Act::Call { accept, always } => {
+            let accept = accept && !always;
+            match how::call(&board, &config::applied(home, project).0, accept, always)? {
                 Some(how::Uncalled::Project) => return Err(Refusal::ProjectCalls),
                 Some(how::Uncalled::NoReview) => return Err(Refusal::NoReview),
                 None => {}
@@ -369,7 +404,11 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             if !board.running() {
                 return Ok(());
             }
-            Demand::Call { accept }
+            Demand::Call { accept, always }
+        }
+        Act::Submit { issue } => {
+            ensure(queue.mine.contains(&issue), || Refusal::NotAsked { issue: issue.clone() })?;
+            Demand::Check { issue }
         }
         Act::Answer { issue, text } => {
             let text = text.trim().to_owned();
@@ -410,7 +449,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             exits::drop_criterion(&root, project, &board, &tasks, &issue, None)?;
             Demand::Retry { issue }
         }
-        Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } => return Ok(()),
+        Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } | Act::Folder { .. } => return Ok(()),
         Act::Group { .. } | Act::Merge { .. } => return Ok(()),
         Act::Criteria { .. } | Act::Path { .. } => return Ok(()),
         Act::Read { .. } | Act::Land { .. } | Act::Return { .. } => unreachable!(),
@@ -418,6 +457,49 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Start { .. } | Act::Unstart { .. } => unreachable!(),
     };
     Ok(board.demand(&demand)?)
+}
+
+/// Ставит задачам режим. Все проверяются раньше первой правки: отказ не должен оставить половину сделанной.
+/// Начатой задаче «Делаю сам» и уход от него передаются очереди поручением, остальное — метки.
+fn set_mode(home: &Path, project: &Path, board: &Board, issues: &[String], mode: Way) -> Result<()> {
+    let queue = board.queue()?;
+    let tasks = tasks(home, project, board)?;
+    let forest = Forest::new(tasks.list()?);
+    let alone = board.note::<How>(how::KEY)?.is_some_and(|how| how.no_branch);
+    let mut demands = Vec::new();
+    for issue in issues {
+        ensure(forest.get(issue).is_some(), || Refusal::ForeignTask { issue: issue.clone() })?;
+        let Some(q) = &queue else { continue };
+        let engine = Engine::new(q.clone());
+        let parked = q.parked(issue);
+        let coded = q.job(issue).is_some() || parked.is_some_and(|p| p.session.is_some() && !p.why.plans());
+        let yours = q.mine.contains(issue);
+        ensure(mode != Way::Step || !coded && !yours, || Refusal::Coded { issue: issue.clone() })?;
+        if mode == Way::Mine && !yours && (q.job(issue).is_some() || parked.is_some()) {
+            let takes = engine.takes_over(issue, &forest, alone);
+            takes.map_err(|why| Refusal::NotTaken { reason: words::not_taken(&why) })?;
+            demands.push(Demand::Take { issue: issue.clone() });
+        }
+        if mode != Way::Mine && yours {
+            ensure(engine.gives(issue), || Refusal::NotAsked { issue: issue.clone() })?;
+            demands.push(Demand::Give { issue: issue.clone() });
+        }
+    }
+    // Начало метки: всё с ним, кроме новой, снимается.
+    let (stop, merge) = rate::STOP.split_at(rate::STOP.len() - "merge".len());
+    let own = match mode {
+        Way::Auto => Some(rate::AUTO),
+        Way::Step => Some(rate::STEPS),
+        Way::Mine => Some(rate::MINE),
+        Way::Rule | Way::Stop => None,
+    };
+    let mut set = [(stop, (mode == Way::Stop).then_some(merge)), ("mode:", own.map(|l| &l["mode:".len()..]))];
+    // Сначала новая метка: упавшая посреди правка не оставит задачу без остановки.
+    set.sort_by_key(|(_, value)| value.is_none());
+    for issue in issues {
+        mark(home, project, board, issue, &set)?;
+    }
+    demands.iter().try_for_each(|demand| Ok(board.demand(demand)?))
 }
 
 /// Задача стоит перед слиянием и ждёт согласия.
@@ -452,13 +534,13 @@ pub fn never_here(home: &Path, project: &Path, issue: &str) -> Result<Dropped> {
     let changed = || Refusal::Changed { issue: issue.to_owned() };
     let board = board(home, project)?;
     if board.queue()?.is_some_and(|queue| held(&queue, issue)) {
-        let stop = false;
-        perform(home, project, Act::Mode { issues: vec![issue.to_owned()], stop })?;
+        let mode = Way::Auto;
+        perform(home, project, Act::Mode { issues: vec![issue.to_owned()], mode })?;
         return Ok(Dropped::Label);
     }
     let landing = digest::landing(&board)?.filter(|l| l.name == issue).ok_or_else(changed)?;
     if landing.rule == digest::Rule::Risky {
-        perform(home, project, Act::Call { accept: true })?;
+        perform(home, project, Act::Call { accept: true, always: false })?;
         return Ok(Dropped::Call);
     }
     let entry = settings::find("git.land").map_err(other)?;
@@ -555,7 +637,7 @@ fn start(home: &Path, project: &Path, board: &Board, plan: Plan) -> Result<()> {
         ensure(!started, || Refusal::Started { issue: plan.target.name().to_owned() })?;
         return Ok(board.set_plan(Some(&plan))?);
     };
-    how::call(board, &files, plan.accept)?;
+    how::call(board, &files, plan.accept, plan.always)?;
     if let Some(_led) = Board::hold(board.dir()) {
         queue.begin = plan.at;
         if let Some(mut how) = board.note::<How>(how::KEY)? {
@@ -629,7 +711,7 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use bdvr::engine::{Parked, Queue, Why, Words};
+    use bdvr::engine::{Job, Parked, Queue, Why, Words};
     use bdvr::forest::Target;
     use bdvr::model::Status;
     use bdvr::store::Store;
@@ -680,13 +762,13 @@ mod tests {
     fn starting_another_target_plans_it_and_never_makes_a_second_queue() {
         let (home, project, board) = stand("start");
         let target = Target::Group("search".into());
-        let start = |at, parallel| Act::Start { target: target.clone(), at, parallel, accept: false };
+        let start = |at, parallel| Act::Start { target: target.clone(), at, parallel, accept: false, always: false };
         let at = Timestamp::now() + std::time::Duration::from_secs(3600);
 
         perform(&home, &project, start(Some(at), 2)).expect("назначить");
         perform(&home, &project, start(None, 7)).expect("передумать");
 
-        let plan = Plan { target: target.clone(), at: None, parallel: 3, accept: false };
+        let plan = Plan { target: target.clone(), at: None, parallel: 3, accept: false, always: false };
         assert_eq!(board.plan().expect("назначение"), Some(plan));
         assert_eq!(board.queue().expect("очередь").map(|q| q.target), Some(Target::Project), "прежняя на месте");
         assert_eq!(demands(&board), []);
@@ -865,9 +947,11 @@ mod tests {
             all.into_iter().find(|t| t.id == id).expect("задача")
         };
 
-        perform(&home, &project, Act::Mode { issues: two.clone(), stop: true }).expect("режим");
+        perform(&home, &project, Act::Mode { issues: two.clone(), mode: Way::Stop }).expect("режим");
         perform(&home, &project, Act::Group { issues: two.clone(), name: " speed ".into() }).expect("группа");
-        assert!(two.iter().all(|id| task(id).labels.iter().any(|l| l == "group:speed") && rate::stops(&task(id))));
+        assert!(
+            two.iter().all(|id| task(id).labels.iter().any(|l| l == "group:speed") && rate::stops(&task(id), false))
+        );
         assert!(task(&ids[2]).labels.is_empty());
 
         let said = refusal(&home, &project, Act::Group { issues: two.clone(), name: "a b".into() });
@@ -934,6 +1018,46 @@ mod tests {
     }
 
     #[test]
+    fn each_mode_leaves_exactly_its_own_label_and_taking_a_begun_task_is_told_to_the_queue() {
+        let (home, project, board) = stand("ways");
+        let ids = own(&home, &project, &board, &["Сжать картинки"]);
+        let set = |mode| perform(&home, &project, Act::Mode { issues: ids.clone(), mode });
+        let labels = || {
+            let all = tasks(&home, &project, &board).expect("дверь").list().expect("задачи");
+            all[0].labels.iter().filter(|l| !l.starts_with("complexity:")).cloned().collect::<Vec<_>>()
+        };
+
+        for (mode, label) in [
+            (Way::Step, vec![rate::STEPS]),
+            (Way::Stop, vec![rate::STOP]),
+            (Way::Mine, vec![rate::MINE]),
+            (Way::Auto, vec![rate::AUTO]),
+            (Way::Rule, vec![]),
+        ] {
+            set(mode).expect("режим");
+            assert_eq!(labels(), label, "{mode:?}");
+        }
+
+        let mut queue = Queue::new(Target::Project, Timestamp::UNIX_EPOCH);
+        let since = Timestamp::UNIX_EPOCH;
+        queue.jobs.push(Job {
+            issue: ids[0].clone(),
+            session: Some("s".into()),
+            since,
+            stopped: false,
+            words: Words::GoOn,
+        });
+        board.save(&queue).expect("запись");
+        let said = refusal(&home, &project, Act::Mode { issues: ids.clone(), mode: Way::Step });
+        assert_eq!(said, Refusal::Coded { issue: ids[0].clone() });
+        set(Way::Mine).expect("себе");
+        assert_eq!(
+            (labels(), demands(&board)),
+            (vec![rate::MINE.to_owned()], vec![Demand::Take { issue: ids[0].clone() }])
+        );
+    }
+
+    #[test]
     fn mode_and_model_are_labels_of_one_task_and_a_taken_task_keeps_its_model() {
         let (home, project, _board) = stand("labels");
         std::fs::create_dir_all(project.join(".bdvr")).expect("папка");
@@ -948,7 +1072,7 @@ mod tests {
         let model =
             |issue: &str, model: &str| Act::Model { issue: issue.into(), model: model.into(), effort: "low".into() };
 
-        perform(&home, &project, Act::Mode { issues: vec![one.clone()], stop: true }).expect("режим");
+        perform(&home, &project, Act::Mode { issues: vec![one.clone()], mode: Way::Stop }).expect("режим");
         perform(&home, &project, model(&one, "opus")).expect("модель");
         perform(&home, &project, model(&one, "haiku")).expect("модель");
 
@@ -956,7 +1080,7 @@ mod tests {
         said.sort();
         assert_eq!(said, ["effort:low", "model:haiku", "stop:merge"]);
         assert_eq!(labels(&two), Vec::<String>::new());
-        perform(&home, &project, Act::Mode { issues: vec![one.clone()], stop: false }).expect("режим");
+        perform(&home, &project, Act::Mode { issues: vec![one.clone()], mode: Way::Auto }).expect("режим");
         assert!(!labels(&one).contains(&"stop:merge".to_owned()));
         assert_eq!(refusal(&home, &project, model("a", "opus")), Refusal::Started { issue: "a".into() });
         assert!(matches!(refusal(&home, &project, model(&two, "gpt")), Refusal::Other { .. }));
@@ -995,14 +1119,14 @@ mod tests {
         let (home, project, board) = stand("call");
         let called = || board.note::<Option<bool>>(how::CALL).expect("запись").flatten();
 
-        perform(&home, &project, Act::Call { accept: true }).expect("выбор при стоящей очереди");
+        perform(&home, &project, Act::Call { accept: true, always: false }).expect("выбор при стоящей очереди");
         assert_eq!(called(), Some(true));
         assert_eq!(demands(&board), []);
 
         let _led = lead(&board);
-        perform(&home, &project, Act::Call { accept: false }).expect("выбор на ходу");
+        perform(&home, &project, Act::Call { accept: false, always: false }).expect("выбор на ходу");
         assert_eq!(called(), Some(false));
-        assert_eq!(demands(&board), [Demand::Call { accept: false }]);
+        assert_eq!(demands(&board), [Demand::Call { accept: false, always: false }]);
     }
 
     #[test]
@@ -1011,9 +1135,9 @@ mod tests {
         std::fs::create_dir_all(project.join(".bdvr")).expect("папка");
         std::fs::write(project.join(".bdvr/config.json"), r#"{"queue":{"accept_changes":false}}"#).expect("файл");
 
-        assert_eq!(refusal(&home, &project, Act::Call { accept: true }), Refusal::ProjectCalls);
+        assert_eq!(refusal(&home, &project, Act::Call { accept: true, always: false }), Refusal::ProjectCalls);
         assert_eq!(board.note::<Option<bool>>(how::CALL).expect("запись"), None);
-        perform(&home, &project, Act::Call { accept: false }).expect("звать можно всегда");
+        perform(&home, &project, Act::Call { accept: false, always: false }).expect("звать можно всегда");
     }
 
     #[test]

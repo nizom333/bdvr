@@ -21,13 +21,31 @@ pub const EFFORT_PIN: &str = "effort:";
 /// Метка задачи «По шагам»: сначала план и согласие с ним, потом код и остановка перед слиянием.
 pub const STEPS: &str = "mode:steps";
 
-/// Вливать ли её только по слову человека.
-pub fn stops(is: &Issue) -> bool {
-    steps(is) || is.labels.iter().any(|l| l == STOP)
+/// Метка задачи «Сама»: уровень «всегда» её не останавливает.
+pub const AUTO: &str = "mode:auto";
+
+/// Метка задачи «Делаю сам»: дойдя до неё, очередь отдаёт код человеку.
+pub const MINE: &str = "mode:mine";
+
+/// Свой режим задачи; задача без метки идёт по правилу.
+pub const MODES: [&str; 4] = [AUTO, STOP, STEPS, MINE];
+
+fn has(is: &Issue, label: &str) -> bool {
+    is.labels.iter().any(|l| l == label)
 }
 
-pub fn steps(is: &Issue) -> bool {
-    is.labels.iter().any(|l| l == STEPS)
+/// Вливать ли её только по слову человека. `always` — «Звать меня: всегда».
+pub fn stops(is: &Issue, always: bool) -> bool {
+    steps(is, always) || has(is, STOP)
+}
+
+/// Идёт ли задача по шагам: своим режимом или по правилу «всегда».
+pub fn steps(is: &Issue, always: bool) -> bool {
+    has(is, STEPS) || always && !MODES.iter().any(|m| has(is, m))
+}
+
+pub fn mine(is: &Issue) -> bool {
+    has(is, MINE)
 }
 
 /// Что человек выбрал этой задаче меткой с началом `pin`.

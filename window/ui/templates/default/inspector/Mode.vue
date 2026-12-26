@@ -1,22 +1,28 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import type { Card, Mode } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
 import Choice from '../parts/Choice.vue'
+import { ICONS } from './modes'
 
 /** Режим задачи и по какому правилу он такой; `trouble` — почему сменить не вышло. */
-const { stop, rule, words } = defineProps<{ stop: boolean; rule: keyof Words['rules']; words: Words; trouble: string }>()
-defineEmits<{ pick: [stop: boolean] }>()
+const { card, words } = defineProps<{ card: Card; rule: keyof Words['rules']; words: Words; trouble: string }>()
+defineEmits<{ pick: [mode: Mode | 'rule'] }>()
 
-const modes = computed(() => (['auto', 'stop'] as const).map((value) => ({ value, label: words.modes[value] })))
+const modes = computed(() => (['rule', 'auto', 'stop', 'step', 'mine'] as const).map((value) => ({ value, label: words.modes[value] })))
 </script>
 
 <template>
   <div>
     <p class="mode">
-      <Icon :name="stop ? 'stop' : 'auto'" />
+      <Icon :name="ICONS[card.mode]" />
       <strong>{{ words.mode }}</strong>
-      <Choice :value="stop ? 'stop' : 'auto'" :options="modes" :label="words.mode" @pick="(value) => $emit('pick', value === 'stop')" />
+      <!-- В строке — как задача пойдёт, в списке отмечено, что выбрано у неё самой. -->
+      <Choice :value="card.own ? card.mode : 'rule'" :options="modes" :label="words.mode" @pick="(value) => $emit('pick', value as Mode | 'rule')">
+        {{ words.modes[card.mode] }}
+        <Icon class="chevrons" name="chevrons" />
+      </Choice>
     </p>
     <p class="rule">{{ words.rules[rule] }}</p>
     <p v-if="trouble" role="alert">{{ trouble }}</p>
@@ -32,6 +38,11 @@ const modes = computed(() => (['auto', 'stop'] as const).map((value) => ({ value
 
 .mode strong {
   flex: 1;
+}
+
+.chevrons {
+  width: 11px;
+  height: 11px;
 }
 
 .rule {

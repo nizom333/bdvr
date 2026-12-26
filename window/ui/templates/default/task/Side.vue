@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { Card, Core, Demand, View } from '../../../core'
+import type { Card, Core, Demand, View, Mode as Way } from '../../../core'
 import type { Words } from '../../../words'
 import Facts from '../inspector/Facts.vue'
 import Feed from '../inspector/Feed.vue'
 import Files from '../inspector/Files.vue'
 import Mode from '../inspector/Mode.vue'
+import { toggled } from '../inspector/modes'
 import { useRoad } from '../inspector/road'
 import Session from '../inspector/Session.vue'
 import Steps from '../inspector/Steps.vue'
@@ -19,7 +20,7 @@ const files = ref(false)
 
 const tell = (what: Demand) => props.core.act(props.path, what)
 const copy = (session: string | null) => props.core.copy(props.path, session)
-const mode = (stop: boolean) => run(() => tell({ do: 'mode', issues: [props.card.id], stop }))
+const mode = (mode: Way | 'rule') => run(() => tell({ do: 'mode', issues: [props.card.id], mode }))
 const resume = computed(() => (props.card.step !== null || props.card.ask ? props.view.resume : null))
 </script>
 
@@ -31,8 +32,8 @@ const resume = computed(() => (props.card.step !== null || props.card.ask ? prop
       <span v-if="at >= 0" class="step">{{ words.stepN(at + 1, steps.length) }}</span>
     </p>
     <Session :issue="card.id" :session="card.session" :resume="resume" :words="words" :copy="copy" />
-    <Mode v-if="card.mark !== 'done'" :stop="card.stop" :rule="rule" :words="words" :trouble="trouble" @pick="mode" />
-    <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :stops="stops" :words="words" :busy="busy" :short="false" @toggle="mode(!card.stop)" />
+    <Mode v-if="card.mark !== 'done'" :card="card" :rule="rule" :words="words" :trouble="trouble" @pick="mode" />
+    <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :stops="stops" :words="words" :busy="busy" :short="false" @toggle="mode(toggled(card, view.always))" />
     <Facts v-if="!card.pending" :card="card" :words="words" :tell="tell" />
     <Files v-if="card.changes?.files.length" :changes="card.changes" :words="words" :open="files" @toggle="files = !files" />
     <Feed v-if="card.events.length" :events="card.events" :words="words" />

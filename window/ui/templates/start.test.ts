@@ -19,7 +19,7 @@ async function opened() {
   const core = { ...demo('Start'), start: async () => ({ ...screen.ahead!, plan }), propose: async () => ['есть подсказки'], act }
   const tell = vi.fn(async (what: Demand) => {
     acts.push(what)
-    if (what.do === 'start') plan = { target: what.target, at: what.at, parallel: what.parallel, accept: what.accept }
+    if (what.do === 'start') plan = { target: what.target, at: what.at, parallel: what.parallel, accept: what.accept, always: what.always }
     if (what.do === 'unstart') plan = null
   })
   const page = mount(Start, { props: { core, words: ru, path: '/work/shop', target: screen.starts!, view: screen.view, selected: '', tell } })
@@ -42,7 +42,7 @@ test('выбранное назначается одним поручением 
   const { acts, press } = await opened()
   await press('По три')
   await press('Поставить следующим')
-  expect(acts).toEqual([{ do: 'start', target: { epic: 'shop-search' }, at: null, parallel: 3, accept: false }])
+  expect(acts).toEqual([{ do: 'start', target: { epic: 'shop-search' }, at: null, parallel: 3, accept: false, always: false }])
   await press('Отменить запуск')
   expect(acts.at(-1)).toEqual({ do: 'unstart', target: { epic: 'shop-search' } })
 })

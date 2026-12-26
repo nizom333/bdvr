@@ -1,9 +1,10 @@
 #!/bin/sh
 # Проверка слияния: формат, линтер и тесты частей, которые изменила задача. Все тесты — в конце
 # эпика (.bdvr/final). Не понять, что изменилось, — тоже все. Лог в target/check.log.
+# Изменённое — по файлам копии, а не по коммитам: «Делаю сам» проверяет сохранённое до коммита.
 # Выбирает скрипт из общей ветки: в своей копии задача могла бы ответить «ни одного».
 parts=all
-if [ -n "$BDV_INTO" ] && files=$(git diff --name-only "$BDV_INTO" HEAD 2>/dev/null) &&
+if [ -n "$BDV_INTO" ] && files=$(git diff --name-only "$BDV_INTO" 2>/dev/null && git ls-files --others --exclude-standard) &&
   pick=$(git show "$BDV_INTO:scripts/parts.sh" 2>/dev/null); then
   parts=$(printf '%s\n' "$files" | sh -c "$pick" scripts/parts.sh) || parts=all
 fi

@@ -3,6 +3,7 @@ import { computed, inject } from 'vue'
 import type { Row } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
+import { ICONS } from '../inspector/modes'
 import { OpenTask } from '../session/inject'
 import { sign } from '../sign'
 import Path from './Path.vue'
@@ -11,7 +12,7 @@ const { row, words, selected } = defineProps<{ row: Row; words: Words; selected:
 
 const windowed = inject(OpenTask, () => {}, true)
 const look = computed(() => sign(row))
-const mode = computed(() => (row.stop ? 'stop' : 'auto'))
+const mode = computed(() => row.mode)
 const signs = computed(() => [
   ...(row.bug ? [{ icon: 'bug' as const, name: words.create.kinds.bug }] : []),
   ...(row.risky ? [{ icon: 'money' as const, name: words.risk }] : []),
@@ -26,7 +27,7 @@ const signs = computed(() => [
     <span class="one title">{{ row.title }}</span>
     <span class="one said">{{ row.words }}</span>
     <Path class="path" :row="row" />
-    <span class="one mode"><Icon :name="mode" />{{ words.modes[mode] }}</span>
+    <span class="one mode"><Icon :name="ICONS[mode]" />{{ words.modes[mode] }}</span>
     <span class="signs">
       <span v-for="s in signs" :key="s.icon" role="img" :aria-label="s.name"><Icon :name="s.icon" /></span>
     </span>

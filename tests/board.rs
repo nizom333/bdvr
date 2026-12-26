@@ -614,7 +614,9 @@ fn clearing_tells_whether_a_person_asked_to_halt() {
     let dir = TempDir::new().unwrap();
     let board = open(&dir);
     assert!(!board.clear().unwrap());
-    for (asked, halts) in [(Demand::Call { accept: true }, false), (Demand::Pause, true), (Demand::Stop, true)] {
+    for (asked, halts) in
+        [(Demand::Call { accept: true, always: false }, false), (Demand::Pause, true), (Demand::Stop, true)]
+    {
         board.demand(&asked).unwrap();
         assert_eq!(board.clear().unwrap(), halts, "{asked:?}");
         assert!(board.demands().unwrap().is_empty());

@@ -2,7 +2,7 @@
 import Icon, { type IconName } from '../Icon.vue'
 
 /** Значок на плитке: цвет говорит, кто сейчас занят. `ink` — на оранжевой карточке. */
-defineProps<{ name: IconName; tone?: 'plain' | 'you' | 'agent' | 'program' | 'ink' | 'idle'; size?: 'small' | 'medium' | 'large'; number?: string }>()
+defineProps<{ name: IconName; tone?: 'plain' | 'you' | 'agent' | 'program' | 'ink' | 'idle' | 'mine'; size?: 'small' | 'medium' | 'large'; number?: string }>()
 </script>
 
 <template>
@@ -78,6 +78,11 @@ b {
 .program {
   background: var(--program);
   color: var(--program-on);
+}
+
+.mine {
+  background: var(--you-soft);
+  box-shadow: inset 0 0 0 1px var(--you);
 }
 
 .ink {

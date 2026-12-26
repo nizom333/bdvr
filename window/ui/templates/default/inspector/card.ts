@@ -37,6 +37,8 @@ const said = (row: Row, old?: Card) => ({
   complexity: row.complexity,
   risky: row.risky,
   stop: row.stop,
+  mode: row.mode,
+  own: row.own,
   step: row.step ?? old?.step ?? null,
   words: row.words || (old?.words ?? ''),
 })

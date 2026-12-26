@@ -55,6 +55,8 @@ pub struct View {
     pub resume: Option<String>,
     /// Очередь принимает убранные тесты и рискованные места сама: «Звать меня» — «в беде».
     pub accept: bool,
+    /// «Звать меня: всегда».
+    pub always: bool,
     pub road: past::Road,
     /// Эпик или группа проверены и ждут «Влить».
     pub land: Option<Land>,
@@ -155,8 +157,12 @@ pub struct Row {
     /// Помечена рискованной: ошибка в ней пускает чужих, портит данные или деньги.
     pub risky: bool,
     pub bug: bool,
-    /// Помечена «с остановкой».
+    /// Вольют только по слову человека: своим режимом или по правилу «всегда».
     pub stop: bool,
+    /// Как задача пойдёт.
+    pub mode: Mode,
+    /// Режим выбран самой задаче, а не по правилу.
+    pub own: bool,
     /// Эпик, в котором задача лежит.
     pub epic: Option<Epic>,
     pub groups: Vec<String>,
@@ -185,6 +191,43 @@ pub struct Row {
     pub mine: Option<Mine>,
     /// Задачу можно взять себе.
     pub take: bool,
+}
+
+/// Как идёт задача.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Auto,
+    /// Остановится перед слиянием.
+    Stop,
+    /// Сначала план.
+    Step,
+    /// Код пишет человек.
+    Mine,
+}
+
+/// Действующий режим задачи и свой ли он.
+fn mode(shot: &Shot, is: &Issue) -> (Mode, bool) {
+    let queue = shot.queue.as_ref();
+    let always = shot.how.as_ref().unwrap_or(&shot.settled).always;
+    let always = always && !queue.is_some_and(|q| q.coded.contains(&is.id));
+    let taken = queue.is_some_and(|q| q.mine.contains(&is.id));
+    let own = taken || rate::MODES.iter().any(|label| is.labels.iter().any(|l| l == label));
+    let mode = if taken || rate::mine(is) {
+        Mode::Mine
+    } else if rate::steps(is, always) {
+        Mode::Step
+    } else if rate::stops(is, false) {
+        Mode::Stop
+    } else {
+        Mode::Auto
+    };
+    (mode, own)
+}
+
+/// «Звать меня: всегда».
+fn always(shot: &Shot) -> bool {
+    shot.how.as_ref().unwrap_or(&shot.settled).always
 }
 
 /// «Делаю сам».
@@ -259,8 +302,10 @@ pub struct Card {
     pub session: Option<String>,
     /// Модель, с которой работала сессия.
     pub model: Option<String>,
-    /// Помечена «с остановкой»: без человека очередь её не вольёт.
+    /// Как [`Row::stop`]: без человека очередь её не вольёт.
     pub stop: bool,
+    pub mode: Mode,
+    pub own: bool,
     /// Очередь за задачу уже бралась: модель и усилие больше не выбирают.
     pub started: bool,
     /// С чем пойдёт сессия: выбранное задаче или по настройкам.
@@ -562,7 +607,9 @@ impl Rows<'_> {
             complexity: Level::of(is),
             risky: rate::risky(is),
             bug: is.issue_type == "bug",
-            stop: rate::stops(is),
+            stop: rate::stops(is, always(self.shot)),
+            mode: mode(self.shot, is).0,
+            own: mode(self.shot, is).1,
             epic: self.epic(&is.id),
             groups: is.labels.iter().filter_map(|l| l.strip_prefix(GROUP_PREFIX)).map(line).collect(),
             depth: 0,
@@ -628,10 +675,12 @@ impl Rows<'_> {
         let how = self.shot.how.as_ref().unwrap_or(&self.shot.settled);
         let mut stops = Vec::new();
         // Спрашивают перед тем, как взять задачу; взятую уже не спросят.
-        if open && how.ask && step.is_none() {
+        let shows_plan = self.forest.get(id).is_some_and(|is| mode(self.shot, is).0 == Mode::Step)
+            && !queue.and_then(|q| q.plans.get(id)).is_some_and(|p| p.agreed);
+        if open && (how.ask && step.is_none() || shows_plan) {
             stops.push(StepName::Code);
         }
-        if open && self.forest.get(id).is_some_and(rate::stops) {
+        if open && self.forest.get(id).is_some_and(|is| rate::stops(is, how.always)) {
             stops.push(StepName::Merge);
         }
         let asks =
@@ -752,6 +801,7 @@ impl View {
             paused: shot.queue.as_ref().is_some_and(|q| q.pause.is_some()),
             resume: None,
             accept: how.accepts(),
+            always: how.always,
             land: land(shot, how),
             road: past::road(shot, how),
             unreleased: Vec::new(),
@@ -777,6 +827,7 @@ impl View {
                 at: q.begin,
                 parallel: how.parallel,
                 accept: how.accepts(),
+                always: how.always,
             }),
             planned: shot.plan.clone(),
             troubles: shot.troubles.values().map(|why| line(why)).collect(),
@@ -830,7 +881,9 @@ impl View {
                 words,
                 session: shot.known().agent(id).map(|a| line(&a.id)),
                 model: screen::ran(shot, id).map(line),
-                stop: is.is_some_and(rate::stops),
+                stop: row.stop,
+                mode: row.mode,
+                own: row.own,
                 started: taken || row.mark == Mark::Done || shot.runs.iter().any(|r| r.issue == id && !r.side()),
                 planned: is.map(|is| planned(shot, is)).unwrap_or_default(),
                 tokens: (spent > 0).then_some(Tokens { spent, cap: u64::from(cap) * 1_000_000 }),

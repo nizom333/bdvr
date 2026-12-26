@@ -55,7 +55,7 @@ test('режим, «пусть решит сама» и переключател
   await flushPromises()
   await page.find('aside.card button[aria-pressed="true"]').trigger('click')
   await flushPromises()
-  expect(act).toHaveBeenLastCalledWith('/work/shop', { do: 'mode', issues: ['shop-pay.3'], stop: false })
+  expect(act).toHaveBeenLastCalledWith('/work/shop', { do: 'mode', issues: ['shop-pay.3'], mode: 'rule' })
   await page.findAll('aside.card button').find((b) => b.text() === ru.decide)!.trigger('click')
   await flushPromises()
   expect(act).toHaveBeenLastCalledWith('/work/shop', { do: 'answer', issue: 'shop-pay.3', text: ru.decideText })
@@ -142,4 +142,62 @@ test('пока проект читается, окно говорит, что о
   expect(denied.find('main').text()).toContain('Системные настройки')
   expect(denied.find('main').text()).not.toContain(ru.access.ask)
   denied.unmount()
+})
+
+test('план до кода: пункты, замечание, согласие и отказ останавливать здесь', async () => {
+  const core = demo('Steps')
+  const act = vi.spyOn(core, 'act').mockResolvedValue()
+  const page = mount(templates.default, { props: { core, words: ru } })
+  await flushPromises()
+  const card = () => page.find('aside.card')
+  const press = async (label: string) => {
+    await card().findAll('button').find((b) => b.text() === label)!.trigger('click')
+    await flushPromises()
+  }
+  const said = () => act.mock.calls.at(-1)?.[1]
+  expect(card().findAll('section.you ol li').map((li) => li.text().slice(1))).toEqual(['Три повтора: через 1, 10 и 60 минут', 'После третьего покупатель получает письмо', 'Один ключ на заказ: дважды деньги не спишутся'])
+  await press(ru.plan.never)
+  expect(said()).toEqual({ do: 'mode', issues: ['shop-pay.6'], mode: 'auto' })
+  await press(ru.plan.go)
+  expect(said()).toMatchObject({ do: 'retry', issue: 'shop-pay.6' })
+  page.unmount()
+
+  const again = mount(templates.default, { props: { core, words: ru } })
+  await flushPromises()
+  await again.find(`aside.card textarea[aria-label="${ru.plan.change}"]`).setValue('Два повтора')
+  await again.find('aside.card form').trigger('submit')
+  await flushPromises()
+  expect(said()).toEqual({ do: 'answer', issue: 'shop-pay.6', text: 'Два повтора' })
+  again.unmount()
+})
+
+test('«Код пишете вы»: копия задачи, проверка сохранённого и сдача', async () => {
+  const core = demo('Mine')
+  const act = vi.spyOn(core, 'act').mockResolvedValue()
+  const written = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: written } })
+  const page = mount(templates.default, { props: { core, words: ru } })
+  await flushPromises()
+  const card = () => page.find('aside.card')
+  const press = async (label: string) => {
+    await card().findAll('button').find((b) => b.text() === label)!.trigger('click')
+    await flushPromises()
+  }
+  const said = () => act.mock.calls.at(-1)?.[1]
+  expect(card().text()).toContain('.claude/worktrees/shop-pay-6')
+  expect(card().text()).toContain(ru.mine.checks.failed)
+  expect(card().text()).toContain('письмо после третьей попытки не ушло')
+  await press(ru.mine.copy)
+  expect(written).toHaveBeenCalledWith('/work/shop/.claude/worktrees/shop-pay-6')
+  await press(ru.mine.open)
+  expect(said()).toEqual({ do: 'folder', issue: 'shop-pay.6' })
+  await press(ru.mine.submit)
+  expect(said()).toEqual({ do: 'submit', issue: 'shop-pay.6' })
+  await press(ru.mine.give)
+  expect(said()).toEqual({ do: 'mode', issues: ['shop-pay.6'], mode: 'rule' })
+
+  await card().find(`button[aria-label^="${ru.mode}:"]`).trigger('click')
+  const offered = [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent!.trim())
+  expect(offered).toEqual(Object.values(ru.modes))
+  page.unmount()
 })

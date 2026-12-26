@@ -89,13 +89,14 @@ fn the_chosen_view_is_remembered(cx: &mut TestAppContext) {
 #[test]
 fn command_digits_switch_only_the_views_that_exist() -> Result<()> {
     let mut desk = main_screen()?;
-    // «Списка» ещё нет, «Канбан» уже есть.
+    // Ненарисованный вид клавиша не открывает.
+    let state = desk.shared()?.state;
+    desk.update(|cx| state.update(cx, |state, _| state.draw(&[Pane::Scheme, Pane::Kanban])));
     desk.key("cmd-3")?;
     assert_eq!(pane(&mut desk)?, Pane::Scheme);
     desk.key("cmd-2")?;
     assert_eq!(pane(&mut desk)?, Pane::Kanban);
 
-    let state = desk.shared()?.state;
     desk.update(|cx| state.update(cx, |state, _| state.draw(ALL)));
     for (key, want) in [("2", Pane::Kanban), ("3", Pane::List), ("1", Pane::Scheme)] {
         desk.key(&format!("cmd-{key}"))?;

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use bdvr::view::{Card, View};
 use bdvr_native::app::{Live, Options, Root};
+use bdvr_native::list::List;
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
 use bdvr_native::state::Pane;
@@ -69,8 +70,12 @@ impl Desk {
         // Часы макета — 14:21, у «Остановилась» 14:30.
         let clock = if screen.name == "Stopped" { "2026-12-24T14:30:00+05" } else { "2026-12-24T14:21:00+05" };
         let clock: Timestamp = clock.parse()?;
-        // Вид в снимке очереди не пишется: образец доски назван по виду.
-        let pane = if screen.name == "Kanban" { Pane::Kanban } else { Pane::Scheme };
+        // Вид в снимке очереди не пишется: образцы доски и списка названы по виду.
+        let pane = match screen.name.as_str() {
+            "Kanban" => Pane::Kanban,
+            "Line" => Pane::List,
+            _ => Pane::Scheme,
+        };
         let window = cx.open_window(size(px(extent.0 as f32), px(extent.1 as f32)), |window, cx| {
             let root = cx.new(|cx| {
                 let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), memory, ..Default::default() };
@@ -143,6 +148,13 @@ impl Desk {
         self.settle()
     }
 
+    /// Нажатие одной кнопки без отпускания — так открывают меню.
+    pub fn press(&mut self, button: MouseButton, at: (f32, f32)) -> Result<()> {
+        let position = point(px(at.0), px(at.1));
+        self.send(PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }))?;
+        self.send(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }))
+    }
+
     pub fn point_at(&mut self, x: f32, y: f32) -> Result<()> {
         self.send(PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), ..Default::default() }))
     }
@@ -204,6 +216,11 @@ impl Desk {
             window
                 .update(cx, |root, _, cx| root.timeline().clone().update(cx, |line, _| (line.fit(tall), line.lanes())))
         })
+    }
+
+    pub fn list<R>(&mut self, read: impl FnOnce(&List, &gpui::App) -> R) -> Result<R> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, _, cx| read(root.list().read(cx), cx)))
     }
 
     pub fn show(&mut self, view: View) -> Result<()> {

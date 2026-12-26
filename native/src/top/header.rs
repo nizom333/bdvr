@@ -2,10 +2,10 @@
 use bdvr::list::Mark;
 use bdvr::view::View;
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, Div, Entity, FontWeight, Window, div, px};
+use gpui::{App, ClickEvent, Div, FontWeight, Window, div, px};
 
 use super::{status, words};
-use crate::parts::{Button, Icon, Item, Place, Segmented, Shared, menu, tip};
+use crate::parts::{Button, Icon, Segmented, Shared, tip};
 use crate::state::State;
 use crate::theme::{Theme, radius, size};
 
@@ -53,28 +53,14 @@ fn tool(
     Button::new(id, shared, "").icon(glyph).name(name).quiet().on_click(click)
 }
 
-/// Задачи очереди меню: выбранная из него открывается. До поиска в «Списке».
+/// Ищет «Список»: с других видов открывается он.
 fn find(shared: &Shared) -> Button {
-    let shared = shared.clone();
-    let part = shared.clone();
-    Button::new("find", &part, "").icon(Icon::Search).name(words::FIND).quiet().on_click(move |click, window, cx| {
-        let view = shared.state.read(cx).view();
-        let (ids, items): (Vec<String>, Vec<Item>) = view
-            .into_iter()
-            .flat_map(|v| &v.queue)
-            .map(|r| (r.id.clone(), Item::new(words::found(&r.number, &r.title))))
-            .unzip();
-        if ids.is_empty() {
-            return;
-        }
-        let state: Entity<State> = shared.state.clone();
-        let pick = move |i: usize, _: &mut Window, cx: &mut App| {
-            state.update(cx, |state, cx| {
-                state.pick(ids[i].clone());
-                cx.notify();
-            });
-        };
-        menu(&shared, Place::At(click.position()), items, pick, window, cx);
+    let state = shared.state.clone();
+    Button::new("find", shared, "").icon(Icon::Search).name(words::FIND).quiet().on_click(move |_, _, cx| {
+        state.update(cx, |state, cx| {
+            state.find();
+            cx.notify();
+        });
     })
 }
 

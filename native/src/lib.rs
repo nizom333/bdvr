@@ -4,7 +4,7 @@ pub mod app;
 pub use bdvr_desk::feed;
 pub mod inspector;
 mod kanban;
-mod list;
+pub mod list;
 pub mod parts;
 pub mod scheme;
 pub mod side;

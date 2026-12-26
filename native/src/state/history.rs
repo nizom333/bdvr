@@ -81,4 +81,20 @@ impl State {
             self.look(id);
         }
     }
+
+    pub fn show_inspector(&mut self) {
+        self.inspector_hidden = false;
+    }
+
+    /// Поиск живёт в «Списке»: со «Схемы» и «Канбана» открывается он.
+    pub fn find(&mut self) {
+        if self.panes.contains(&Pane::List) {
+            self.open(Pane::List);
+            self.finding += 1;
+        }
+    }
+
+    pub fn finding(&self) -> u32 {
+        self.finding
+    }
 }

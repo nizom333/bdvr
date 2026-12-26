@@ -95,6 +95,13 @@ impl State {
         .detach();
     }
 
+    /// Поручение о задаче: отказ виден под шапкой.
+    pub fn ask(&mut self, act: Act, cx: &mut Context<Self>) {
+        if self.perform(act, cx, |state, refusal, _| state.refused = refusal) {
+            self.refused = None;
+        }
+    }
+
     pub fn pause(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.paused.is_some_and(|w| w.flying) {
             return;

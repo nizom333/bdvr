@@ -221,6 +221,11 @@ impl Picture {
         if screen.bracketed_paste() { format!("\x1b[200~{text}\x1b[201~") } else { text }.into_bytes()
     }
 
+    /// Ждёт ли команда ввод: программы на весь экран включают режим вставки, когда готовы читать.
+    pub fn takes_paste(&self) -> bool {
+        self.parser.screen().bracketed_paste()
+    }
+
     /// Байты события мыши; `area` — где на внешнем экране нарисовано окошко. Колесо, о котором команда не
     /// просила, листает историю, а на запасном экране, где её нет, — нажимает стрелки.
     pub fn mouse(&mut self, event: MouseEvent, area: Rect) -> Vec<u8> {

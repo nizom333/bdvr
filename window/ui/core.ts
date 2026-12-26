@@ -366,6 +366,7 @@ export type Refusal =
   | { why: 'not_led'; command: string }
   | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held' | 'changed' | 'started' | 'unread'; issue: string }
   | { why: 'not_session' | 'foreign_session'; session: string }
+  | { why: 'unsent' }
   | { why: 'other'; text: string }
 
 export interface Limit {

@@ -27,6 +27,10 @@ const HIDDEN: Duration = Duration::from_millis(250);
 /// Сколько верить ответу доски, ведёт ли очередь эту сессию: читать её на каждую клавишу незачем.
 const LED: Duration = Duration::from_secs(2);
 
+/// Сколько ждать, пока подключённая сессия станет принимать ввод.
+const READY: Duration = Duration::from_secs(10);
+/// Между включённой вставкой, текстом и Enter: иначе Enter попадает в саму вставку.
+const SETTLE: Duration = Duration::from_millis(300);
 /// Самый большой терминал и его история: знак занимает 32 байта, вместе это до 12 МБ из 20, на которые окну можно
 /// вырасти.
 const MOST: (u16, u16) = (200, 320);
@@ -96,6 +100,28 @@ pub fn command(home: &Path, project: &Path, session: &str) -> Result<Cmd> {
 
 fn foreign(session: &str) -> Refusal {
     Refusal::ForeignSession { session: session.to_owned() }
+}
+
+/// Пишет строку работающей сессии: подключается к ней на время, вставляет и жмёт Enter.
+pub fn say(command: &Cmd, text: &str) -> Result<()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(());
+    }
+    let mut pane = Pane::show(command, Picture::new(40, 120))?;
+    let until = Instant::now() + READY;
+    while !pane.read(Picture::takes_paste) {
+        if pane.ended().is_some() || Instant::now() > until {
+            return Err(Refusal::Unsent);
+        }
+        thread::sleep(EVERY);
+    }
+    thread::sleep(SETTLE);
+    pane.paste(text);
+    thread::sleep(SETTLE);
+    pane.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    thread::sleep(SETTLE);
+    Ok(())
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -609,5 +635,21 @@ mod tests {
         assert!(matches!(stand.input(paste("чужое\r")), Err(Refusal::ForeignSession { .. })));
         assert!(matches!(stand.key("a", [false; 4]), Err(Refusal::ForeignSession { .. })));
         assert!(stand.frames.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn a_line_written_to_the_agent_arrives_as_a_paste_and_enter() {
+        let dir = folder("say");
+        // Как настоящая сессия: сначала включает вставку, потом читает строку.
+        let script = "sleep 0.3; printf '\\033[?2004h> '; IFS= read -r line; printf '%s' \"$line\" > said; sleep 5";
+        say(&sh(&dir, script), "проверь и письмо без почты").expect("дошло");
+        let said = std::fs::read_to_string(dir.join("said")).expect("строка");
+        assert_eq!(said, "\x1b[200~проверь и письмо без почты\x1b[201~");
+    }
+
+    #[test]
+    fn a_session_that_never_takes_input_is_said_not_to_have_got_the_line() {
+        let dir = folder("unsaid");
+        assert_eq!(say(&sh(&dir, "echo конец"), "привет"), Err(Refusal::Unsent));
     }
 }

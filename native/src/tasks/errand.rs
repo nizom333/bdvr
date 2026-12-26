@@ -1,4 +1,5 @@
 //! Поручения со страницы: записать задачу и сделать что-то с выбранными.
+use bdvr::forest::Target;
 use bdvr_desk::act::Act;
 use gpui::Context;
 
@@ -11,6 +12,8 @@ pub(crate) enum Doing {
     Mode(usize),
     First,
     Group,
+    /// Собрать группу и открыть её экран начала.
+    Start,
     Merge,
     Defer,
 }
@@ -71,8 +74,13 @@ impl Tasks {
             return;
         }
         let (this, asked, about) = (cx.entity(), self.project.clone(), self.picked.chosen.clone());
+        let then = match (&act, doing) {
+            (Act::Group { name, .. }, Doing::Start) => Some(Target::Group(name.clone())),
+            _ => None,
+        };
         let went = self.shared.state.update(cx, |state, cx| {
-            state.perform(act, cx, move |_, refusal, cx| {
+            state.perform(act, cx, move |state, refusal, cx| {
+                let then = then.filter(|_| refusal.is_none());
                 this.update(cx, |this, cx| {
                     if this.project != asked {
                         return;
@@ -81,10 +89,14 @@ impl Tasks {
                     (this.busy, this.trouble) = (None, refusal);
                     // Пока ждали, выбрали другое: снимать нечего.
                     if done && clear && this.picked.chosen == about {
-                        (this.picked, this.naming) = (Picked::default(), false);
+                        (this.picked, this.naming) = (Picked::default(), None);
                     }
                     cx.notify();
                 });
+                if let Some(group) = then {
+                    state.start_of(group);
+                    cx.notify();
+                }
             })
         });
         if went {
@@ -95,10 +107,11 @@ impl Tasks {
 
     pub(super) fn put_in_group(&mut self, cx: &mut Context<Self>) {
         let name = self.group.read(cx).text().trim().to_owned();
+        let Some(doing) = self.naming else { return };
         if name.is_empty() {
             return;
         }
         let act = Act::Group { issues: self.picked.chosen.clone(), name };
-        self.run(Doing::Group, act, true, cx);
+        self.run(doing, act, true, cx);
     }
 }

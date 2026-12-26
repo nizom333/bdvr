@@ -46,8 +46,8 @@ pub struct Tasks {
     find: Entity<Input>,
     write: Entity<Input>,
     group: Entity<Input>,
-    /// Открыта строка для имени группы.
-    naming: bool,
+    /// Открыта строка для имени группы: что с ней сделать.
+    naming: Option<Doing>,
     /// Куда поставить курсор набора при следующей отрисовке.
     grab: Option<FocusHandle>,
     /// Откуда забрали курсор набора: туда он вернётся.
@@ -119,7 +119,7 @@ impl Tasks {
             find,
             write,
             group,
-            naming: false,
+            naming: None,
             grab: None,
             back: None,
             adding: Writing::default(),
@@ -221,7 +221,7 @@ impl Tasks {
         if project != self.project {
             self.project = project;
             (self.picked, self.folded) = (Picked::default(), arrange::folded());
-            (self.busy, self.trouble, self.unwritten, self.naming) = (None, None, None, false);
+            (self.busy, self.trouble, self.unwritten, self.naming) = (None, None, None, None);
             self.scroll = Scroll::default();
             (self.unfolded, self.lists, self.drag, self.writing) = Default::default();
             self.fixing.anew();
@@ -247,7 +247,7 @@ impl Tasks {
 
     /// Выбор сменился: прежний отказ и имя группы — не о нём.
     fn picked_anew(&mut self, cx: &mut Context<Self>) {
-        (self.trouble, self.naming) = (None, false);
+        (self.trouble, self.naming) = (None, None);
         cx.notify();
     }
 
@@ -285,7 +285,7 @@ impl Tasks {
     /// `Esc` в поле: набранное стирается, клавиши снова у окна.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.update(cx, |find, cx| find.set_text("", cx));
-        self.naming = false;
+        self.naming = None;
         if let Some(back) = self.back.take() {
             window.focus(&back, cx);
         }

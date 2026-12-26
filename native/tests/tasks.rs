@@ -3,6 +3,7 @@
 mod common;
 
 use anyhow::{Context as _, Result};
+use bdvr::forest::Target;
 use bdvr::view::Row;
 use bdvr_native::state::Room;
 use common::{Desk, Real, Screen, real};
@@ -24,6 +25,11 @@ fn open() -> Result<Desk> {
     let mut desk = Desk::open(Screen::read("Tasks")?, false, (1440, 900))?;
     desk.click(SIDE.0, SIDE.1)?;
     Ok(desk)
+}
+
+fn where_now(desk: &mut Desk) -> Result<(Room, Option<Target>)> {
+    let state = desk.shared()?.state;
+    Ok(desk.update(|cx| (state.read(cx).room(), state.read(cx).starting().target().cloned())))
 }
 
 fn shown(desk: &mut Desk) -> Result<Vec<String>> {
@@ -213,7 +219,7 @@ fn a_refused_task_keeps_what_was_typed_and_says_why() -> Result<()> {
 /// Кнопки правой колонки.
 const STOP: (f32, f32) = (1270., 199.);
 const GROUP: (f32, f32) = (1155., 342.);
-const DEFER: (f32, f32) = (1330., 342.);
+const DEFER: (f32, f32) = (1160., 376.);
 
 fn choose_both(desk: &mut Desk) -> Result<()> {
     desk.click(AT, PAY3)?;
@@ -298,5 +304,39 @@ fn the_field_of_the_boards_keeps_the_cursor_while_they_are_read() -> Result<()> 
     desk.show(view)?;
     desk.type_text(" 2")?;
     assert_eq!(written(&mut desk)?.0, "Чек 2");
+    Ok(())
+}
+
+/// «Начать» в ряду действий правой колонки.
+const START: (f32, f32) = (1232., 342.);
+
+#[test]
+fn the_chosen_become_a_group_and_its_start_screen_opens() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "start")?;
+    choose_both(&mut desk)?;
+    desk.click(START.0, START.1)?;
+    // Без имени начинать нечего.
+    desk.key("enter")?;
+    assert_eq!(where_now(&mut desk)?.0, Room::Tasks);
+    desk.type_text("speed")?;
+    desk.key("enter")?;
+    let labels: Vec<_> = real.door.list()?.into_iter().map(|t| t.labels).collect();
+    assert!(labels.iter().all(|l| l.contains(&"group:speed".into())), "{labels:?}");
+    assert_eq!(where_now(&mut desk)?, (Room::Start, Some(Target::Group("speed".into()))));
+    assert!(chosen(&mut desk)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_refused_group_does_not_open_the_start_screen() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "nostart")?;
+    choose_both(&mut desk)?;
+    desk.click(START.0, START.1)?;
+    desk.type_text("a b")?;
+    desk.key("enter")?;
+    assert_eq!(where_now(&mut desk)?.0, Room::Tasks);
+    assert_eq!(chosen(&mut desk)?, real.ids);
     Ok(())
 }

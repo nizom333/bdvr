@@ -63,6 +63,20 @@ const TITLE: usize = 50;
 
 /// Сколько ждать ответа: пока оценивают сложность, стоит вся очередь, а работу читают рядом с ней.
 const ASK_TIME: Duration = Duration::from_secs(10 * 60);
+
+/// Чего нет в начале замеряемой сессии.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Without {
+    /// Нашего правила.
+    Rule,
+    /// Всех CLAUDE.md [code.claude.com/docs/en/env-vars; имя переменной есть в программе 2.1.358].
+    Memory,
+    /// Read, Edit и Write.
+    Files,
+}
+
+const NO_CLAUDE_MD: &str = "CLAUDE_CODE_DISABLE_CLAUDE_MDS";
+
 /// Срок пробного запуска: зависшая сессия остановила бы всё сравнение. Число выбрано с запасом, не по замеру.
 const TRY_TIME: Duration = Duration::from_secs(90 * 60);
 const READ_TIME: Duration = Duration::from_secs(20 * 60);
@@ -496,7 +510,7 @@ impl Claude {
     ///
     /// Инструмент, который модель успеет позвать, не выполнится: его отклоняет хук, а на начало
     /// контекста хук не влияет [замер 24.12.2026, 2.1.357: с `--max-turns 1` расход — один запрос].
-    pub fn start_size(&self, model: &str) -> Result<(u64, f64)> {
+    pub fn start_size(&self, model: &str, without: Option<Without>) -> Result<(u64, f64)> {
         let is = Issue { id: "measure".into(), title: "замер старта".into(), ..Issue::default() };
         let rule = rules::session(
             &self.project,
@@ -512,7 +526,24 @@ impl Claude {
         let at = cmd.args.iter().position(|a| a == "--settings").context("нет настроек сессии")? + 1;
         let mut settings: Value = serde_json::from_str(&cmd.args[at])?;
         settings["hooks"]["PreToolUse"] = serde_json::json!([{"hooks": [{"type": "command", "command": "exit 2"}]}]);
+        if without == Some(Without::Memory) {
+            settings["env"][NO_CLAUDE_MD] = "1".into();
+            cmd.env.push((NO_CLAUDE_MD.into(), Some("1".into())));
+        }
         cmd.args[at] = settings.to_string();
+        match without {
+            Some(Without::Rule) => {
+                if let Some(at) = cmd.args.iter().position(|a| a == "--append-system-prompt") {
+                    cmd.args.drain(at..at + 2);
+                }
+            }
+            Some(Without::Files) => {
+                for tools in cmd.args.iter_mut().filter(|a| a.starts_with("--tools=")) {
+                    *tools = tools.replace(",Read,Edit,Write", "");
+                }
+            }
+            Some(Without::Memory) | None => {}
+        }
         self.hand_over_added(&mut cmd)?;
         cmd.timeout = ASK_TIME;
         let a = Answer::parse(&proc::output(&cmd)?)?;

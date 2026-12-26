@@ -1,3 +1,4 @@
+use crate::claude::Without;
 use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
@@ -454,6 +455,19 @@ pub fn shown(value: &Value) -> String {
 }
 
 pub const NOT_MEASURED: &str = "не замерено";
+pub const MEASURE_DEFAULT: &str = "умолчания";
+pub const MEASURE_NOW: &str = "нынешние настройки";
+pub const ONLY_NAME: &str = "Здесь хранятся только имена переменных: значение берётся из вашего окружения.";
+pub const NOT_A_NAME: &str = "Это не имя переменной: латинские буквы, цифры и _, не с цифры.";
+pub const NOT_A_PATH: &str = "Это не путь и не шаблон: пустое и строки с # в начале не принимаются.";
+
+pub fn measure_without(without: Without) -> &'static str {
+    match without {
+        Without::Rule => "без правила очереди",
+        Without::Memory => "без CLAUDE.md",
+        Without::Files => "без Read, Edit, Write",
+    }
+}
 
 /// Строка под ключом `session.*`: сколько токенов в начале сессии.
 pub fn start_cost(default: Option<u64>, current: Option<u64>, key: &str) -> String {

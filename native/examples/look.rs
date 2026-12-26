@@ -99,22 +99,37 @@ fn popped_look(screen: Screen, sample: &RgbaImage, dark: bool, file: &Path) -> R
     shares.last().map(|s| s.1).context("нечего сравнивать")
 }
 
-const SETTINGS: &str = "Settings";
+/// Экраны окна настроек: их данные — файлы во временном доме, а не доска.
+const MARGIN: u32 = 24;
+const SETTINGS: [&str; 3] = ["SetCode", "SetSession", "Settings"];
 
 /// Окно настроек со своим размером и своими файлами.
-fn settings_look(shots: &Path, out: &Path, dark: bool, asked: (Option<u32>, Option<u32>)) -> Result<()> {
-    let sample = image::open(shots.join("Settings.png")).context("нет образца Settings")?.to_rgba8();
+fn settings_look(name: &str, shots: &Path, out: &Path, dark: bool, asked: (Option<u32>, Option<u32>)) -> Result<()> {
+    let sample =
+        image::open(shots.join(format!("{name}.png"))).with_context(|| format!("нет образца {name}"))?.to_rgba8();
+    // Образцы новых разделов сняты с полями и тенью: окно — внутри них.
+    let sample = match name {
+        "Settings" => sample,
+        _ => image::imageops::crop_imm(
+            &sample,
+            MARGIN,
+            MARGIN,
+            sample.width() - 2 * MARGIN,
+            sample.height() - 2 * MARGIN,
+        )
+        .to_image(),
+    };
     let own = sample.dimensions();
     let extent = (asked.0.unwrap_or(own.0), asked.1.unwrap_or(own.1));
-    let ours = common::settings::picture(dark, extent)?;
+    let ours = common::settings::picture(name, dark, extent)?;
     if dark || extent != own {
-        let file = out.join(format!("Settings-{}x{}{}.png", extent.0, extent.1, if dark { "-dark" } else { "" }));
+        let file = out.join(format!("{name}-{}x{}{}.png", extent.0, extent.1, if dark { "-dark" } else { "" }));
         ours.save(&file)?;
-        println!("Settings: образца для такого вида нет, только наш снимок: {}", file.display());
+        println!("{name}: образца для такого вида нет, только наш снимок: {}", file.display());
         return Ok(());
     }
-    let file = out.join("Settings.png");
-    println!("Settings: {}", file.display());
+    let file = out.join(format!("{name}.png"));
+    println!("{name}: {}", file.display());
     let shares = compare(&sample, &ours, &file)?;
     println!("  {:<14} {:>5.1}%", "всё окно", shares.last().context("нечего сравнивать")?.1);
     Ok(())
@@ -151,13 +166,12 @@ fn main() -> Result<()> {
     if names.is_empty() {
         let files = std::fs::read_dir(&demo)?.collect::<std::io::Result<Vec<_>>>()?;
         names = files.iter().filter_map(|f| f.path().file_stem()?.to_str().map(str::to_owned)).collect();
-        // Данные этого экрана — файлы настроек, а не доска.
-        names.push(SETTINGS.into());
+        names.extend(SETTINGS.map(String::from));
         names.sort();
     }
     for name in names {
-        if name == SETTINGS {
-            settings_look(&shots, &out, args.dark, (args.width, args.height))?;
+        if SETTINGS.contains(&name.as_str()) {
+            settings_look(&name, &shots, &out, args.dark, (args.width, args.height))?;
             continue;
         }
         let screen = Screen::read(&name)?;

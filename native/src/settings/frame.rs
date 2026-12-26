@@ -3,11 +3,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use bdvr_desk::settings::Files;
+use bdvr_desk::settings::{Facts, Files, List};
 use gpui::prelude::*;
 use gpui::{Bounds, Context, Div, Entity, FocusHandle, FontWeight, Pixels, Subscription, Task, Window, div, px};
 
 use super::edit::{Field, Hope, Said};
+use super::lists::Adding;
 use super::rows::Drawn;
 use super::turn::Turn;
 use super::{Row, Section, words};
@@ -30,6 +31,13 @@ pub struct Settings {
     pub(super) place: Place,
     /// `None` — ещё читаются.
     pub(super) files: Option<Files>,
+    /// Что знает доска проекта: замер и обычная цена задач.
+    pub(super) facts: Facts,
+    /// Почему замер не вышел.
+    pub(super) measure_said: Option<String>,
+    /// Поля «дописать» у двух списков проекта.
+    pub(super) adding: [Option<Adding>; 2],
+    pub(super) list_said: Option<(List, String)>,
     pub(super) hopes: Vec<Hope>,
     pub(super) turn_of_write: u64,
     pub(super) writing: Option<Task<()>>,
@@ -76,6 +84,7 @@ impl Settings {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.reread(cx);
+                this.reread_facts(cx);
             }
             cx.notify();
         })
@@ -105,6 +114,10 @@ impl Settings {
             project: false,
             place,
             files: None,
+            facts: Facts::default(),
+            measure_said: None,
+            adding: [None, None],
+            list_said: None,
             hopes: Vec::new(),
             turn_of_write: 0,
             writing: None,
@@ -125,7 +138,18 @@ impl Settings {
 
     fn followed(mut self, from: &Entity<State>, cx: &mut Context<Self>) -> Self {
         self.follow(from, cx);
+        self.reread_facts(cx);
         self
+    }
+
+    /// Открывает раздел с этой строкой выбранной и с этими данными доски — для снимков и тестов.
+    pub fn show(&mut self, name: &str, key: &str, facts: Facts, cx: &mut Context<Self>) {
+        let Some(at) = self.sections.iter().position(|s| s.name == name) else { return };
+        let mut rows = self.sections[at].groups.iter().flat_map(|g| g.rows);
+        let picked = rows.find(|r| r.key == key).map(|r| r.key);
+        self.facts = facts;
+        (self.at, self.picked) = (at, picked);
+        cx.notify();
     }
 
     pub(super) fn asked<'a>(&self, cx: &'a gpui::App) -> &'a str {

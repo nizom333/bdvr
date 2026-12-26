@@ -1,8 +1,14 @@
 //! Настройки для окна: что записано в файлах и запись той же дорогой, что у `bdvr config set`.
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use bdvr::board::Board;
+pub use bdvr::claude::Without;
+pub use bdvr::lists::List;
+pub use bdvr::measure::{Measured, Now, Part, runs};
 use bdvr::settings::{self, Layer, Origin, Value};
-use bdvr::{config, prefs};
+pub use bdvr::summary::Typical;
+use bdvr::{config, lists, measure, prefs, summary, work};
 
 /// Что лежит в файлах человека и проекта.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -10,6 +16,18 @@ pub struct Files {
     pub layers: Vec<Layer>,
     /// Что в файлах не понято и пропущено.
     pub skipped: Vec<String>,
+    /// Строки `.worktreeinclude`.
+    pub included: Vec<String>,
+    /// Имена из `.bdvr/env`, как в папке: очередь возьмёт их после коммита.
+    pub env: Vec<String>,
+}
+
+/// Что известно о проекте из его доски; читать дороже, чем файлы, поэтому не каждые две секунды.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Facts {
+    pub measured: Measured,
+    /// Сколько обычно стоят задачи каждой сложности; мало влитых — сложности здесь нет.
+    pub levels: Vec<Typical>,
 }
 
 /// Почему значение не записано.
@@ -22,8 +40,56 @@ pub enum No {
 }
 
 pub fn read(home: &Path, project: &Path) -> Files {
-    let (layers, skipped) = config::layers(home, project);
-    Files { layers, skipped }
+    let (layers, mut skipped) = config::layers(home, project);
+    let mut list = |list| {
+        lists::read(project, list).unwrap_or_else(|why| {
+            skipped.push(format!("{why:#}"));
+            Vec::new()
+        })
+    };
+    let (included, env) = (list(List::Worktree), list(List::Env));
+    Files { layers, skipped, included, env }
+}
+
+/// Пополняет или чистит список проекта и отдаёт перечитанные файлы.
+pub fn list(home: &Path, project: &Path, list: List, entry: &str, add: bool) -> Result<Files, String> {
+    let done = if add { lists::add(project, list, entry) } else { lists::remove(project, list, entry) };
+    done.map_err(|why| format!("{why:#}"))?;
+    Ok(read(home, project))
+}
+
+pub fn facts(home: &Path, project: &Path) -> Facts {
+    let root = home.join(".config/bdvr");
+    let read = || -> anyhow::Result<Facts> {
+        let measured = measure::read(&root, project)?;
+        let main = work::main_folder(project);
+        let levels = match Board::place(&root, &main).exists() {
+            true => summary::typical(&Board::open(&root, &main)?)?.0,
+            false => Vec::new(),
+        };
+        Ok(Facts { measured, levels })
+    };
+    read().unwrap_or_else(|why| {
+        eprintln!("bdvr: {why:#}");
+        Facts::default()
+    })
+}
+
+/// Замер идёт: второй рядом заплатил бы за то же самое.
+static MEASURING: AtomicBool = AtomicBool::new(false);
+
+pub fn measuring() -> bool {
+    MEASURING.load(Ordering::SeqCst)
+}
+
+/// Платный замер старта, как `bdvr config measure`.
+pub fn measure(home: &Path, project: &Path) -> Result<(), String> {
+    if MEASURING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let done = measure::run(home, &home.join(".config/bdvr"), project, &mut |_, _, _| {});
+    MEASURING.store(false, Ordering::SeqCst);
+    done.map(drop).map_err(|why| format!("{why:#}"))
 }
 
 /// Записывает значение, а без него — убирает, и отдаёт перечитанные файлы.

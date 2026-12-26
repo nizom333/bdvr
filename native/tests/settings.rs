@@ -3,7 +3,7 @@ mod common;
 
 use anyhow::{Context as _, Result, ensure};
 use bdvr_native::parts::Icon;
-use bdvr_native::settings::{Control, Group, Row, Section, Side, When};
+use bdvr_native::settings::{Control, Group, Row, Section, Side, View, When};
 use common::settings::{App, Home, Pane};
 use serde_json::{Value, json};
 
@@ -24,8 +24,9 @@ const TRIAL: &[Section] = &[
         side: Side::Program,
         groups: &[Group {
             title: "",
+            view: View::Rows,
             rows: &[
-                row("queue.cap", "Потолок", Control::Step { by: 5, from: 20, unit: "$" }),
+                row("queue.cap", "Потолок", Control::Step { by: 5, from: 20, unit: "$", unset: "" }),
                 row("queue.prompt", "Поручение", Control::Text("/implement {id}")),
                 row("session.keep_plugins", "Плагины", Control::Words("имя")),
                 row("review.enabled", "Ревью", Control::Switch),
@@ -38,7 +39,9 @@ const TRIAL: &[Section] = &[
         about: "О втором.",
         glyph: Icon::Robot,
         side: Side::Around,
-        groups: &[Group { title: "", rows: &[row("rate.model", "Оценщик", Control::Select(&[]))] }],
+        groups: &[Group {
+            title: "", view: View::Rows, rows: &[row("rate.model", "Оценщик", Control::Select(&[]))]
+        }],
     },
 ];
 
@@ -289,5 +292,87 @@ fn tab_reaches_every_control_and_each_is_named() -> Result<()> {
     {
         ensure!(path.iter().any(|at| at == wanted), "не дойти до «{wanted}»: {path:?}");
     }
+    Ok(())
+}
+
+/// Раздел сменяется переходом: его надо переждать.
+fn section(pane: &mut Pane, name: &str) -> Result<()> {
+    pane.click(name)?;
+    pane.wait(400)
+}
+
+#[test]
+fn without_a_measure_it_says_so_and_names_the_price_on_the_button() -> Result<()> {
+    let (app, mut pane) = opened("unmeasured")?;
+    section(&mut pane, "Сессия")?;
+    ensure!(says(&mut pane, "Замера ещё нет")?, "{:?}", pane.names()?);
+    // Не нажимаем: замер платный.
+    ensure!(pane.has("Замерить, не дороже $4")?, "{:?}", pane.names()?);
+    assert!(!app.home.0.join(".config/bdvr/projects").exists(), "открытый раздел ничего не запускает и не пишет");
+    Ok(())
+}
+
+#[test]
+fn the_two_lists_grow_and_shrink_and_a_value_is_not_taken() -> Result<()> {
+    let (app, mut pane) = opened("lists")?;
+    pane.resize(900., 1200.)?;
+    section(&mut pane, "Сессия")?;
+    let env = app.home.0.join("shop/.bdvr/env");
+    let files = app.home.0.join("shop/.worktreeinclude");
+
+    pane.click("Переменные для сессии: добавить")?;
+    pane.type_text("TOKEN=s3cret")?;
+    pane.key("enter")?;
+    pane.settle()?;
+    assert!(!env.exists(), "значение в файл не попало");
+    ensure!(says(&mut pane, "только имена")? && !says(&mut pane, "s3cret")?, "{:?}", pane.names()?);
+    for _ in 0..12 {
+        pane.key("backspace")?;
+    }
+    pane.type_text("APP_KEY")?;
+    pane.click("Переменные для сессии: дописать")?;
+    assert_eq!(std::fs::read_to_string(&env)?, "APP_KEY\n");
+
+    pane.click("Файлы не из git: добавить")?;
+    pane.type_text(".env.testing")?;
+    pane.key("enter")?;
+    pane.settle()?;
+    assert_eq!(std::fs::read_to_string(&files)?, ".env.testing\n");
+    pane.click("Убрать .env.testing")?;
+    pane.click("Убрать APP_KEY")?;
+    assert_eq!(std::fs::read_to_string(&files)?, "");
+    assert_eq!(std::fs::read_to_string(&env)?, "");
+    Ok(())
+}
+
+#[test]
+fn the_table_writes_what_each_complexity_is_done_with() -> Result<()> {
+    let (app, mut pane) = opened("table")?;
+    pane.resize(900., 1200.)?;
+    section(&mut pane, "Код")?;
+    ensure!(!says(&mut pane, "Простая: ")?, "журнала нет — под названием ничего: {:?}", pane.names()?);
+    pane.click("Усилие простой задачи: low")?;
+    pane.type_text("h")?;
+    pane.key("enter")?;
+    pane.wait(400)?;
+    assert_eq!(app.person("effort.simple")?, json!("high"));
+    pane.click("Вернуть: low, Усилие простой задачи")?;
+    pane.wait(400)?;
+    assert_eq!(app.person("effort.simple")?, Value::Null);
+
+    // Новой сессии исправления не отдают, пока порога нет; минус возвращает это.
+    let fresh = "Исправления отдавать новой сессии";
+    pane.click(&format!("Больше: {fresh}"))?;
+    assert_eq!(app.person("queue.fresh_above")?.as_f64(), Some(100.));
+    pane.click(&format!("Меньше: {fresh}"))?;
+    assert_eq!(app.person("queue.fresh_above")?.as_f64(), Some(50.));
+    pane.click(&format!("Меньше: {fresh}"))?;
+    assert_eq!(app.person("queue.fresh_above")?, Value::Null);
+
+    section(&mut pane, "Сессия")?;
+    for _ in 0..6 {
+        pane.click("Меньше: Свободное место на диске")?;
+    }
+    assert_eq!(app.person("queue.min_free")?.as_f64(), Some(0.), "0 отключает проверку");
     Ok(())
 }

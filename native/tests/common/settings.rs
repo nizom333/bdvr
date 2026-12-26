@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
+use bdvr::rate::Level;
+use bdvr_desk::settings::{Facts, Measured, Now, Part, Typical};
 use bdvr_native::app::Root;
 use bdvr_native::settings::{self, Section, Settings};
 use bdvr_native::state::Place;
@@ -224,8 +226,12 @@ impl App {
 }
 
 /// Снимок окна настроек: в доме две задачи сразу, как на образце.
-pub fn picture(dark: bool, extent: (u32, u32)) -> Result<image::RgbaImage> {
+pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::RgbaImage> {
     let home = Home::new(&format!("look-{dark}-{}", extent.1), r#"{"queue": {"parallel": 2}}"#)?;
+    if sample == "SetSession" {
+        std::fs::write(home.0.join("shop/.worktreeinclude"), ".env.testing\n")?;
+        std::fs::write(home.0.join("shop/.bdvr/env"), "APP_KEY\nDB_PORT\nMAIL_MAILER\n")?;
+    }
     let mut desk = Desk::open(Screen::read("Main")?, dark, (1440, 900))?;
     let state = desk.shared()?.state;
     let place = home.place();
@@ -245,7 +251,43 @@ pub fn picture(dark: bool, extent: (u32, u32)) -> Result<image::RgbaImage> {
             window.draw(cx).clear(cx);
         })?;
     }
+    let shown = match sample {
+        "SetSession" => Some(("Сессия", "session.mcp")),
+        "SetCode" => Some(("Код", "models.medium")),
+        _ => None,
+    };
+    if let Some((name, key)) = shown {
+        let facts = sample_facts()?;
+        desk.cx.update_window(window.into(), |view, window, cx| {
+            if let Ok(view) = view.downcast::<Settings>() {
+                view.update(cx, |this, cx| this.show(name, key, facts, cx));
+            }
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+        desk.cx.run_until_parked();
+        desk.cx.update_window(window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+    }
     let picture = desk.cx.capture_screenshot(window.into())?;
     ensure!(picture.dimensions() == extent, "снимок {:?}, а не {extent:?}", picture.dimensions());
     Ok(picture)
+}
+
+/// Данные доски с образцов «Сессия» и «Код».
+pub fn sample_facts() -> Result<Facts> {
+    let now = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system());
+    let at = now.with().hour(12).minute(40).second(0).build()?.timestamp();
+    let parts = vec![(Part::Base, 8344), (Part::Files, 1487), (Part::Memory, 1600), (Part::Rule, 1099)];
+    let now = Now { total: 12_530, parts, at, model: "sonnet".into(), dollars: 0.03 };
+    let level =
+        |level, low: u64, high: u64, tokens| Typical { level, secs: (low * 60, high * 60), tokens: Some(tokens) };
+    let levels = vec![
+        level(Level::Simple, 6, 13, 1_000_000),
+        level(Level::Medium, 4, 15, 800_000),
+        level(Level::Hard, 28, 36, 12_000_000),
+    ];
+    Ok(Facts { measured: Measured { now: Some(now), ..Measured::default() }, levels })
 }

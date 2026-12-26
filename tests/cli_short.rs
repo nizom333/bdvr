@@ -1014,14 +1014,25 @@ fn config_measure_tells_what_the_session_keys_cost() {
     let sessions = || fs::read_to_string(s.root.join("measured")).map_or(0, |t| t.lines().count());
     assert_eq!(cost("session.mcp"), "старт сессии: не замерено");
     ok(&["config", "measure"]);
-    assert_eq!(sessions(), 1, "всё по умолчанию — одна сессия");
+    assert_eq!(sessions(), 4, "всё по умолчанию — одна сессия и по одной на каждую из трёх частей");
+    let parts = |all: u64| {
+        let note = bdvr::measure::read(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+        let now = note.now.expect("замер по частям");
+        assert_eq!((now.total, now.model.as_str()), (all, "sonnet"));
+        assert!((now.dollars - 0.03 * sessions() as f64).abs() < 0.2, "{}", now.dollars);
+        now.parts
+    };
+    use bdvr::measure::Part;
+    assert_eq!(parts(1002), [(Part::Base, 552), (Part::Files, 150), (Part::Memory, 200), (Part::Rule, 100)]);
     assert_eq!(cost("session.mcp"), "старт сессии, токены: с умолчанием 1002, сейчас 1002");
     s.file("project/.mcp.json", "{}");
     ok(&["config", "set", "session.mcp", "да"]);
     ok(&["config", "set", "session.compact", "300000"]);
     assert_eq!(cost("session.mcp"), "старт сессии, токены: с умолчанием 1002, сейчас не замерено");
     ok(&["config", "measure"]);
-    assert_eq!(sessions(), 3, "умолчание и изменённый ключ; потолок сжатия на старт не влияет");
+    assert_eq!(sessions(), 9, "умолчание, изменённый ключ и три части; потолок сжатия на старт не влияет");
+    let note = bdvr::measure::read(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+    assert_eq!(note.now.map(|n| (n.total, n.parts[0])), Some((1502, (Part::Base, 1052))));
     assert_eq!(cost("session.mcp"), "старт сессии, токены: с умолчанием 1002, сейчас 1502");
     let same = "старт сессии, токены: с умолчанием 1002, сейчас 1002 (от этого ключа не зависит)";
     assert_eq!(cost("session.compact"), same);

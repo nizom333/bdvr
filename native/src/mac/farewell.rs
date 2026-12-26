@@ -13,7 +13,7 @@ use crate::parts::{Button, Shared};
 use crate::state::State;
 use crate::theme;
 
-const EXTENT: (f32, f32) = (420., 226.);
+const EXTENT: (f32, f32) = (420., 256.);
 
 pub struct Farewell {
     shared: Shared,

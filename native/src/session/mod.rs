@@ -41,6 +41,8 @@ pub struct Session {
     /// На какие вопросы отсюда уже ответили.
     told: HashSet<String>,
     refused: Option<String>,
+    /// Строка в терминал ещё идёт: второй `Enter` её не повторит.
+    telling: bool,
     copied: bool,
     /// Терминал только что открыт: клавиши — ему.
     focus_next: bool,
@@ -77,6 +79,7 @@ impl Session {
             line,
             told: HashSet::new(),
             refused: None,
+            telling: false,
             copied: false,
             focus_next: false,
             room: 0.,
@@ -147,10 +150,14 @@ impl Session {
         let asks = self.card(cx).is_some_and(|c| c.ask.as_ref().is_some_and(|a| a.answers));
         let placeholder = if asks { words::ANSWER } else { words::WRITE };
         self.line.update(cx, |line, cx| {
-            line.set_placeholder(placeholder);
-            cx.notify();
+            line.set_placeholder(placeholder, cx);
         });
         cx.notify();
+    }
+
+    /// Почему набранное не ушло: сказано над терминалом.
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
     }
 
     fn answered(&self, card: &Card) -> bool {
@@ -165,10 +172,40 @@ impl Session {
         let ask = self.card(cx).filter(|c| c.ask.as_ref().is_some_and(|a| a.answers)).cloned();
         let Some(card) = ask else {
             let Some(terminal) = self.terminal() else { return false };
-            terminal.update(cx, |t, cx| t.say(text, cx));
-            return true;
+            self.tell(terminal, text, cx);
+            return false;
         };
         self.answer(&card, chosen(&card, &text).unwrap_or(text), cx)
+    }
+
+    /// Поле очищается, только когда строка дошла: при отказе набранное не пропадает.
+    fn tell(&mut self, terminal: Entity<Terminal>, text: String, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.telling, true) {
+            return;
+        }
+        self.refused = None;
+        let said = terminal.update(cx, |t, cx| t.say(text.clone(), cx));
+        let to = terminal.entity_id();
+        cx.spawn(async move |this, cx| {
+            let said = said.await;
+            let _ = this.update(cx, |this, cx| {
+                this.telling = false;
+                // Ответ из терминала прошлой задачи к этой не относится.
+                if this.terminal().is_none_or(|t| t.entity_id() != to) {
+                    return;
+                }
+                match said {
+                    Ok(()) if this.line.read(cx).text().trim() == text.trim() => {
+                        this.line.update(cx, |line, cx| line.set_text("", cx));
+                    }
+                    Ok(()) => {}
+                    Err(why) => this.refused = Some(why),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn answer(&mut self, card: &Card, text: String, cx: &mut Context<Self>) -> bool {

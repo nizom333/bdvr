@@ -234,3 +234,48 @@ fn the_inspector_and_the_rows_of_now_open_the_session_here() -> Result<()> {
     assert_eq!((room(&mut desk)?, picked(&mut desk)?.as_deref()), (Room::Session, Some("shop-pay.4")));
     Ok(())
 }
+
+/// Открытая сессия без вопроса и строка под терминалом, где набрано «привет».
+fn wrote(script: &str) -> Result<(Desk, gpui::Entity<bdvr_native::parts::Input>)> {
+    let mut desk = Desk::open(Screen::read("SessionFull")?, false, SIZE)?;
+    desk.sit(Script::new(script), false)?;
+    let state = desk.shared()?.state;
+    desk.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.pick("shop-pay.4".into());
+            cx.notify();
+        })
+    });
+    desk.shows("готов")?;
+    let line = desk.session(|s, _| s.line().clone())?;
+    let window = desk.window();
+    desk.update(|cx| {
+        window.update(cx, |_, window, cx| window.focus(&gpui::Focusable::focus_handle(line.read(cx), cx), cx))
+    })?;
+    desk.settle()?;
+    desk.type_text("привет")?;
+    desk.key("enter")?;
+    Ok((desk, line))
+}
+
+#[test]
+fn a_line_under_the_terminal_reaches_the_input_of_the_agent() -> Result<()> {
+    let (mut desk, line) = wrote(
+        "stty -echoctl; printf 'готов\\n\\033[?2004h> '; IFS= read -r line; printf '\\ngot:%s\\n' \"$line\"; exec sleep 600",
+    )?;
+    desk.shows("got:привет")?;
+    desk.until("поле очищено", |d| Ok(d.update(|cx| line.read(cx).text().is_empty())))
+}
+
+#[test]
+fn enter_is_not_pressed_on_a_question_about_permission() -> Result<()> {
+    // Вставку вопрос не показывает, а `Enter` принял бы выбранный ответ.
+    let (mut desk, line) = wrote(
+        "stty -echo -icanon min 1; printf 'готов\\n\\033[?2004hDo you want to proceed?\\n❯ 1. Yes\\n  2. No\\n'; \
+         dd bs=1 count=1 >/dev/null 2>&1; IFS= read -r line; echo pressed; exec sleep 600",
+    )?;
+    desk.until("отказ", |d| d.session(|s, _| s.refused().is_some()))?;
+    assert!(!desk.screen()?.contains("pressed"), "Enter нажат");
+    assert_eq!(desk.update(|cx| line.read(cx).text().to_owned()), "привет");
+    Ok(())
+}

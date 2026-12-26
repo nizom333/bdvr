@@ -40,7 +40,9 @@ fn at(desk: &mut Desk) -> Result<(Room, Pane)> {
 #[test]
 fn a_screen_that_is_not_drawn_yet_does_not_open() -> Result<()> {
     let mut desk = open("Main")?;
-    change(&mut desk, |s| s.go_to(Room::Create))?;
+    // Нарисованы уже все экраны, поэтому окно, где есть только очередь, задаём сами.
+    change(&mut desk, |s| s.furnish(&[Room::Queue]))?;
+    change(&mut desk, |s| s.go_to(Room::Session))?;
     assert_eq!(at(&mut desk)?, (Room::Queue, Pane::Scheme));
     Ok(())
 }

@@ -11,6 +11,18 @@ pub(crate) fn row(shared: &Shared, c: Theme, room: f32, cx: &gpui::App) -> gpui:
     header::row(shared, c, room, false, cx)
 }
 
+/// Он же с переключателем посередине и без кнопки инспектора.
+pub(crate) fn screen(
+    shared: &Shared,
+    c: Theme,
+    title: String,
+    said: String,
+    middle: Segmented,
+    cx: &gpui::App,
+) -> gpui::Div {
+    header::screen(shared, c, title, said, middle, cx)
+}
+
 mod road;
 mod status;
 mod words;

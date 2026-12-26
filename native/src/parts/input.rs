@@ -47,6 +47,8 @@ pub struct Input {
     popped: bool,
     bare: bool,
     console: bool,
+    /// Кегль и высота строки: крупное поле названия.
+    sized: (f32, f32),
 }
 
 impl EventEmitter<Typed> for Input {}
@@ -79,6 +81,7 @@ impl Input {
             popped: false,
             bare: false,
             console: false,
+            sized: (size::FONT, size::LINE),
         }
     }
 
@@ -97,11 +100,18 @@ impl Input {
     /// Строка ввода под терминалом: моноширинная и светлая на тёмном в обоих оформлениях.
     pub fn console(mut self) -> Self {
         (self.bare, self.console) = (true, true);
+        self.sized = (12.5, 19.);
         self
     }
 
-    pub fn set_placeholder(&mut self, words: impl Into<SharedString>) {
+    pub fn sized(mut self, text: f32, line: f32) -> Self {
+        self.sized = (text, line);
+        self
+    }
+
+    pub(crate) fn set_placeholder(&mut self, words: &'static str, cx: &mut Context<Self>) {
         self.placeholder = words.into();
+        cx.notify();
     }
 
     pub fn placeholder(mut self, words: impl Into<SharedString>) -> Self {
@@ -227,9 +237,9 @@ impl Render for Input {
                     .bg(back)
             })
             .text_color(ink)
-            .text_size(px(size::FONT))
-            .line_height(px(size::LINE))
-            .when(self.console, |d| d.font_family("Menlo").text_size(px(12.5)).line_height(px(19.)))
+            .text_size(px(self.sized.0))
+            .line_height(px(self.sized.1))
+            .when(self.console, |d| d.font_family("Menlo"))
             .cursor(CursorStyle::IBeam)
             .occlude()
             .on_key_down(cx.listener(|input, e: &KeyDownEvent, window, cx| input.key(&e.keystroke, window, cx)))

@@ -18,6 +18,7 @@ pub struct Button {
     trail: Option<Icon>,
     tight: bool,
     primary: bool,
+    agent: bool,
     quiet: bool,
     /// Строка во всю ширину с пояснением справа.
     row: Option<SharedString>,
@@ -42,6 +43,7 @@ impl Button {
             trail: None,
             tight: false,
             primary: false,
+            agent: false,
             quiet: false,
             row: None,
             busy: false,
@@ -84,6 +86,12 @@ impl Button {
 
     pub fn primary(mut self) -> Self {
         self.primary = true;
+        self
+    }
+
+    /// Поручение модели: синяя.
+    pub fn agent(mut self) -> Self {
+        self.agent = true;
         self
     }
 
@@ -138,6 +146,7 @@ impl RenderOnce for Button {
         let pressed = press.read(cx).frame(window, cx);
         let live = !self.disabled && !self.busy;
         let (back, over, ink) = match self.primary {
+            _ if self.agent => (c.blue, c.blue.blend(c.win.opacity(0.16)), c.bluet),
             true => (c.btn, c.btn.blend(c.win.opacity(0.16)), c.btnt),
             false if self.quiet => (gpui::transparent_black(), c.hl, c.ink),
             false => (c.tile2, c.hovered(c.win, 0.15), c.ink),

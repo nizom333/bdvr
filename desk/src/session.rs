@@ -111,11 +111,22 @@ pub fn say(command: &Cmd, text: &str) -> Result<()> {
     if text.is_empty() {
         return Ok(());
     }
-    let mut pane = Pane::show(command, Picture::new(40, 120))?;
+    deliver(&Mutex::new(Some(Pane::show(command, Picture::new(40, 120))?)), text)
+}
+
+/// Вставка и Enter по правилу [`say`] в уже открытый терминал. Замок берётся на каждый шаг отдельно: пока ждём
+/// эха, терминал рисуется и принимает клавиши.
+fn deliver(open: &Mutex<Option<Pane>>, text: &str) -> Result<()> {
     let until = Instant::now() + READY;
-    while !pane.read(Picture::takes_paste) {
-        if pane.ended().is_some() || Instant::now() > until {
-            return Err(Refusal::Unsent);
+    loop {
+        match lock(open).as_mut() {
+            Some(pane) if pane.read(Picture::takes_paste) => break,
+            Some(pane) => {
+                if pane.ended().is_some() || Instant::now() > until {
+                    return Err(Refusal::Unsent);
+                }
+            }
+            None => return Err(Refusal::Unsent),
         }
         thread::sleep(EVERY);
     }
@@ -129,24 +140,35 @@ pub fn say(command: &Cmd, text: &str) -> Result<()> {
         let line = pane.read(prompt).unwrap_or_default();
         line.starts_with("[Pasted") || if whole { line == start } else { line.starts_with(&start) }
     };
-    // Уже стоит такая же строка — это история над открытым вопросом, а не пустое поле ввода.
-    if typed(&pane) {
-        return Err(Refusal::Unsent);
-    }
-    pane.paste(text);
-    let until = Instant::now() + ECHO;
-    while !typed(&pane) {
-        if pane.ended().is_some() || Instant::now() > until {
+    {
+        let open = lock(open);
+        let pane = open.as_ref().ok_or(Refusal::Unsent)?;
+        // Уже стоит такая же строка — это история над открытым вопросом, а не пустое поле ввода.
+        if typed(pane) {
             return Err(Refusal::Unsent);
+        }
+        pane.paste(text);
+    }
+    let until = Instant::now() + ECHO;
+    loop {
+        match lock(open).as_mut() {
+            Some(pane) if typed(pane) => break,
+            Some(pane) => {
+                if pane.ended().is_some() || Instant::now() > until {
+                    return Err(Refusal::Unsent);
+                }
+            }
+            None => return Err(Refusal::Unsent),
         }
         thread::sleep(EVERY);
     }
     thread::sleep(SETTLE);
-    // За паузу мог открыться вопрос.
-    if !typed(&pane) {
-        return Err(Refusal::Unsent);
+    {
+        let open = lock(open);
+        // За паузу мог открыться вопрос.
+        let pane = open.as_ref().filter(|pane| typed(pane)).ok_or(Refusal::Unsent)?;
+        pane.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     }
-    pane.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     thread::sleep(SETTLE);
     Ok(())
 }
@@ -370,6 +392,18 @@ impl Terminals {
     /// Ввод в уже закрытый терминал пропадает: страница могла не успеть узнать.
     pub fn input(&self, id: u32, input: Input) -> Result<()> {
         self.of(id).map_or(Ok(()), |t| t.input(input))
+    }
+
+    /// Строка агенту в открытый терминал, с той же защитой, что у [`say`]. Ждёт эха — не с потока окна.
+    pub fn say(&self, id: u32, text: &str) -> Result<()> {
+        let terminal = self.of(id).ok_or(Refusal::Unsent)?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(());
+        }
+        terminal.writable()?;
+        terminal.touched.store(true, Ordering::SeqCst);
+        deliver(&terminal.pane, text)
     }
 
     pub fn drawn(&self, id: u32) {

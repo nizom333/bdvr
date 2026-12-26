@@ -80,10 +80,15 @@ impl Render for Root {
             Pane::Kanban => AnyView::from(self.kanban.clone()),
             Pane::List => AnyView::from(self.list.clone()),
         });
+        // Уходят с формы вместе с полем, где стоял курсор: клавиши снова у окна.
+        if at != Room::Create && self.rooms.create.read(cx).focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         // «Задачи» сами рисуют и правую колонку, и свои поля: инспектор очереди здесь не о том.
         let tasks = at == Room::Tasks;
         let session = at == Room::Session;
-        let bare = tasks || session;
+        // Форма новой задачи тоже во всю середину, со своей колонкой.
+        let bare = tasks || session || at == Room::Create;
         // Терминал во весь экран убирает и панель слева.
         let side = if session && self.rooms.session().read(cx).full() { 0. } else { side };
         let over = over && !bare;

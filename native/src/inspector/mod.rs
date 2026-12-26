@@ -14,6 +14,8 @@ mod tell;
 mod term;
 mod words;
 
+pub(crate) use words::MODES;
+
 use std::collections::{HashMap, HashSet};
 
 use bdvr::view::{Ask, Card, Row, StepName};

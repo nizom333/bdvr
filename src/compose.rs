@@ -18,6 +18,18 @@ use crate::store::{Id, New};
 use crate::tasks::Door;
 use crate::{bug, merge, places, retro, words};
 
+/// Своя метка режима новой задачи. Ставится вместе с задачей: иначе идущая очередь успела бы взять
+/// её в прежнем режиме.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Auto,
+    Rule,
+    Steps,
+    Mine,
+}
+
 /// Что набрано в форме.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -32,6 +44,9 @@ pub struct Draft {
     pub risky: bool,
     /// «С остановкой», иначе «Сама».
     pub stop: bool,
+    /// Режим без остановки перед слиянием; с `stop` не важен.
+    #[serde(default)]
+    pub mode: Mode,
     pub urgent: bool,
     pub epic: Option<String>,
     pub shot: Option<PathBuf>,
@@ -52,9 +67,15 @@ impl Draft {
     fn labels(&self) -> Vec<String> {
         let level = self.complexity.map(Level::label);
         // Без своей метки задачу повело бы правило: при «Звать меня: всегда» — по шагам.
-        let mode = if self.stop { rate::STOP } else { rate::AUTO };
-        let marks = [(self.risky, rate::RISK), (true, mode), (self.urgent, URGENT_LABEL)];
-        level.into_iter().chain(marks.into_iter().filter(|m| m.0).map(|m| m.1.to_owned())).collect()
+        let mode = match self.mode {
+            _ if self.stop => Some(rate::STOP),
+            Mode::Auto => Some(rate::AUTO),
+            Mode::Rule => None,
+            Mode::Steps => Some(rate::STEPS),
+            Mode::Mine => Some(rate::MINE),
+        };
+        let marks = [(self.risky, Some(rate::RISK)), (true, mode), (self.urgent, Some(URGENT_LABEL))];
+        level.into_iter().chain(marks.into_iter().filter(|m| m.0).filter_map(|m| m.1.map(str::to_owned))).collect()
     }
 
     fn priority(&self) -> i64 {
@@ -207,7 +228,7 @@ fn end_of(path: &Path) -> Result<String> {
 }
 
 /// Журнал проекта с ошибкой в нём.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ProjectLog {
     pub path: PathBuf,
     pub name: String,
@@ -236,7 +257,7 @@ pub fn project_log(project: &Path) -> Option<ProjectLog> {
 }
 
 /// Задача с тем же названием или на те же слова.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Alike {
     pub id: String,
     pub title: String,
@@ -374,6 +395,7 @@ pub fn write_parts(door: &Door, work: &Draft, parts: &[Part], deferred: bool) ->
             complexity: Some(part.complexity),
             risky: part.risky || work.risky,
             stop: work.stop,
+            mode: work.mode,
             ..Draft::default()
         };
         let (description, acceptance, labels) = (safe(&draft.details), draft.checks(), draft.labels());

@@ -2,6 +2,7 @@
 use std::sync::Arc;
 
 use bdvr::pane::picture::Line;
+use bdvr_desk::act::Refusal;
 use bdvr_desk::session::{Input, Terminals};
 use gpui::prelude::*;
 use gpui::{
@@ -227,10 +228,13 @@ impl Terminal {
     }
 
     /// Вставляет строку и жмёт `Enter`.
-    pub(super) fn say(&mut self, text: String, cx: &mut Context<Self>) {
-        self.input(Input::Paste { text }, cx);
-        let key = "Enter".to_owned();
-        self.input(Input::Key { key, shift: false, ctrl: false, alt: false, meta: false }, cx);
+    /// Строка агенту: `Enter` — только когда она встала в поле ввода, иначе почему нет.
+    pub(super) fn say(&mut self, text: String, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        let (terms, id) = (Arc::clone(&self.terms), self.id);
+        cx.background_spawn(async move {
+            let id = id.ok_or(Refusal::Unsent);
+            id.and_then(|id| terms.say(id, &text)).map_err(|e| crate::words::refusal(&e))
+        })
     }
 
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {

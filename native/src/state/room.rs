@@ -14,7 +14,7 @@ pub enum Room {
 
 impl Room {
     /// Что уже нарисовано: остальных нет ни в панели, ни в меню. Новый экран добавляет себя сюда.
-    pub(super) const DRAWN: &[Room] = &[Room::Queue, Room::Tasks, Room::Start, Room::Session];
+    pub(super) const DRAWN: &[Room] = &[Room::Queue, Room::Tasks, Room::Create, Room::Start, Room::Session];
 }
 
 impl State {
@@ -47,6 +47,19 @@ impl State {
     pub fn open_session(&mut self, id: String) {
         self.pick(id);
         self.go_to(Room::Session);
+    }
+
+    /// «Новая задача» из панели, ⌘N, списка или пустого окна: открыть и встать в название.
+    pub fn new_task(&mut self) {
+        if self.rooms.contains(&Room::Create) {
+            self.composing += 1;
+            self.go_to(Room::Create);
+        }
+    }
+
+    /// Растёт с каждой такой просьбой.
+    pub fn composing(&self) -> u32 {
+        self.composing
     }
 
     /// Выбранного на «Начать» в идущей очереди нет: там выбирается своё.

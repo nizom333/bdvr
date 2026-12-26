@@ -184,7 +184,10 @@ fn alt_cmd_i_and_the_buttons_hide_the_inspector_and_it_is_remembered() {
     assert_ne!(column(&mut desk), shown);
     assert_eq!(column(&mut stand.open(main_screen())), column(&mut desk), "новое окно помнит");
 
-    desk.click(1406., 22.).expect("кнопка «Показать инспектор»");
+    desk.key("1").expect("цифра");
+    assert_eq!(stand.told(), [], "спрятанный инспектор не отвечает");
+
+    desk.click(1403., 26.).expect("кнопка инспектора в заголовке");
     assert!(!stand.panel().hidden());
 
     desk.wait(1000).expect("выезд");

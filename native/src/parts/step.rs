@@ -23,6 +23,10 @@ pub fn step_icon(step: StepName) -> Icon {
 
 #[derive(IntoElement)]
 pub struct StepTile {
+    /// Ждёт лимита: вместо заливки — обводка.
+    held: bool,
+    /// Подпись под плиткой не нужна: места нет.
+    bare: bool,
     id: ElementId,
     step: StepName,
     state: State,
@@ -41,11 +45,31 @@ impl StepTile {
         state: State,
         words: impl Into<SharedString>,
     ) -> Self {
-        Self { id: id.into(), step, state, words: words.into(), program: false, busy: false, theme }
+        Self {
+            id: id.into(),
+            step,
+            state,
+            words: words.into(),
+            program: false,
+            busy: false,
+            held: false,
+            bare: false,
+            theme,
+        }
     }
 
     pub fn program(mut self, program: bool) -> Self {
         self.program = program;
+        self
+    }
+
+    pub fn held(mut self, held: bool) -> Self {
+        self.held = held;
+        self
+    }
+
+    pub fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
         self
     }
 
@@ -60,6 +84,7 @@ impl RenderOnce for StepTile {
     fn render(self, window: &mut Window, _: &mut gpui::App) -> impl IntoElement {
         let c = self.theme;
         let (back, ink): (Hsla, Hsla) = match self.state {
+            State::Now if self.held => (c.pop, c.blue),
             State::Now if self.program => (c.btn, c.btnt),
             State::Now => (c.blue, c.bluet),
             State::You => (c.you, c.yout),
@@ -80,6 +105,7 @@ impl RenderOnce for StepTile {
             .size(px(side))
             .rounded(px(radius::BUTTON_SMALL))
             .bg(back)
+            .when(self.held, |d| d.border_2().border_color(c.blue))
             .shadow(c.shs())
             .child(icon(step_icon(self.step), if here { 16. } else { 14. }, ink))
             .children(ring);
@@ -88,8 +114,8 @@ impl RenderOnce for StepTile {
             .flex_col()
             .items_center()
             .min_w_0()
-            .gap(px(3.))
-            .child(div().flex().items_center().h(px(size::STEP_NOW)).child(tile))
+            .gap(px(2.))
+            .child(div().flex().items_center().h(px(29.)).child(tile))
             .child(
                 div()
                     .max_w_full()
@@ -98,6 +124,7 @@ impl RenderOnce for StepTile {
                     .line_height(px(size::SMALL_LINE))
                     .text_color(if here { c.ink } else { c.dim })
                     .when(here, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(self.bare, |d| d.invisible())
                     .child(self.words),
             )
     }

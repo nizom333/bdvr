@@ -10,6 +10,7 @@ use bdvr::view::{Card, View};
 use bdvr_native::app::{Live, Options, Root};
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
+use bdvr_native::state::Pane;
 use gpui::prelude::*;
 use gpui::{
     HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -67,12 +68,15 @@ impl Desk {
         // Часы макета — 14:21, у «Остановилась» 14:30.
         let clock = if screen.name == "Stopped" { "2026-12-24T14:30:00+05" } else { "2026-12-24T14:21:00+05" };
         let clock: Timestamp = clock.parse()?;
+        // Вид в снимке очереди не пишется: образец доски назван по виду.
+        let pane = if screen.name == "Kanban" { Pane::Kanban } else { Pane::Scheme };
         let window = cx.open_window(size(px(extent.0 as f32), px(extent.1 as f32)), |window, cx| {
             let root = cx.new(|cx| {
                 let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), memory, ..Default::default() };
                 let mut root = Root::new(live, options, cx);
                 screen.cards.into_values().for_each(|card| root.know(card, cx));
                 root.show(screen.view, cx);
+                root.shared().state.clone().update(cx, |state, _| state.open(pane));
                 root
             });
             let focus = root.read(cx).focus().clone();

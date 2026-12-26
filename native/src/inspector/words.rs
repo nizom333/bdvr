@@ -4,7 +4,6 @@ use bdvr::view::{Mode, StepName};
 
 pub const NAME: &str = "Инспектор";
 pub const HIDE: &str = "Скрыть инспектор";
-pub const SHOW: &str = "Показать инспектор";
 pub const RESIZE: &str = "Ширина инспектора";
 pub const MONEY: &str = "Рискованная";
 pub const SENT: &str = "Ответ передан очереди";

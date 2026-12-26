@@ -26,7 +26,6 @@ use crate::theme::{Theme, radius, size};
 pub use panel::{MARGIN, MAX, MIN, Panel, WIDTH};
 use tell::Asked;
 pub use term::script;
-pub use words::SHOW;
 
 /// Откуда выезжает показанный инспектор.
 const SLIDE: f32 = 26.;
@@ -56,6 +55,8 @@ pub struct Inspector {
     pub(crate) panel: Panel,
     dragging: bool,
     slide: Tween,
+    /// Только что показали: следующий кадр начинает выезд.
+    appeared: bool,
     scrolls: HashMap<String, Scroll>,
     /// Поле ответа у каждого вопроса своё: набранное не переезжает к другой задаче.
     replies: HashMap<String, (Entity<Input>, Subscription)>,
@@ -84,14 +85,20 @@ fn key_of(issue: &str, ask: &Ask) -> String {
 
 impl Inspector {
     pub fn new(shared: Shared, memory: Option<std::path::PathBuf>, cx: &mut Context<Self>) -> Self {
+        let panel = Panel::load(memory.map(|f| f.with_file_name("native-inspector")));
+        if panel.hidden() {
+            shared.state.update(cx, |state, _| state.toggle_inspector());
+        }
         cx.observe(&shared.state, |this: &mut Self, _, cx| {
+            this.follow(cx);
             this.answered(cx);
             cx.notify();
         })
         .detach();
         Self {
             shared,
-            panel: Panel::load(memory.map(|f| f.with_file_name("native-inspector"))),
+            panel,
+            appeared: false,
             dragging: false,
             slide: Tween::new(0., INSPECTOR, E),
             scrolls: HashMap::new(),
@@ -113,19 +120,23 @@ impl Inspector {
         self.panel.room(wide)
     }
 
-    pub fn hidden(&self) -> bool {
-        self.panel.hidden()
+    /// Скрытие держит состояние окна: им же управляет кнопка в заголовке.
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.shared.state.update(cx, |state, cx| {
+            state.toggle_inspector();
+            cx.notify();
+        });
     }
 
-    pub fn toggle(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.panel.toggle();
-        if !self.panel.hidden() {
-            let (now, still) = (cx.background_executor().now(), self.shared.motion.still(window, cx));
-            self.slide = Tween::new(SLIDE, INSPECTOR, E);
-            self.slide.aim(0., now, still);
+    /// Спрятали или показали: запомнить и расставить части заново.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let hidden = self.shared.state.read(cx).inspector_hidden();
+        if hidden == self.panel.hidden() {
+            return;
         }
+        self.panel.set_hidden(hidden);
+        self.appeared = !hidden;
         cx.emit(Resized);
-        cx.notify();
     }
 
     fn seen(&mut self, c: Theme, cx: &mut Context<Self>) -> Option<Seen> {
@@ -190,6 +201,11 @@ fn white(c: &Theme) -> Div {
 impl Render for Inspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
+        if std::mem::take(&mut self.appeared) {
+            let (now, still) = (cx.background_executor().now(), self.shared.motion.still(window, cx));
+            self.slide = Tween::new(SLIDE, INSPECTOR, E);
+            self.slide.aim(0., now, still);
+        }
         let slide = self.slide.frame(window, cx);
         let Some(seen) = self.seen(c, cx) else { return div() };
         let id = seen.row.id.clone();

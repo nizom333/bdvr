@@ -20,6 +20,16 @@ pub fn step(step: Option<StepName>) -> &'static str {
     }
 }
 
+pub fn bugs(n: usize) -> String {
+    let word = match (n % 100, n % 10) {
+        (11..=14, _) => "багов",
+        (_, 1) => "баг",
+        (_, 2..=4) => "бага",
+        _ => "багов",
+    };
+    format!("{n} {word}")
+}
+
 pub fn tasks(n: usize) -> String {
     let word = match (n % 100, n % 10) {
         (11..=14, _) => "задач",

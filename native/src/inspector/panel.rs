@@ -45,8 +45,8 @@ impl Panel {
         if self.hidden || wide < NARROW { 0. } else { self.width + MARGIN }
     }
 
-    pub fn toggle(&mut self) {
-        self.hidden = !self.hidden;
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
         self.save();
     }
 

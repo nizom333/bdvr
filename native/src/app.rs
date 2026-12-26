@@ -13,7 +13,7 @@ use crate::feed;
 use crate::inspector::{self, Inspector};
 use crate::kanban::Kanban;
 use crate::list::List;
-use crate::parts::{Button, Icon, Part, Shared};
+use crate::parts::{Part, Shared};
 use crate::scheme::Scheme;
 use crate::side::{Resized, Side};
 use crate::state::{Pane, Place, State};
@@ -133,7 +133,7 @@ impl Root {
         // ⌥⌘I прячет и показывает инспектор, где бы ни был фокус.
         let mods = event.keystroke.modifiers;
         if event.keystroke.key == "i" && mods.alt && (mods.platform || mods.control) {
-            self.inspector.update(cx, |part, cx| part.toggle(window, cx));
+            self.inspector.update(cx, |part, cx| part.toggle(cx));
             return;
         }
         // Клавиши поля ввода и панели — не клавиши окна.
@@ -141,12 +141,17 @@ impl Root {
             return;
         }
         let key = &event.keystroke;
+        // Остальные сочетания с ⌘ достаются частям: у панели слева свои.
+        if key.modifiers.secondary(cx) && self.command(&key.key, cx) {
+            return;
+        }
         let by = match key.key.as_str() {
             "up" if !key.modifiers.alt => -1,
             "down" if !key.modifiers.alt => 1,
             _ => 0,
         };
-        if by != 0 {
+        // По доске стрелки ходят сами: там порядок колонок, а не очереди.
+        if by != 0 && self.shared.state.read(cx).pane() != Pane::Kanban {
             self.shared.state.update(cx, |state, cx| {
                 state.step(by);
                 cx.notify();
@@ -158,12 +163,31 @@ impl Root {
         give(&self.side, key, cx);
         give(&self.top, key, cx);
         give(&self.timeline, key, cx);
-        give(&self.inspector, key, cx);
+        // Спрятанный инспектор цифр не берёт: ответ агенту ушёл бы вслепую.
+        if self.inspector.read(cx).room(f32::from(window.viewport_size().width)) > 0. {
+            give(&self.inspector, key, cx);
+        }
         match self.shared.state.read(cx).pane() {
             Pane::Scheme => give(&self.scheme, key, cx),
             Pane::Kanban => give(&self.kanban, key, cx),
             Pane::List => give(&self.list, key, cx),
         }
+    }
+
+    /// Сочетания с ⌘ (на Windows с Ctrl): назад, вперёд и виды.
+    fn command(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        self.shared.state.update(cx, |state, cx| {
+            match key {
+                "[" => state.back(),
+                "]" => state.forward(),
+                "1" => state.open(Pane::Scheme),
+                "2" => state.open(Pane::Kanban),
+                "3" => state.open(Pane::List),
+                _ => return false,
+            }
+            cx.notify();
+            true
+        })
     }
 }
 
@@ -180,8 +204,15 @@ impl Render for Root {
         };
         let side = self.panel(wide, cx);
         let room = self.inspector.read(cx).room(wide);
-        let line =
-            div().flex_none().h(px(self.timeline.read(cx).height())).mx_3().mt_4().mb_2().child(self.timeline.clone());
+        // У середины по 14 точек полей с каждой стороны.
+        self.top.update(cx, |top, _| top.fit(wide - side - room - 28.));
+        let line = div()
+            .flex_none()
+            .h(px(self.timeline.read(cx).height()))
+            .mx(px(14.))
+            .mt_4()
+            .mb_2()
+            .child(self.timeline.clone());
         div()
             .size_full()
             .flex()
@@ -207,20 +238,10 @@ impl Render for Root {
                     .min_w_0()
                     .h_full()
                     .child(self.top.clone())
-                    .child(div().flex_1().min_h_0().mx_3().child(middle))
+                    .child(div().flex_1().min_h_0().mx(px(14.)).child(middle))
                     .when(tall >= 560., |d| d.child(line)),
             )
             .when(room > 0., |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(room))))
-            // Спрятанный возвращают кнопкой в углу или клавишами.
-            .when(wide >= 760. && self.inspector.read(cx).hidden(), |d| {
-                let inspector = self.inspector.clone();
-                let show = Button::new("show-inspector", &self.shared, "")
-                    .icon(Icon::Insp)
-                    .name(inspector::SHOW)
-                    .small()
-                    .on_click(move |_, window, cx| inspector.update(cx, |part, cx| part.toggle(window, cx)));
-                d.child(div().absolute().top(px(8.)).right(px(8.)).child(show))
-            })
             .child(self.shared.popups.clone())
             .child(self.shared.tip.clone())
     }

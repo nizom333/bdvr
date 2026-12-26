@@ -6,7 +6,7 @@ license = "MIT"
 
 # Окна собираются отдельно (`make window`, `make native`): обычные сборка и тесты bdvr их не трогают.
 [workspace]
-members = ["window", "native"]
+members = ["desk", "window", "native"]
 
 [dependencies]
 anyhow = "1.0.105"

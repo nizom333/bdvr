@@ -2,10 +2,9 @@
 
 use std::path::PathBuf;
 
+use bdvr_desk::act::{Refusal, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-
-use crate::act::{Refusal, Result};
 
 /// Что показывает отдельное окно.
 #[derive(Debug, Clone, Serialize, Deserialize)]

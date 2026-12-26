@@ -571,11 +571,6 @@ pub fn never_here(home: &Path, project: &Path, issue: &str) -> Result<Dropped> {
     Ok(Dropped::Land { project: in_project, person: in_person })
 }
 
-#[tauri::command(async)]
-pub fn drop_stop(project: std::path::PathBuf, issue: String) -> Result<Dropped> {
-    never_here(&crate::home()?, &project, &issue)
-}
-
 /// Эпик или группа всё ещё ждут слова, и в их ветке тот самый коммит, что человек видел.
 fn standing(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str) -> Result<Target> {
     let changed = || Refusal::Changed { issue: issue.to_owned() };

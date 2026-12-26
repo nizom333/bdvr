@@ -1,9 +1,7 @@
 //! Окно bdvr на GPUI. Берёт снимок `bdvr::view` и рисует его; ядро про окно не знает.
 
 pub mod app;
-#[path = "../../window/src/feed.rs"]
-#[allow(dead_code)]
-pub mod feed;
+pub use bdvr_desk::feed;
 mod inspector;
 mod kanban;
 mod list;

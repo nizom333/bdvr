@@ -356,7 +356,7 @@ export interface DiffLine {
 /** Что изменило «Больше не останавливать здесь». */
 export type Dropped = { rule: 'label' } | { rule: 'call' } | { rule: 'land'; project: boolean; person: boolean }
 
-/** Поручения очереди — `Act` в `src/act.rs`. */
+/** Поручения очереди — `Act` в `desk/src/act.rs`. */
 export type Demand =
   | { do: 'start'; target: Target; at: string | null; parallel: number; accept: boolean; always: boolean }
   | { do: 'unstart'; target: Target }
@@ -385,7 +385,7 @@ export type Demand =
   | { do: 'group'; issues: string[]; name: string }
   | { do: 'merge'; issues: string[] }
 
-/** Почему программа отказала — `Refusal` в `src/act.rs`. */
+/** Почему программа отказала — `Refusal` в `desk/src/act.rs`. */
 export type Refusal =
   | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' | 'denied' | 'project_calls' | 'no_review' | 'project_forbids' | 'no_editor' | 'no_file' }
   | { why: 'not_led'; command: string }

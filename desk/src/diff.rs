@@ -356,22 +356,9 @@ fn start(bin: PathBuf, args: impl IntoIterator<Item = OsString>) -> Result<()> {
     Ok(())
 }
 
-#[tauri::command(async)]
-pub fn diff_review(project: PathBuf, issue: String) -> Result<Review> {
-    review(&crate::home()?, &project, &issue)
-}
-
-#[tauri::command(async)]
-pub fn diff_lines(project: PathBuf, issue: String, path: String) -> Result<Lines> {
-    lines(&crate::home()?, &project, &issue, &path)
-}
-
-/// «Открыть в редакторе».
-#[tauri::command(async)]
-pub fn open_file(project: PathBuf, issue: String, path: String, line: u32) -> Result<()> {
-    let home = crate::home()?;
-    let scope = scope(&home, &project, &act::board(&home, &project)?, &issue)?;
-    let (bin, args) = opening(&apps(&home), &folder(&project, &scope.branch), &path, line)?;
+pub fn open_file(home: &Path, project: &Path, issue: &str, path: &str, line: u32) -> Result<()> {
+    let scope = scope(home, project, &act::board(home, project)?, issue)?;
+    let (bin, args) = opening(&apps(home), &folder(project, &scope.branch), path, line)?;
     start(bin, args)
 }
 

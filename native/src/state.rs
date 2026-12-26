@@ -1,12 +1,16 @@
 //! Что показано и выбрано. О рисовании не знает: части окна читают отсюда и зовут эти методы.
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 use bdvr::list::Mark;
 use bdvr::view::{Card, Row, View};
+use bdvr_desk::act::{self, Act};
+use gpui::{AppContext, Context};
 use jiff::Timestamp;
 
-use crate::feed;
+use crate::{feed, words};
 
 /// Что открыто посередине окна.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -17,6 +21,22 @@ pub enum Pane {
     List,
 }
 
+/// Чья очередь слушает поручения; на снимках макета такой нет.
+#[derive(Clone)]
+pub struct Place {
+    pub home: PathBuf,
+    pub project: PathBuf,
+}
+
+/// Что с последним поручением очереди.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Errand {
+    Waiting,
+    Accepted,
+    /// Отказ словами для человека.
+    Refused(String),
+}
+
 #[derive(Default)]
 pub struct State {
     view: Option<View>,
@@ -25,6 +45,8 @@ pub struct State {
     cards: HashMap<String, Card>,
     pane: Pane,
     wake: Option<Sender<feed::Wake>>,
+    place: Option<Place>,
+    errand: Option<Errand>,
     /// На снимках часы стоят: иначе прогноз и черта «сейчас» зависели бы от дня.
     clock: Option<Timestamp>,
     /// Растёт с каждым снимком: по нему часть окна видит, что пора пересчитать своё.
@@ -32,8 +54,40 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(wake: Option<Sender<feed::Wake>>, clock: Option<Timestamp>) -> Self {
-        Self { wake, clock, ..Self::default() }
+    pub fn new(wake: Option<Sender<feed::Wake>>, place: Option<Place>, clock: Option<Timestamp>) -> Self {
+        Self { wake, place, clock, ..Self::default() }
+    }
+
+    pub fn errand(&self) -> Option<&Errand> {
+        self.errand.as_ref()
+    }
+
+    /// Шлёт поручение из фонового потока. Пока прежнее без ответа, новое не уходит: двойное нажатие не должно
+    /// передать дважды.
+    pub fn send(&mut self, act: Act, cx: &mut Context<Self>) {
+        let Some(Place { home, project }) = self.place.clone() else { return };
+        if self.errand == Some(Errand::Waiting) {
+            return;
+        }
+        self.errand = Some(Errand::Waiting);
+        cx.notify();
+        // Поручение читает доску, задачи и git: окно этого не ждёт.
+        let done = cx.background_spawn(async move { act::perform(&home, &project, act) });
+        cx.spawn(async move |state, cx| {
+            let done = done.await;
+            // Окно уже закрыто — ответ показывать некому.
+            let _ = state.update(cx, |state, cx| {
+                state.errand = Some(match done {
+                    Ok(()) => Errand::Accepted,
+                    Err(refusal) => Errand::Refused(words::refusal(&refusal)),
+                });
+                if let Some(wake) = &state.wake {
+                    let _ = wake.send(feed::Wake::Reread(Instant::now()));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn view(&self) -> Option<&View> {

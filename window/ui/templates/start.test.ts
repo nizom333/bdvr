@@ -6,6 +6,7 @@ import { demo } from '../demo/core'
 import { screens } from '../demo/shop'
 import { ru } from '../words'
 import Start from './default/start/Start.vue'
+import Chosen from './default/tasks/Chosen.vue'
 
 // Прогноз образца снят на эту минуту: по другим часам все его отрезки уже в прошлом.
 vi.hoisted(() => vi.setSystemTime(new Date('2026-12-24T14:21:00+05:00')))
@@ -50,4 +51,16 @@ test('задача без критериев названа, и предложе
   expect(page.text()).toContain('У «Подсказки при вводе» нет критериев.')
   await press('Взять предложенные')
   expect(acts).toEqual([{ do: 'criteria', issue: 'shop-find.4', criteria: ['есть подсказки'] }])
+})
+
+test('выбранные задачи начинают группой с названным именем', async () => {
+  const tell = vi.fn(async (_: Demand) => {})
+  const rows = screen.ahead!.view.queue.slice(0, 2)
+  const page = mount(Chosen, { props: { rows, words: ru, bar: false, tell, width: 280 } })
+  await page.findAll('button').find((b) => b.text() === 'Начать')!.trigger('click')
+  await page.find('input').setValue('поиск')
+  await page.find('form').trigger('submit')
+  await flushPromises()
+  expect(tell.mock.calls).toEqual([[{ do: 'group', issues: ['shop-find.1', 'shop-find.2'], name: 'поиск' }]])
+  expect(page.emitted('start')).toEqual([[{ group: 'поиск' }]])
 })

@@ -24,10 +24,10 @@ pub use limits::elapsed;
 pub use next::when;
 pub use now::{Part as BarPart, bar, said};
 pub use panel::{MAX, MIN, WIDTH};
+pub use words::LAND;
 
 use self::panel::{MARGIN, Panel};
 use crate::parts::{Input, Part, Scroll, Shared, Typed};
-use crate::state::Errand;
 use crate::theme::{radius, size};
 
 /// Как часто смотреть, не сменились ли минуты: в снимке они сами не идут.
@@ -49,8 +49,10 @@ pub struct Side {
     grab_focus: bool,
     /// Кому вернуть клавиши, когда поле закроется.
     back: Option<FocusHandle>,
-    /// Название отправлено и ждёт ответа.
-    adding: bool,
+    /// Проект, куда отправлено название и ответа ещё нет.
+    adding: Option<PathBuf>,
+    /// Отказ своему поручению и проект, про который он: чужие отказы панель не показывает.
+    refused: Option<(PathBuf, String)>,
     /// «сама», пока очередь не ответила: нажатое видно сразу.
     asked_chain: Option<bool>,
     /// Что строки «Сейчас» сказали в последний раз.
@@ -64,7 +66,7 @@ impl EventEmitter<Resized> for Side {}
 impl Side {
     pub fn new(shared: Shared, memory: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         cx.observe(&shared.state, |side, _, cx| {
-            side.answered(cx);
+            side.caught_up(cx);
             cx.notify();
         })
         .detach();
@@ -99,7 +101,8 @@ impl Side {
             writing: false,
             grab_focus: false,
             back: None,
-            adding: false,
+            adding: None,
+            refused: None,
             asked_chain: None,
             said: Vec::new(),
             _tick: tick,
@@ -160,16 +163,35 @@ impl Side {
         cx.notify();
     }
 
+    fn project(&self, cx: &gpui::App) -> Option<PathBuf> {
+        self.shared.state.read(cx).place().map(|p| p.project.clone())
+    }
+
     fn add(&mut self, cx: &mut Context<Self>) {
         let title = self.title.read(cx).text().trim().to_owned();
-        if title.is_empty() {
+        let project = self.project(cx);
+        // Пока прежняя запись без ответа, второй `Enter` не заводит вторую задачу.
+        if title.is_empty() || self.adding == project {
             return;
         }
-        self.adding = self.shared.state.update(cx, |state, cx| state.send(Act::New { title }, cx));
+        if self.ask(Act::New { title }, cx, |side, refused, cx| {
+            side.adding = None;
+            // Не записано — набранное остаётся.
+            if !refused {
+                side.stop_writing(cx);
+            }
+        }) {
+            self.adding = project;
+        }
     }
 
     fn chain(&mut self, on: bool, cx: &mut Context<Self>) {
-        let sent = self.shared.state.update(cx, |state, cx| state.send(Act::Chain { on }, cx));
+        let sent = self.ask(Act::Chain { on }, cx, |side, refused, cx| {
+            if refused {
+                side.asked_chain = None;
+                cx.notify();
+            }
+        });
         // Без очереди (снимки макета) переключатель всё равно отвечает на нажатие.
         if sent || self.shared.state.read(cx).place().is_none() {
             self.asked_chain = Some(on);
@@ -177,20 +199,35 @@ impl Side {
         }
     }
 
-    /// Пришёл ответ очереди или новый снимок.
-    fn answered(&mut self, cx: &mut Context<Self>) {
-        let state = self.shared.state.read(cx);
-        let errand = state.errand().cloned();
-        let chain = state.view().map(|v| v.chain);
-        if chain.is_none() || chain == self.asked_chain || matches!(errand, Some(Errand::Refused(_))) {
-            self.asked_chain = None;
+    /// Поручение самой панели: отказ показывает она.
+    fn ask(
+        &mut self,
+        act: Act,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let (side, project) = (cx.entity(), self.project(cx));
+        let sent = self.shared.state.update(cx, |state, cx| {
+            state.perform(act, cx, move |_, refusal, cx| {
+                side.update(cx, |side, cx| {
+                    let refused = refusal.is_some();
+                    side.refused = project.zip(refusal);
+                    then(side, refused, cx);
+                    cx.notify();
+                });
+            })
+        });
+        if sent {
+            self.refused = None;
         }
-        if self.adding && errand != Some(Errand::Waiting) {
-            self.adding = false;
-            // Не записано — набранное остаётся.
-            if errand == Some(Errand::Accepted) {
-                self.stop_writing(cx);
-            }
+        sent
+    }
+
+    /// Пришёл новый снимок: догнал ли он переключатель.
+    fn caught_up(&mut self, cx: &mut Context<Self>) {
+        let chain = self.shared.state.read(cx).view().map(|v| v.chain);
+        if chain.is_none() || chain == self.asked_chain {
+            self.asked_chain = None;
         }
     }
 
@@ -258,10 +295,8 @@ impl Render for Side {
         let c = self.shared.theme(window);
         let compact = self.panel.compact();
         self.said = self.saying(cx);
-        let refused = match self.shared.state.read(cx).errand() {
-            Some(Errand::Refused(why)) if !compact => Some(why.clone()),
-            _ => None,
-        };
+        let project = self.project(cx);
+        let refused = self.refused.as_ref().filter(|r| !compact && Some(&r.0) == project.as_ref()).map(|r| r.1.clone());
         let fold = self.fold(compact, window, cx);
         let picker = self.picker(compact, window, cx);
         let new_task = self.new_task(compact, window, cx);

@@ -5,7 +5,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use bdvr::list::Mark;
-use bdvr::view::{Card, Row, View};
+use bdvr::view::{Card, Land, Row, State as Done, StepName, View};
 use bdvr_desk::act::{self, Act};
 use bdvr_desk::projects::Project;
 use gpui::{AppContext, Context, EventEmitter};
@@ -152,8 +152,9 @@ impl State {
         sent
     }
 
+    /// Поручение мимо `send`: отказ получает тот, кто просил, и сам решает, где его показать.
     /// `then` получает отказ словами; `false` — посылать некуда.
-    fn perform(
+    pub(crate) fn perform(
         &mut self,
         act: Act,
         cx: &mut Context<Self>,
@@ -253,6 +254,21 @@ impl State {
         self.view()?.queue.iter().find(|r| Some(&r.id) == self.picked.as_ref())
     }
 
+    /// Выбрано влитие эпика или группы: в очереди такой задачи нет.
+    pub fn land(&self) -> Option<&Land> {
+        let land = self.view()?.land.as_ref()?;
+        (Some(&land.id) == self.picked.as_ref() && self.row().is_none()).then_some(land)
+    }
+
+    /// Чей путь по веткам показать: у влития эпика он тот же, что у любой задачи, ждущей вместе с ним.
+    pub fn path_row(&self) -> Option<&Row> {
+        self.row().or_else(|| {
+            self.land()?;
+            let waits = |r: &&Row| r.steps.iter().any(|s| s.name == StepName::Base && s.state == Done::You);
+            self.view()?.queue.iter().find(waits)
+        })
+    }
+
     /// Карточка выбранной задачи, если её уже читали.
     pub fn card(&self) -> Option<&Card> {
         self.cards.get(self.picked.as_ref()?)
@@ -299,9 +315,14 @@ impl State {
     /// Соседняя задача списка.
     pub fn step(&mut self, by: isize) {
         let Some(view) = &self.view else { return };
-        let now = view.queue.iter().position(|r| Some(&r.id) == self.picked.as_ref()).unwrap_or(0) as isize;
-        let to = (now + by).clamp(0, view.queue.len() as isize - 1) as usize;
-        if let Some(id) = view.queue.get(to).map(|r| r.id.clone()) {
+        // Влитие эпика стоит в «Сейчас» перед задачами: его место — перед первой.
+        let land = view.land.as_ref().map(|l| l.id.clone());
+        let first = if land.is_some() { -1 } else { 0 };
+        let at = view.queue.iter().position(|r| Some(&r.id) == self.picked.as_ref());
+        let now = at.map_or(if land == self.picked { first } else { 0 }, |at| at as isize);
+        let to = (now + by).min(view.queue.len() as isize - 1).max(first);
+        let id = usize::try_from(to).map_or(land, |to| view.queue.get(to).map(|r| r.id.clone()));
+        if let Some(id) = id {
             self.pick(id);
         }
     }

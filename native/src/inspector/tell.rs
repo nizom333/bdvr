@@ -3,7 +3,7 @@ use bdvr_desk::act::Act;
 use gpui::prelude::*;
 use gpui::{Context, Entity};
 
-use super::{Inspector, key_of};
+use super::{Inspector, key_of, land::land_key};
 use crate::parts::Input;
 use crate::state::Errand;
 
@@ -27,12 +27,15 @@ impl Inspector {
     ) {
         let state = self.shared.state.read(cx);
         let Some(issue) = state.picked().map(str::to_owned) else { return };
+        let land = state.land();
         // Свежая карточка ещё не пришла: на экране прежняя из памяти, отвечать по ней нельзя.
-        if state.view().and_then(|v| v.card.as_ref()).is_some_and(|k| k.id != issue) {
+        // Влитие эпика карточки не имеет.
+        if land.is_none() && state.view().and_then(|v| v.card.as_ref()).is_some_and(|k| k.id != issue) {
             return;
         }
         let ask = state.card().and_then(|k| k.ask.as_ref());
-        let answers = answers.then(|| ask.map(|a| key_of(&issue, a))).flatten();
+        let key = || land.map(land_key).or_else(|| ask.map(|a| key_of(&issue, a)));
+        let answers = answers.then(key).flatten();
         if answers.as_ref().is_some_and(|k| self.told.contains(k)) {
             return;
         }
@@ -59,10 +62,16 @@ impl Inspector {
                 self.told.extend(asked.answers);
                 // Прочитанное место изменило список: читать заново.
                 if asked.tag.starts_with("read") {
-                    self.review = None;
+                    self.forget_review();
                 }
             }
-            Some(Errand::Refused(why)) => self.trouble = Some((asked.issue, why)),
+            Some(Errand::Refused(why)) => {
+                // «Влить» отказывают, когда в ветке уже не то, что прочитано.
+                if asked.tag == "land" {
+                    self.forget_review();
+                }
+                self.trouble = Some((asked.issue, why));
+            }
             _ => {}
         }
     }

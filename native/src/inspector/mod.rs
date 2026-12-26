@@ -3,6 +3,7 @@ mod ask;
 mod facts;
 mod head;
 mod held;
+mod land;
 mod mine;
 mod mode;
 mod panel;
@@ -14,7 +15,6 @@ mod words;
 use std::collections::{HashMap, HashSet};
 
 use bdvr::view::{Ask, Card, Row, StepName};
-use bdvr_desk::diff::Review;
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, EventEmitter, SharedString, Subscription, Window, div, px};
 use jiff::Timestamp;
@@ -66,9 +66,11 @@ pub struct Inspector {
     trouble: Option<(String, String)>,
     /// Вопросы, ответ на которые очередь приняла: второй раз тот же не уходит.
     told: HashSet<String>,
-    /// Что читать перед «Влить»: задача и изменения или почему не прочлись.
-    review: Option<(String, Result<Review, String>)>,
-    reading: Option<String>,
+    /// Что читать перед «Влить»: изменения или почему не прочлись.
+    review: Option<held::Read>,
+    reading: bool,
+    /// Растёт, когда прочитанное забывают: ответ прежнего чтения не берётся.
+    reads: u64,
     files: Option<String>,
     report: Option<String>,
     /// Вопрос, что раскрывается, и задача под ним.
@@ -93,6 +95,11 @@ impl Inspector {
         cx.observe(&shared.state, |this: &mut Self, _, cx| {
             this.follow(cx);
             this.answered(cx);
+            // Ушли от задачи — вернувшись, человек читает ветку заново.
+            let picked = this.shared.state.read(cx).picked();
+            if this.review.as_ref().is_some_and(|r| Some(r.stamp.0.as_str()) != picked) {
+                this.forget_review();
+            }
             cx.notify();
         })
         .detach();
@@ -109,7 +116,8 @@ impl Inspector {
             trouble: None,
             told: HashSet::new(),
             review: None,
-            reading: None,
+            reading: false,
+            reads: 0,
             files: None,
             report: None,
             opened: (String::new(), None),
@@ -223,7 +231,11 @@ impl Render for Inspector {
             self.slide.aim(0., now, still);
         }
         let slide = self.slide.frame(window, cx);
-        let Some(seen) = self.seen(c, cx) else { return div() };
+        let Some(seen) = self.seen(c, cx) else {
+            let Some(land) = self.shared.state.read(cx).land().cloned() else { return div() };
+            let body = self.land(c, &land, cx);
+            return self.framed(land.id, c, slide, body, cx);
+        };
         let id = seen.row.id.clone();
 
         // Вопрос, пришедший к открытой задаче, раскрывается; при смене задачи всё на месте сразу.
@@ -241,8 +253,7 @@ impl Render for Inspector {
         let grown = self.grow.frame(window, cx);
 
         let trouble = self.trouble.as_ref().filter(|t| t.0 == id).map(|t| note(t.1.clone(), c.youtx));
-        let card =
-            self.ask(&seen, window, cx).map(|d| d.when(grown < 1., |d| d.max_h(px(600. * grown)).overflow_hidden()));
+        let card = self.ask(&seen, cx).map(|d| d.when(grown < 1., |d| d.max_h(px(600. * grown)).overflow_hidden()));
         let mine = seen.row.mine.as_ref().map(|m| self.mine(&seen, m, cx));
         let body = div()
             .flex()
@@ -265,6 +276,13 @@ impl Render for Inspector {
             .children(seen.row.mine.is_none().then(|| self.run(&seen, cx)))
             .children(self.changed(&seen, cx))
             .children(self.feed(&seen));
+        self.framed(id, c, slide, body, cx)
+    }
+}
+
+impl Inspector {
+    /// Панель с прокруткой и краем вокруг того, что в ней показано.
+    fn framed(&mut self, id: String, c: Theme, slide: f32, body: Div, cx: &mut Context<Self>) -> Div {
         let scroll = self.scrolls.entry(id).or_default();
         let panel = div()
             .id("inspector-panel")

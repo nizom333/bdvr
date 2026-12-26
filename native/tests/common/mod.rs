@@ -268,6 +268,13 @@ impl Desk {
         self.cx.update(|cx| window.update(cx, |root, _, cx| read(root.list().read(cx), cx)))
     }
 
+    /// Пришла свежая карточка задачи.
+    pub fn know(&mut self, card: Card) -> Result<()> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, _, cx| root.know(card, cx)))?;
+        self.settle()
+    }
+
     pub fn show(&mut self, view: View) -> Result<()> {
         let window = self.window;
         self.cx.update(|cx| window.update(cx, |root, _, cx| root.show(view, cx)))?;

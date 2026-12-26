@@ -67,8 +67,8 @@ impl Inspector {
             let now = card.planned.model.as_deref();
             let effort = card.planned.effort.as_deref();
             model
-                .child(self.pick_one("model", &MODELS, now, (effort.unwrap_or("medium"), false), cx))
-                .child(self.pick_one("effort", &EFFORTS, effort, (now.unwrap_or("opus"), true), cx))
+                .child(self.pick_one("model", &MODELS, now, false, cx))
+                .child(self.pick_one("effort", &EFFORTS, effort, true, cx))
         });
         if let Some(tokens) = card.tokens {
             let share = if tokens.cap == 0 { 0. } else { (tokens.spent as f32 / tokens.cap as f32).min(1.) };
@@ -82,13 +82,13 @@ impl Inspector {
         Some(block)
     }
 
-    /// Список модели или усилия; `other` — вторая половина поручения и модель ли это.
+    /// Список модели или усилия (`effort`). Поручение несёт только выбранное: второе остаётся за правилом.
     fn pick_one(
         &mut self,
         id: &'static str,
         list: &'static [&'static str],
         now: Option<&str>,
-        other: (&str, bool),
+        effort: bool,
         cx: &mut Context<Self>,
     ) -> Choice {
         let mut names: Vec<String> = list.iter().map(ToString::to_string).collect();
@@ -96,10 +96,10 @@ impl Inspector {
             names.push(words::BY_SETTINGS.to_owned());
             list.len()
         });
-        let (this, other, effort) = (cx.entity(), other.0.to_owned(), other.1);
+        let this = cx.entity();
         Choice::new(id, &self.shared, names, chosen, move |i, _, cx| {
             let Some(picked) = list.get(i).map(ToString::to_string) else { return };
-            let (model, effort) = if effort { (other.clone(), picked) } else { (picked, other.clone()) };
+            let (model, effort) = if effort { (None, Some(picked)) } else { (Some(picked), None) };
             this.update(cx, |this, cx| {
                 this.tell(id, false, |issue| Act::Model { issue, model, effort }, cx);
             });

@@ -95,6 +95,12 @@ impl State {
         .detach();
     }
 
+    /// Причина отказа тому, кто слал своё поручение, а показывает под шапкой.
+    pub fn refuse(&mut self, why: Option<String>, cx: &mut Context<Self>) {
+        self.refused = why;
+        cx.notify();
+    }
+
     /// Поручение о задаче: отказ виден под шапкой.
     pub fn ask(&mut self, act: Act, cx: &mut Context<Self>) {
         if self.perform(act, cx, |state, refusal, _| state.refused = refusal) {

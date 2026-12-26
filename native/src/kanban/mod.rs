@@ -37,17 +37,14 @@ pub struct Kanban {
     writing: bool,
     grab_focus: bool,
     back: Option<FocusHandle>,
-    adding: bool,
+    /// Проект, куда отправлено название и ответа ещё нет.
+    adding: Option<std::path::PathBuf>,
     _typed: Subscription,
 }
 
 impl Kanban {
     pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
-        cx.observe(&shared.state, |board, _, cx| {
-            board.answered(cx);
-            cx.notify();
-        })
-        .detach();
+        cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
         let title = cx.new(|cx| Input::new(&shared, words::NEW_TASK, cx).placeholder(words::NEW_TITLE));
         let typed = cx.subscribe(&title, |board, _, event: &Typed, cx| {
             if *event == Typed::Submit {
@@ -66,7 +63,7 @@ impl Kanban {
             writing: false,
             grab_focus: false,
             back: None,
-            adding: false,
+            adding: None,
             _typed: typed,
         }
     }

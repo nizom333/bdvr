@@ -73,7 +73,7 @@ impl Render for Top {
         let state = self.shared.state.read(cx);
         let refused = state.refused().map(|why| refusal(why, c));
         let banner = state.view().and_then(status::limit).map(|at| status::banner(at, c).mt_3());
-        let shown = state.view().zip(state.row()).filter(|(_, row)| !row.steps.is_empty());
+        let shown = state.view().zip(state.path_row()).filter(|(_, row)| !row.steps.is_empty());
         let path = shown.map(|(view, row)| {
             let path = road::Path { view, row, shared: &self.shared, width: room };
             div()
@@ -83,7 +83,8 @@ impl Render for Top {
                 .child(status::line(view, row, state.card(), c, room).mt_2())
         });
         // У задачи без шагов пути нет, но место его остаётся: середина не прыгает при выборе.
-        let others = state.row().is_some() && state.view().is_some_and(|v| v.queue.iter().any(|r| !r.steps.is_empty()));
+        let others = (state.row().is_some() || state.land().is_some())
+            && state.view().is_some_and(|v| v.queue.iter().any(|r| !r.steps.is_empty()));
         let hole = (path.is_none() && others).then(|| div().h(px(8. + road::HIGH + 8. + status::tall(room))));
         div()
             .flex()

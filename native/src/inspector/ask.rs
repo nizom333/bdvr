@@ -89,12 +89,12 @@ impl Inspector {
         }
     }
 
-    pub(super) fn ask(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn ask(&mut self, seen: &Seen, cx: &mut Context<Self>) -> Option<Div> {
         let card = seen.card.as_ref()?;
         let ask = card.ask.as_ref().filter(|_| seen.asking)?;
         let body = match ask.kind {
             AskKind::Plan => self.plan(seen, card, ask, cx),
-            _ => self.question(seen, card, ask, window, cx),
+            _ => self.question(seen, card, ask, cx),
         };
         Some(
             body.flex()
@@ -134,7 +134,7 @@ impl Inspector {
             .child(send)
     }
 
-    fn question(&mut self, seen: &Seen, card: &Card, ask: &Ask, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn question(&mut self, seen: &Seen, card: &Card, ask: &Ask, cx: &mut Context<Self>) -> Div {
         let c = seen.c;
         let (glyph, name) = match ask.kind {
             AskKind::Held => (Icon::Stop, words::HELD),
@@ -182,7 +182,7 @@ impl Inspector {
             body = body.child(white(&c).child(text));
         }
         if held {
-            body = body.child(self.held(seen, card, ask, window, cx));
+            body = body.child(self.held(seen, card, ask, cx));
         }
 
         let mut list = div().flex().flex_col().gap(px(4.));

@@ -147,12 +147,8 @@ impl Kanban {
         let pick = move |index: usize, _: &mut Window, cx: &mut App| {
             state.update(cx, |state, cx| match (index, &session, retry) {
                 (0, Some(session), _) => state.copy_session(session.clone(), cx),
-                (1, _, Some(since)) => {
-                    state.send(Act::Retry { issue: issue.clone(), since }, cx);
-                }
-                (2, _, _) => {
-                    state.send(Act::Defer { issues: vec![issue.clone()] }, cx);
-                }
+                (1, _, Some(since)) => state.ask(Act::Retry { issue: issue.clone(), since }, cx),
+                (2, _, _) => state.ask(Act::Defer { issues: vec![issue.clone()] }, cx),
                 _ => {}
             });
         };

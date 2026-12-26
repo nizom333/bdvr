@@ -5,14 +5,32 @@ use gpui::{Context, Div, Focusable, FontWeight, KeyDownEvent, Window, div, px};
 
 use super::{Kanban, words};
 use crate::parts::{Icon, icon};
-use crate::state::Errand;
 use crate::theme::Theme;
 
 impl Kanban {
     pub(super) fn add(&mut self, cx: &mut Context<Self>) {
         let title = self.title.read(cx).text().trim().to_owned();
-        if !title.is_empty() {
-            self.adding = self.shared.state.update(cx, |state, cx| state.send(Act::New { title }, cx));
+        let project = self.shared.state.read(cx).place().map(|p| p.project.clone());
+        // Пока прежняя запись без ответа, второй `Enter` не заводит вторую задачу.
+        if title.is_empty() || self.adding == project {
+            return;
+        }
+        let board = cx.entity();
+        let sent = self.shared.state.update(cx, |state, cx| {
+            state.perform(Act::New { title }, cx, move |state, refusal, cx| {
+                let written = refusal.is_none();
+                state.refuse(refusal, cx);
+                board.update(cx, |board, cx| {
+                    board.adding = None;
+                    // Не записано — набранное остаётся.
+                    if written {
+                        board.stop_writing(cx);
+                    }
+                });
+            })
+        });
+        if sent {
+            self.adding = project;
         }
     }
 
@@ -20,17 +38,6 @@ impl Kanban {
         self.title.update(cx, |title, cx| title.set_text("", cx));
         self.writing = false;
         cx.notify();
-    }
-
-    pub(super) fn answered(&mut self, cx: &mut Context<Self>) {
-        let errand = self.shared.state.read(cx).errand().cloned();
-        if self.adding && errand != Some(Errand::Waiting) {
-            self.adding = false;
-            // Не записано — набранное остаётся.
-            if errand == Some(Errand::Accepted) {
-                self.stop_writing(cx);
-            }
-        }
     }
 
     /// «+ Задача» под ждущими, после нажатия — строка для названия.

@@ -103,10 +103,11 @@ pub enum Act {
     Folder {
         issue: String,
     },
+    /// Что не названо, то не закрепляется за задачей: его по-прежнему выбирает правило.
     Model {
         issue: String,
-        model: String,
-        effort: String,
+        model: Option<String>,
+        effort: Option<String>,
     },
     /// Порядок запуска ждущих задач, первая — первой.
     Order {
@@ -352,14 +353,17 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Mode { issues, mode } => return set_mode(home, project, &board, issues, *mode),
         Act::Folder { issue } => return diff::open_folder(home, project, issue),
         Act::Model { issue, model, effort } => {
-            ensure(MODELS.contains(&model.as_str()) && EFFORTS.contains(&effort.as_str()), || {
-                other(format!("{model}, {effort}"))
+            let (model, effort) = (model.as_deref(), effort.as_deref());
+            let known = model.is_none_or(|m| MODELS.contains(&m)) && effort.is_none_or(|e| EFFORTS.contains(&e));
+            ensure(known && (model.is_some() || effort.is_some()), || {
+                other([model, effort].into_iter().flatten().collect::<Vec<_>>().join(", "))
             })?;
             let taken = board
                 .queue()?
                 .is_some_and(|q| q.job(issue).is_some() || q.parked(issue).is_some() || q.done.contains(issue));
             ensure(!taken, || Refusal::Started { issue: issue.clone() })?;
-            let set = [(rate::MODEL_PIN, Some(model.as_str())), (rate::EFFORT_PIN, Some(effort.as_str()))];
+            let asked = [(rate::MODEL_PIN, model), (rate::EFFORT_PIN, effort)];
+            let set: Vec<_> = asked.into_iter().filter(|(_, value)| value.is_some()).collect();
             return mark(home, project, &board, issue, &set);
         }
         _ => {}
@@ -1116,8 +1120,11 @@ mod tests {
         let new = |title: &str| tasks.add(&Target::Project, title, "").expect("задача");
         let (one, two) = (new("Первая"), new("Вторая"));
         let labels = |id: &str| tasks.list().expect("задачи").into_iter().find(|is| is.id == id).expect(id).labels;
-        let model =
-            |issue: &str, model: &str| Act::Model { issue: issue.into(), model: model.into(), effort: "low".into() };
+        let model = |issue: &str, model: &str| Act::Model {
+            issue: issue.into(),
+            model: Some(model.into()),
+            effort: Some("low".into()),
+        };
 
         perform(&home, &project, Act::Mode { issues: vec![one.clone()], mode: Way::Stop }).expect("режим");
         perform(&home, &project, model(&one, "opus")).expect("модель");

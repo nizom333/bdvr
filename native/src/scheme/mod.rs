@@ -183,7 +183,7 @@ impl Scheme {
                 }
                 let state = this.shared.state.read(cx);
                 let picked = state.picked().map(str::to_owned);
-                let row = state.row();
+                let row = state.path_row();
                 let here = row.and_then(place::here);
                 // Пройденные и те, у которых задача уже стоит, черты не показывают.
                 let mut stops: Vec<_> = row.map_or_else(Vec::new, |r| r.stops.clone());

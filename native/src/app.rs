@@ -201,15 +201,17 @@ impl Root {
             self.present(cx);
             return;
         }
-        // Клавиши поля ввода и панели — не клавиши окна.
-        if !self.focus.is_focused(window) {
-            return;
-        }
+        // Инспектор поверх середины закрывается и из его поля ответа; поля, что закрываются сами, сюда `Esc` не пускают.
         if key.key == "escape" && self.layout.over {
+            window.focus(&self.focus, cx);
             self.shared.state.update(cx, |state, cx| {
                 state.close_over();
                 cx.notify();
             });
+            return;
+        }
+        // Клавиши поля ввода и панели — не клавиши окна.
+        if !self.focus.is_focused(window) {
             return;
         }
         if time {

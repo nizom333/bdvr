@@ -65,3 +65,41 @@ fn views_flow_into_each_other_only_for_a_click_in_an_active_window() -> Result<(
     assert_eq!(flow.flying(), 0, "клавишей — сразу");
     Ok(())
 }
+
+#[test]
+fn escape_closes_the_inspector_over_the_middle_while_its_reply_field_has_the_keys() -> Result<()> {
+    let mut desk = open((720, 520))?;
+    // «Ответить» в полосе внизу.
+    desk.click(670., 492.)?;
+    // «Или своими словами».
+    desk.click(480., 394.)?;
+    desk.type_text("да")?;
+    assert!(desk.layout().over);
+
+    desk.key("escape")?;
+
+    assert!(!desk.layout().over);
+    Ok(())
+}
+
+#[test]
+fn the_merge_of_an_epic_has_its_strip_and_the_arrows_go_on_from_it() -> Result<()> {
+    let mut desk = Desk::open(Screen::read("Land")?, false, (1000, 700))?;
+    let state = desk.shared()?.state;
+    desk.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.pick("shop-pay".into());
+            cx.notify();
+        })
+    });
+    desk.settle()?;
+    assert!(desk.layout().bar);
+
+    desk.click(950., 672.)?;
+    assert!(desk.layout().over);
+    desk.key("escape")?;
+    desk.key("down")?;
+
+    assert_eq!(desk.picked()?.as_deref(), Some("shop-pay.1"));
+    Ok(())
+}

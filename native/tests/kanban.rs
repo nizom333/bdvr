@@ -6,7 +6,9 @@ use anyhow::{Context, Result};
 use bdvr::board::{Board, Demand};
 use bdvr::engine::Queue;
 use bdvr::forest::Target;
+use bdvr::how::{self, How};
 use bdvr::view::View;
+use bdvr::{config, settings};
 use bdvr_native::state::Place;
 use common::{Desk, Screen};
 use gpui::{ClipboardItem, MouseButton};
@@ -42,6 +44,11 @@ impl Stand {
         std::fs::create_dir_all(&project)?;
         let board = Board::open(&home.join(".config/bdvr"), &project)?;
         board.save(&Queue::new(Target::Project, Timestamp::UNIX_EPOCH))?;
+        // Хранилище задач — своё, и его нет: всё, что о них просят, кончается отказом.
+        // С beads тест писал бы в настоящую базу из `BEADS_DIR` сессии.
+        std::fs::write(home.join(".config/bdvr/config.json"), r#"{"tasks":{"store":"own"}}"#)?;
+        let how = How::new(settings::Layer::flags([]), config::layers(&home, &project).0);
+        board.put(how::KEY, &how)?;
         let led = Box::new(Board::hold(board.dir()).context("очередь идёт")?);
         let mut screen = Screen::read("Kanban")?;
         change(&mut screen.view);
@@ -224,5 +231,46 @@ fn a_card_that_went_further_travels_from_its_old_place() -> Result<()> {
     stand.desk.wait(700)?;
     stand.desk.click(FOUR.0, FOUR.1)?;
     assert_eq!(stand.picked()?, id(6), "доехала, старое место пусто");
+    Ok(())
+}
+
+impl Stand {
+    fn refused(&mut self) -> Result<Option<String>> {
+        let state = self.desk.shared()?.state;
+        Ok(self.desk.update(|cx| state.read(cx).refused().map(str::to_owned)))
+    }
+}
+
+/// Отказ виден под шапкой и тогда, когда панель слева свёрнута: в узком окне её слова нет.
+#[test]
+fn a_refused_item_of_the_card_menu_is_said_under_the_header() -> Result<()> {
+    // Вернуть и отложить: первые два пункта, что можно выбрать.
+    for (name, downs) in [("retry", 1), ("defer", 2)] {
+        let mut stand = Stand::open(name, (1428, 866), |view| {
+            view.queue.iter_mut().filter(|r| r.id == id(6)).for_each(|r| {
+                (r.session, r.retry, r.defer) = (None, Some(Timestamp::UNIX_EPOCH), true);
+            });
+        })?;
+
+        stand.desk.drag(MouseButton::Right, SIX, (0., 0.))?;
+        for _ in 0..downs {
+            stand.desk.key("down")?;
+        }
+        stand.desk.key("enter")?;
+
+        assert!(stand.refused()?.is_some(), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_new_task_of_the_board_is_said_under_the_header() -> Result<()> {
+    let mut stand = Stand::open("adding", (1428, 866), |_| {})?;
+
+    stand.desk.click(314., 389.)?;
+    stand.desk.type_text("Чек")?;
+    stand.desk.key("enter")?;
+
+    assert!(stand.refused()?.is_some());
     Ok(())
 }

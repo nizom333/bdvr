@@ -29,6 +29,17 @@ pub const UNMET: &str = "Убрать этот критерий";
 pub const AUTO_OFF: &str = "Сразу отдаю модели сильнее — выключить";
 pub const AUTO_ON: &str = "Впредь сразу отдавать модели сильнее";
 pub const LAND: &str = "Влить";
+pub const EPIC: &str = "Эпик";
+pub const GROUP: &str = "Группа";
+
+pub fn stands_before(base: &str) -> String {
+    format!("Остановка перед {base}")
+}
+
+pub fn land_into(base: &str) -> String {
+    format!("Влить в {base}")
+}
+
 pub const YOURSELF: &str = "Прочитайте сами";
 pub const READ: &str = "Прочитал";
 pub const READING: &str = "Читаю изменения…";

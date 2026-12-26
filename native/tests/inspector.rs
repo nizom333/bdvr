@@ -7,12 +7,13 @@ use std::process::Command;
 use std::sync::{Arc, mpsc};
 
 use bdvr::board::{Board, Demand};
-use bdvr::engine::{Parked, Queue, Why, Words};
+use bdvr::digest;
+use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::how::{self, How};
 use bdvr::store::{Id, New, Store};
-use bdvr::view::AskKind;
+use bdvr::view::{AskKind, Card, View};
 use bdvr::{config, settings};
 use bdvr_native::app::Live;
 use bdvr_native::inspector::{Panel, WIDTH};
@@ -166,6 +167,8 @@ fn a_refusal_is_said_under_its_own_task_only() {
 
     pick(&mut desk, "shop-pay.4");
     assert_eq!(column(&mut desk), other, "под другой задачей отказа нет");
+    // Ни справа, ни в панели слева, ни в шапке.
+    assert_eq!(desk.picture().expect("снимок"), clean.picture().expect("снимок"));
 
     stand.ask("shop-pay.3");
     pick(&mut desk, "shop-pay.3");
@@ -309,6 +312,122 @@ fn land_waits_until_the_risky_place_is_read() {
     assert_eq!(stand.told(), [Demand::Retry { issue: "a".into() }]);
 }
 
+/// Та же задача встала перед слиянием ещё раз: агент добавил рискованный файл.
+fn stands_again(stand: &Stand, mut card: Card, view: View, desk: &mut Desk) {
+    git(&stand.project, &["switch", "-q", "a"]);
+    commit(&stand.project, "app/auth/token.rs", "deny()\n");
+    git(&stand.project, &["switch", "-q", "develop"]);
+    let since = Timestamp::from_second(3600).expect("время");
+    let mut queue = stand.board.queue().expect("доска").expect("очередь");
+    queue.parked[0].since = since;
+    let mark = bdvr_desk::diff::review(&stand.home, &stand.project, "a").expect("разница").tip;
+    queue.parked[0].why = Why::Check { flaw: Flaw::Held { mark }, repeated: false };
+    stand.board.save(&queue).expect("очередь");
+    card.ask.as_mut().expect("вопрос").since = Some(since);
+    desk.know(card).expect("карточка");
+    desk.show(view).expect("снимок");
+}
+
+#[test]
+fn a_task_that_stands_again_shows_its_new_places_and_lands() {
+    let stand = Stand::new("stands-again");
+    let _lead = stand.board.lock().expect("замок");
+    let screen = held(&stand);
+    let (card, view) = (screen.cards["a"].clone(), screen.view.clone());
+    let mut desk = stand.open(screen);
+    pick(&mut desk, "a");
+    desk.click(1357., 276.).expect("«Прочитал»");
+
+    stands_again(&stand, card, view, &mut desk);
+
+    desk.click(1357., 276.).expect("«Прочитал» у нового места");
+    desk.click(1255., 254.).expect("«Влить»");
+    assert_eq!(stand.told(), [Demand::Retry { issue: "a".into() }]);
+}
+
+#[test]
+fn a_refused_merge_reads_the_branch_again() {
+    let stand = Stand::new("moved");
+    let _lead = stand.board.lock().expect("замок");
+    let mut desk = stand.open(held(&stand));
+    pick(&mut desk, "a");
+    desk.click(1357., 276.).expect("«Прочитал»");
+
+    // Коммит без новой остановки: номер и час ожидания прежние.
+    git(&stand.project, &["switch", "-q", "a"]);
+    commit(&stand.project, "app/auth/token.rs", "deny()\n");
+    git(&stand.project, &["switch", "-q", "develop"]);
+    desk.click(1255., 254.).expect("«Влить»: отказ");
+    assert_eq!(stand.told(), []);
+
+    // Над кнопкой теперь новое место, а под ней — слова отказа.
+    desk.click(1357., 276.).expect("«Прочитал» у нового места");
+    desk.click(1255., 254.).expect("«Влить»");
+    assert_eq!(stand.told(), [Demand::Retry { issue: "a".into() }]);
+}
+
+#[test]
+fn a_branch_that_did_not_read_once_is_read_again() {
+    let stand = Stand::new("unread");
+    let _lead = stand.board.lock().expect("замок");
+    let screen = held(&stand);
+    let view = screen.view.clone();
+    let mut desk = stand.open(screen);
+    git(&stand.project, &["branch", "-m", "a", "hidden"]);
+    pick(&mut desk, "a");
+    git(&stand.project, &["branch", "-m", "hidden", "a"]);
+
+    desk.show(view).expect("новый снимок");
+
+    desk.click(1357., 276.).expect("«Прочитал»");
+    desk.click(1255., 254.).expect("«Влить»");
+    assert_eq!(stand.told(), [Demand::Retry { issue: "a".into() }]);
+}
+
+/// Эпик `shop-pay` проверен и ждёт «Влить»: в общей ветке рискованный файл.
+fn landing(stand: &Stand) -> Screen {
+    let (home, project) = (&stand.home, &stand.project);
+    let settings = home.join(".config/bdvr");
+    std::fs::write(settings.join("config.json"), r#"{"tasks":{"store":"own"}}"#).expect("настройки");
+    git(project, &["init", "-q", "-b", "develop"]);
+    commit(project, "src/total.rs", "one\n");
+    git(project, &["switch", "-q", "-c", "shop-pay-integration"]);
+    commit(project, "app/auth.rs", "check()\n");
+    git(project, &["switch", "-q", "develop"]);
+    Store::create(&settings, project, "shop", "t").expect("хранилище");
+    let how = How::new(settings::Layer::flags([]), config::layers(home, project).0);
+    stand.board.put(how::KEY, &how).expect("настройки очереди");
+    let range = (head(project, "develop"), head(project, "shop-pay-integration"));
+    let held = digest::Landing { name: "shop-pay".into(), range, rule: digest::Rule::Ask, why: None };
+    digest::set_landing(&stand.board, Some(&held)).expect("запись");
+    let mut queue = Queue::new(Target::Epic("shop-pay".into()), Timestamp::UNIX_EPOCH);
+    queue.pause = Some(Pause::Whole { error: "ждёт".into() });
+    stand.board.save(&queue).expect("очередь");
+    Screen::read("Land").expect("экран")
+}
+
+fn head(project: &Path, branch: &str) -> String {
+    let out = Command::new("git").arg("-C").arg(project).args(["rev-parse", branch]).output().expect("git");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[test]
+fn the_merge_of_an_epic_is_read_and_approved_in_the_inspector() {
+    let stand = Stand::new("epic");
+    let _lead = stand.board.lock().expect("замок");
+    let mut desk = stand.open(landing(&stand));
+    pick(&mut desk, "shop-pay");
+
+    desk.click(1255., 187.).expect("«Влить в develop»");
+    assert_eq!(stand.told(), [], "непрочитанное не вливают");
+
+    desk.click(1357., 147.).expect("«Прочитал»");
+    desk.click(1255., 129.).expect("«Влить в develop»");
+    desk.click(1255., 129.).expect("второй раз");
+
+    assert!(matches!(stand.told()[..], [Demand::Resume { .. }]), "{:?}", stand.told());
+}
+
 #[test]
 fn let_it_decide_is_an_answer_too() {
     let stand = Stand::new("decide");
@@ -367,7 +486,25 @@ fn a_model_of_a_task_not_started_is_chosen_from_its_list() {
     desk.wait(1000).expect("меню");
     desk.click(1308., 478.).expect("«high»");
 
-    assert_eq!(labels(&store), ["effort:high", "model:opus"]);
+    assert_eq!(labels(&store), ["effort:high"], "модель не выбирали — она не закреплена");
+}
+
+#[test]
+fn a_full_model_name_in_the_settings_does_not_stop_the_effort_from_being_chosen() {
+    let stand = Stand::new("full-name");
+    let store = own_tasks(&stand);
+    let mut screen = main_screen();
+    let card = screen.cards.get_mut("shop-pay.3").expect("карточка");
+    card.ask = None;
+    card.started = false;
+    card.planned.model = Some("claude-sonnet-5-6".into());
+    let mut desk = stand.open(screen);
+
+    desk.click(1363., 400.).expect("список усилий");
+    desk.wait(1000).expect("меню");
+    desk.click(1308., 478.).expect("«high»");
+
+    assert_eq!(labels(&store), ["effort:high"]);
 }
 
 #[test]

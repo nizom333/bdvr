@@ -23,7 +23,7 @@ use crate::parts::motion::{E, INSPECTOR, QUESTION, Tween};
 use crate::parts::{Input, Part, Scroll, Shared};
 use crate::theme::{Theme, radius, size};
 
-pub use panel::{MARGIN, MAX, MIN, Panel, WIDTH};
+pub use panel::{MARGIN, MAX, MIN, Panel, WIDE, WIDTH};
 use tell::Asked;
 pub use term::script;
 
@@ -57,6 +57,7 @@ pub struct Inspector {
     slide: Tween,
     /// Только что показали: следующий кадр начинает выезд.
     appeared: bool,
+    over: bool,
     scrolls: HashMap<String, Scroll>,
     /// Поле ответа у каждого вопроса своё: набранное не переезжает к другой задаче.
     replies: HashMap<String, (Entity<Input>, Subscription)>,
@@ -99,6 +100,7 @@ impl Inspector {
             shared,
             panel,
             appeared: false,
+            over: false,
             dragging: false,
             slide: Tween::new(0., INSPECTOR, E),
             scrolls: HashMap::new(),
@@ -115,9 +117,18 @@ impl Inspector {
         }
     }
 
-    /// Сколько места справа занять в окне шириной `wide`.
-    pub fn room(&self, wide: f32) -> f32 {
-        self.panel.room(wide)
+    /// Сколько места справа занять в окне шириной `wide`, где слева занято `left`.
+    pub fn room(&self, wide: f32, left: f32) -> f32 {
+        self.panel.room(wide, left)
+    }
+
+    pub fn fits(&self, wide: f32, left: f32) -> bool {
+        self.panel.fits(wide, left)
+    }
+
+    /// Ширина с полем, когда он открыт поверх середины.
+    pub fn width(&self) -> f32 {
+        self.panel.width() + MARGIN
     }
 
     /// Скрытие держит состояние окна: им же управляет кнопка в заголовке.
@@ -130,7 +141,12 @@ impl Inspector {
 
     /// Спрятали или показали: запомнить и расставить части заново.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let hidden = self.shared.state.read(cx).inspector_hidden();
+        let state = self.shared.state.read(cx);
+        let (hidden, over) = (state.inspector_hidden(), state.inspector_over());
+        // Открытый поверх середины выезжает так же, как показанный.
+        if std::mem::replace(&mut self.over, over) != over {
+            self.appeared = over;
+        }
         if hidden == self.panel.hidden() {
             return;
         }

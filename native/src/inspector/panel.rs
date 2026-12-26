@@ -6,8 +6,9 @@ pub const MIN: f32 = 280.;
 pub const MAX: f32 = 520.;
 /// Поле вокруг.
 pub const MARGIN: f32 = 8.;
-/// Уже этого инспектору не остаётся места рядом со схемой.
-const NARROW: f32 = 760.;
+/// Уже этого окна инспектор стоит рядом, только если середине остаётся `MIDDLE`.
+pub const WIDE: f32 = 1185.;
+const MIDDLE: f32 = 560.;
 
 pub struct Panel {
     width: f32,
@@ -40,9 +41,14 @@ impl Panel {
         self.width
     }
 
-    /// Сколько места справа занять в окне шириной `wide`.
-    pub fn room(&self, wide: f32) -> f32 {
-        if self.hidden || wide < NARROW { 0. } else { self.width + MARGIN }
+    /// Помещается ли он рядом в окне шириной `wide`, где слева занято `left`.
+    pub fn fits(&self, wide: f32, left: f32) -> bool {
+        wide >= WIDE || wide - left - self.width - MARGIN >= MIDDLE
+    }
+
+    /// Сколько места справа занять.
+    pub fn room(&self, wide: f32, left: f32) -> f32 {
+        if self.hidden || !self.fits(wide, left) { 0. } else { self.width + MARGIN }
     }
 
     pub fn set_hidden(&mut self, hidden: bool) {

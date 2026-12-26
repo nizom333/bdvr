@@ -4,7 +4,6 @@ mod card;
 mod columns;
 mod drag;
 mod order;
-mod slot;
 mod stack;
 mod words;
 
@@ -16,7 +15,7 @@ use gpui::{
 
 use self::drag::Drag;
 use self::order::{COLUMNS, Outrun};
-use self::slot::Memory;
+use crate::parts::slot::Memory;
 use crate::parts::{Icon, Input, Part, Scroll, Shared, Typed};
 use crate::theme::{Theme, size};
 

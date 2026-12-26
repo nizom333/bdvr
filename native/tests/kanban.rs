@@ -183,9 +183,9 @@ fn the_session_button_and_the_card_menu_copy_the_command() -> Result<()> {
 
 #[test]
 fn a_narrow_board_scrolls_sideways_and_a_long_column_down() -> Result<()> {
-    let mut narrow = Stand::open("narrow", (1000, 866), |_| {})?;
+    let mut narrow = Stand::open("narrow", (720, 866), |_| {})?;
     // До прокрутки под этой точкой колонка «Ждут».
-    let point = (370., 345.);
+    let point = (210., 312.);
     narrow.desk.scroll((400., 500.), (0., -200.), false)?;
     narrow.desk.click(point.0, point.1)?;
     assert_eq!(narrow.picked()?, id(6), "колесо по высоте доску вбок не двигает");

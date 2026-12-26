@@ -24,6 +24,7 @@ macro_rules! icons {
 
 icons! {
     Code => "code",
+    More => "more",
     Check => "check",
     Accept => "accept",
     Merge => "merge",

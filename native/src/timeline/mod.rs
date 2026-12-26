@@ -191,6 +191,13 @@ impl Timeline {
         cx.notify();
     }
 
+    /// Окно перестало быть активным: время само не идёт, кадров нет.
+    pub(crate) fn rest(&mut self, cx: &mut Context<Self>) {
+        if self.playing.is_some() {
+            self.halt(cx);
+        }
+    }
+
     fn halt(&mut self, cx: &mut Context<Self>) {
         self.playing = None;
         cx.notify();
@@ -202,7 +209,7 @@ impl Timeline {
         // После покоя первый шаг обычный, а не за всё время покоя.
         let moving = self.line.step(gap.min(0.033), self.shared.motion.still(window, cx));
         self.last = moving.then_some(now);
-        if moving {
+        if moving && window.is_window_active() {
             window.request_animation_frame();
         }
     }

@@ -95,3 +95,8 @@ pub fn refusal(why: &Refusal) -> String {
         R::Other { text } => text.clone(),
     }
 }
+
+/// Полоса выбранной задачи, когда инспектору нет места.
+pub const ANSWER: &str = "Ответить";
+pub const OPEN: &str = "Подробнее";
+pub const STRIP: &str = "Выбранная задача";

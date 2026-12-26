@@ -193,7 +193,7 @@ impl Render for Popups {
             let t =
                 if layer.still { 1. } else { now.saturating_duration_since(since).as_secs_f32() / lasts.as_secs_f32() };
             let t = t.min(1.);
-            if t < 1. {
+            if t < 1. && window.is_window_active() {
                 window.request_animation_frame();
             }
             // Уход — тот же путь назад.

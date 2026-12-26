@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use bdvr::view::{Card, View};
-use bdvr_native::app::{Live, Options, Root};
+use bdvr_native::app::{Layout, Live, Options, Root};
 use bdvr_native::list::List;
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
@@ -47,6 +47,15 @@ impl Screen {
 pub struct Desk {
     cx: HeadlessAppContext,
     window: WindowHandle<Root>,
+    /// Что было в каждом нарисованном кадре: сколько он рисовался, как разделено окно и где середина.
+    pub frames: Vec<Frame>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub took: std::time::Duration,
+    pub layout: Layout,
+    pub middle: gpui::Bounds<gpui::Pixels>,
 }
 
 impl Desk {
@@ -90,7 +99,7 @@ impl Desk {
             root
         })?;
         cx.simulate_window_scale_factor_change(window.into(), 1.);
-        let mut desk = Self { cx, window };
+        let mut desk = Self { cx, window, frames: Vec::new() };
         desk.settle()?;
         Ok(desk)
     }
@@ -99,12 +108,48 @@ impl Desk {
     pub fn settle(&mut self) -> Result<()> {
         for _ in 0..3 {
             self.cx.run_until_parked();
-            self.cx.update_window(self.window.into(), |_, window, cx| {
+            let took = self.cx.update_window(self.window.into(), |_, window, cx| {
                 window.refresh();
+                let started = std::time::Instant::now();
                 window.draw(cx).clear(cx);
+                started.elapsed()
             })?;
+            let window = self.window;
+            let (layout, middle) =
+                self.cx.update(|cx| window.update(cx, |root, _, _| (root.layout(), root.middle())))?;
+            self.frames.push(Frame { took, layout, middle });
         }
         Ok(())
+    }
+
+    /// Человек потянул окно за угол.
+    pub fn resize(&mut self, extent: (u32, u32)) -> Result<()> {
+        let window = self.window.into();
+        self.cx.update_window(window, |_, window, _| window.resize(size(px(extent.0 as f32), px(extent.1 as f32))))?;
+        self.cx.simulate_window_scale_factor_change(window, 1.);
+        self.settle()
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.frames.last().map(|f| f.layout).unwrap_or_default()
+    }
+
+    /// Центр задачи там, где открытый вид её нарисовал.
+    pub fn spot(&mut self, id: &str) -> Result<Option<(f32, f32)>> {
+        let flow = self.shared()?.flow;
+        Ok(flow.spot(id).map(|at| (at.center().x.into(), at.center().y.into())))
+    }
+
+    /// Открывает вид так, как щелчок по переключателю: без клавиш, значит с движением.
+    pub fn open_pane(&mut self, pane: Pane) -> Result<()> {
+        let state = self.shared()?.state;
+        self.cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.open(pane);
+                cx.notify();
+            })
+        });
+        self.settle()
     }
 
     pub fn window(&self) -> WindowHandle<Root> {

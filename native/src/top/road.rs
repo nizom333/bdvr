@@ -9,6 +9,8 @@ use crate::parts::motion::{O, STOP};
 use crate::parts::{Icon, Shared, StepTile, draw, icon, tip};
 use crate::theme::{Theme, radius, size};
 
+/// Высота блока ветки.
+pub(super) const HIGH: f32 = 73.;
 /// Уже этого названия шагов короткие, а у подписи ветки меньше отступ.
 const SHORT: f32 = 760.;
 /// Совсем узко: подписан только нынешний шаг, у ветки из одного шага остаётся значок.
@@ -165,10 +167,11 @@ impl Path<'_> {
                 .child(icon(glyph, 12., ink))
                 .when(!(alone && self.width <= BARE), |d| d.child(div().min_w_0().truncate().child(words)));
             div()
-                .flex_basis(px(32.))
+                // Ветке из одного шага тесно под её название: ей места чуть больше.
+                .flex_basis(px(if alone && self.width <= SHORT && self.width > BARE { 50. } else { 32. }))
                 .flex_grow(range.len() as f32)
                 .min_w_0()
-                .h(px(73.))
+                .h(px(HIGH))
                 .pt(px(4.))
                 .rounded(px(if here { radius::BLOCK } else { 4. }))
                 .bg(if here { c.tile2 } else { c.tile })

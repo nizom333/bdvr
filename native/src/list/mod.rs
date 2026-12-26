@@ -22,6 +22,7 @@ pub use self::row::Widths;
 use self::row::{GAP, HIGH, Line};
 use self::search::Search;
 use crate::parts::motion::{E, MOVE, Tween};
+use crate::parts::slot::{Memory, Slot};
 use crate::parts::{Button, Icon, Part, Scroll, Shared};
 use crate::theme::size;
 
@@ -35,6 +36,8 @@ pub struct List {
     bar: Scroll,
     /// Колонка плитки у задачи и её переезд.
     tiles: HashMap<String, (u8, Tween)>,
+    /// Где строки стояли: сменилось место — строка едет, соседи раздвигаются.
+    memory: Memory,
     seen: u64,
     /// Ширина середины окна.
     room: f32,
@@ -50,7 +53,17 @@ impl List {
         let search = Search::new(&shared, cx);
         let scroll = UniformListScrollHandle::new();
         let bar = Scroll::of(scroll.0.borrow().base_handle.clone());
-        Self { shared, search, scroll, bar, tiles: HashMap::new(), seen: 0, room: 0., drawn: 0..0 }
+        Self {
+            shared,
+            search,
+            scroll,
+            bar,
+            tiles: HashMap::new(),
+            memory: Memory::default(),
+            seen: 0,
+            room: 0.,
+            drawn: 0..0,
+        }
     }
 
     pub fn fit(&mut self, room: f32) {
@@ -186,8 +199,11 @@ impl List {
                 .into_any_element()
         });
         let (id, target): (String, Row) = (row.id.clone(), row.clone());
+        let (key, place) = ((0, at), row.id.clone());
+        let alpha = self.shared.flow.alpha(&row.id, cx.background_executor().now());
+        let still = self.shared.motion.still(window, cx);
         let spoken = words::spoken(&row.number, &row.title, &row.words);
-        div()
+        let line = div()
             .id(SharedString::from(format!("line-{}", row.id)))
             .aria_label(SharedString::from(spoken))
             .h(px(HIGH + GAP))
@@ -201,8 +217,11 @@ impl List {
                     menu::open(&list.shared, &target, e.position, window, cx);
                 }),
             )
-            .child(line.render(&c, button, window, cx))
-            .into_any_element()
+            .when(alpha < 1., |d| d.opacity(alpha))
+            .child(line.render(&c, button, window, cx));
+        let (memory, flow) = (Memory::clone(&self.memory), self.shared.flow.clone());
+        let child = Some(line.into_any_element());
+        Slot { id: place, key, held: None, still, memory, flow, child }.into_any_element()
     }
 }
 

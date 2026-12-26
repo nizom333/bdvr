@@ -2,6 +2,7 @@
 mod badge;
 mod button;
 pub mod draw;
+mod flow;
 mod icon;
 pub mod input;
 pub mod menu;
@@ -9,6 +10,7 @@ pub mod motion;
 pub mod popup;
 mod progress;
 pub mod scroll;
+pub(crate) mod slot;
 mod step;
 mod switch;
 pub mod tip;
@@ -19,6 +21,7 @@ use gpui::{App, Context, Entity, Keystroke, Render, Window};
 
 pub use badge::badge;
 pub use button::Button;
+pub use flow::{Card, Flow};
 pub use icon::{Icon, icon, paint_icon};
 pub use input::{Input, Typed};
 pub use menu::{Choice, Item, Menu, menu};
@@ -41,6 +44,8 @@ pub struct Shared {
     pub tip: Entity<Tip>,
     pub popups: Entity<Popups>,
     pub motion: Motion,
+    /// Где нарисованы задачи и переезд между видами.
+    pub flow: Flow,
     /// Тема вместо системной — для снимков.
     pub dark: Option<bool>,
 }
@@ -51,7 +56,7 @@ impl Shared {
         let state = gpui::AppContext::new(cx, |_| state);
         let tip = gpui::AppContext::new(cx, |_| Tip::new(dark));
         let popups = gpui::AppContext::new(cx, |_| Popups::new(dark, motion.clone()));
-        Self { state, tip, popups, motion, dark }
+        Self { state, tip, popups, motion, flow: Flow::default(), dark }
     }
 
     pub fn theme(&self, window: &Window) -> Theme {

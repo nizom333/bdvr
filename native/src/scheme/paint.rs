@@ -29,7 +29,7 @@ fn mix(over: Hsla, under: Hsla, share: f32) -> Hsla {
 }
 
 /// Цвет кубика и того, что на нём написано.
-fn colors(c: &Theme, tone: Tone) -> (Hsla, Hsla) {
+pub(crate) fn colors(c: &Theme, tone: Tone) -> (Hsla, Hsla) {
     let dark: Hsla = gpui::rgb(0x14161c).into();
     match tone {
         Tone::Agent => (c.blue, c.bluet),

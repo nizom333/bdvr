@@ -6,7 +6,15 @@ use gpui::{Div, FontWeight, div, px};
 
 use super::{road, words};
 use crate::parts::{Icon, icon, step_icon};
-use crate::theme::{Theme, radius};
+use crate::theme::{Theme, radius, size};
+
+/// Шире этого строка под путём умещается в одну; уже — под неё всегда держат две, иначе середина прыгает от задачи
+/// к задаче.
+const ONE_LINE: f32 = 800.;
+
+pub(super) fn tall(room: f32) -> f32 {
+    if room < ONE_LINE { 2. * size::LINE } else { size::LINE }
+}
 
 /// Подписка кончилась и из-за этого стоят агенты: когда обновится.
 pub(super) fn limit(view: &View) -> Option<i64> {
@@ -35,7 +43,7 @@ fn said(view: &View, row: &Row, card: Option<&Card>) -> String {
     }
 }
 
-pub(super) fn line(view: &View, row: &Row, card: Option<&Card>, c: Theme) -> Div {
+pub(super) fn line(view: &View, row: &Row, card: Option<&Card>, c: Theme, room: f32) -> Div {
     let steps = &row.steps;
     let at = road::current(steps);
     // Ждут «Влить» весь эпик: речь уже не об одной задаче.
@@ -61,14 +69,18 @@ pub(super) fn line(view: &View, row: &Row, card: Option<&Card>, c: Theme) -> Div
             .child(icon(step_icon(step.name), 13., c.dim))
             .child(words::step(step.name, view.road.live.is_some()))
     });
+    let one = room >= ONE_LINE;
     div()
         .flex()
-        .flex_wrap()
+        .when(!one, |d| d.flex_wrap().content_start())
         .gap_x_2()
+        .h(px(tall(room)))
+        .line_height(px(size::LINE))
+        .overflow_hidden()
         .pl(px(2.))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(head))
-        .child(div().min_w_0().child(said))
-        .children(next)
+        .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(head))
+        .child(div().min_w_0().when(one, |d| d.truncate()).child(said))
+        .children(next.map(|next| next.flex_none()))
 }
 
 pub(super) fn banner(at: i64, c: Theme) -> Div {

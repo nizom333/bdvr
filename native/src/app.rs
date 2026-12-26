@@ -1,14 +1,16 @@
 //! Окно целиком: только раскладывает части по местам и отдаёт им клавиши.
 
+mod frame;
+
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use bdvr::view::{Card, Row, View};
 use gpui::prelude::*;
-use gpui::{
-    AnyView, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent, StyleRefinement, Window, div, px,
-};
+use gpui::{Bounds, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Subscription, Window};
 use jiff::Timestamp;
 
 use crate::feed;
@@ -19,7 +21,6 @@ use crate::parts::{Part, Shared};
 use crate::scheme::Scheme;
 use crate::side::{Resized, Side};
 use crate::state::{Pane, Place, State};
-use crate::theme::size;
 use crate::timeline::Timeline;
 use crate::top::Top;
 
@@ -34,8 +35,27 @@ pub struct Root {
     inspector: Entity<Inspector>,
     focus: FocusHandle,
     copies: usize,
+    layout: Layout,
+    /// Где середина нарисована на деле.
+    middle: Rc<Cell<Bounds<Pixels>>>,
+    /// Следит, не ушло ли окно из активных.
+    watch: Option<Subscription>,
     /// Пока оно живо, поток чтения не кончается.
     _alive: Option<Arc<()>>,
+}
+
+/// Как окно разделено по ширине в последнем кадре — для тестов и проверки плавности.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Layout {
+    /// Панель слева с полем.
+    pub side: f32,
+    pub middle: f32,
+    /// Инспектор рядом с серединой; 0 — его там нет.
+    pub inspector: f32,
+    /// Инспектор открыт поверх середины.
+    pub over: bool,
+    /// Внизу полоса выбранной задачи.
+    pub bar: bool,
 }
 
 /// Откуда окно берёт живые данные.
@@ -87,6 +107,9 @@ impl Root {
             shared,
             focus: cx.focus_handle(),
             copies: options.copies,
+            layout: Layout::default(),
+            middle: Rc::default(),
+            watch: None,
             _alive: alive,
         }
     }
@@ -127,6 +150,15 @@ impl Root {
     /// «Список» — для тестов: что в нём показано.
     pub fn list(&self) -> &Entity<List> {
         &self.list
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// Где середина нарисована в последнем кадре.
+    pub fn middle(&self) -> Bounds<Pixels> {
+        self.middle.get()
     }
 
     /// Карточка, прочитанная раньше, чем её попросили.
@@ -173,6 +205,13 @@ impl Root {
         if !self.focus.is_focused(window) {
             return;
         }
+        if key.key == "escape" && self.layout.over {
+            self.shared.state.update(cx, |state, cx| {
+                state.close_over();
+                cx.notify();
+            });
+            return;
+        }
         if time {
             self.timeline.update(cx, |part, cx| part.key(key, cx));
             if over || key.key != "0" {
@@ -201,7 +240,7 @@ impl Root {
         give(&self.side, key, cx);
         give(&self.top, key, cx);
         // Спрятанный инспектор цифр не берёт: ответ агенту ушёл бы вслепую.
-        if self.inspector.read(cx).room(f32::from(window.viewport_size().width)) > 0. {
+        if self.layout.inspector > 0. || self.layout.over {
             give(&self.inspector, key, cx);
         }
         match pane {
@@ -234,65 +273,5 @@ impl Root {
             cx.notify();
             true
         })
-    }
-}
-
-impl Render for Root {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = self.shared.theme(window);
-        let wide = f32::from(window.viewport_size().width);
-        let tall = f32::from(window.viewport_size().height);
-        let fixed = |width: f32| StyleRefinement::default().flex_none().w(px(width)).h_full();
-        let middle = match self.shared.state.read(cx).pane() {
-            Pane::Scheme => AnyView::from(self.scheme.clone()),
-            Pane::Kanban => AnyView::from(self.kanban.clone()),
-            Pane::List => AnyView::from(self.list.clone()),
-        };
-        let side = self.panel(wide, cx);
-        let room = self.inspector.read(cx).room(wide);
-        // У середины по 14 точек полей с каждой стороны.
-        let free = wide - side - room - 28.;
-        self.top.update(cx, |top, _| top.fit(free));
-        self.list.update(cx, |list, _| list.fit(free));
-        let below = self.timeline.update(cx, |part, _| part.fit(tall));
-        let line = div().flex_none().h(px(below)).mx(px(14.)).child(self.timeline.clone());
-        div()
-            .size_full()
-            .flex()
-            .bg(c.win)
-            .text_color(c.ink)
-            .text_size(px(size::FONT))
-            .font_family(".SystemUIFont")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|r, e, window, cx| r.key(e, window, cx)))
-            .on_key_up(cx.listener(|r, e: &KeyUpEvent, _, cx| {
-                r.scheme.update(cx, |part, cx| part.released(&e.keystroke, cx));
-            }))
-            // Нажатое мимо шкалы под пущенным временем ничего не делает: только возвращает настоящее.
-            .capture_any_mouse_down(cx.listener(|r, e: &MouseDownEvent, _, cx| {
-                if r.shared.state.read(cx).seeing().is_some() && !r.timeline.read(cx).holds(e.position) {
-                    r.present(cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_any_mouse_down(cx.listener(|r, _, window, cx| {
-                window.focus(&r.focus, cx);
-                r.shared.tip.update(cx, |tip, cx| tip.dismiss(cx));
-            }))
-            .child(AnyView::from(self.side.clone()).cached(fixed(side)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.top.clone())
-                    .child(div().flex_1().min_h_0().mx(px(14.)).child(middle))
-                    .when(below > 0., |d| d.child(line)),
-            )
-            .when(room > 0., |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(room))))
-            .child(self.shared.popups.clone())
-            .child(self.shared.tip.clone())
     }
 }

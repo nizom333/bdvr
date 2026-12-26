@@ -83,6 +83,10 @@ pub struct State {
     refused: Option<String>,
     order: Option<queue::Order>,
     inspector_hidden: bool,
+    /// Рядом инспектору места нет; говорит окно перед кадром.
+    tight: bool,
+    /// Открыт поверх середины: только пока тесно, не запоминается.
+    over: bool,
     /// Растёт с каждой просьбой найти: «Список» по разнице открывает поле.
     finding: u32,
     wake: Option<Sender<feed::Wake>>,
@@ -218,7 +222,27 @@ impl State {
     }
 
     pub fn toggle_inspector(&mut self) {
-        self.inspector_hidden = !self.inspector_hidden;
+        if self.tight {
+            self.over = !self.over;
+        } else {
+            self.inspector_hidden = !self.inspector_hidden;
+        }
+    }
+
+    pub fn inspector_over(&self) -> bool {
+        self.over
+    }
+
+    pub fn close_over(&mut self) {
+        self.over = false;
+    }
+
+    /// `true` — в окне стало иначе и его пора нарисовать заново.
+    pub fn squeeze(&mut self, tight: bool) -> bool {
+        self.tight = tight;
+        let closed = !tight && self.over;
+        self.over &= tight;
+        closed
     }
 
     pub fn picked(&self) -> Option<&str> {

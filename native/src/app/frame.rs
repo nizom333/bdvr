@@ -1,0 +1,132 @@
+//! Кадр окна: сколько места кому достаётся, и плитки, что едут между видами поверх всех.
+
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{AnyView, Context, Div, KeyUpEvent, MouseDownEvent, StyleRefinement, Window, canvas, div, px};
+
+use super::{Layout, Root};
+use crate::bar;
+use crate::inspector;
+use crate::parts::{Card as Ghost, Part, tone_of};
+use crate::state::Pane;
+use crate::theme::size;
+
+impl Root {
+    /// Переключение вида и новый снимок: задачи едут оттуда, где их видели.
+    fn turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let still = self.shared.motion.still(window, cx);
+        let state = self.shared.state.read(cx);
+        let cards = || {
+            let rows = state.view().map(|v| v.queue.as_slice()).unwrap_or_default();
+            rows.iter().map(|r| (r.id.clone(), Ghost { number: r.number.clone().into(), tone: tone_of(r) })).collect()
+        };
+        self.shared.flow.turn(state.pane(), state.shot(), cards, still, cx.background_executor().now());
+    }
+
+    /// Середина, чьё место запоминается.
+    fn framed(&self, middle: AnyView) -> Div {
+        let at = Rc::clone(&self.middle);
+        let seen = canvas(move |area, _, _| at.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
+        div().relative().flex_1().min_h_0().mx(px(14.)).child(middle).child(seen)
+    }
+
+    /// Плитки в пути поверх всех частей.
+    fn flights(&self, window: &Window) -> impl IntoElement {
+        let (flow, c) = (self.shared.flow.clone(), self.shared.theme(window));
+        let paint = move |_, _, window: &mut Window, cx: &mut gpui::App| {
+            flow.paint(&c, window, cx);
+            if flow.moving() && window.is_window_active() {
+                window.request_animation_frame();
+            }
+        };
+        canvas(|_, _, _| {}, paint).absolute().top_0().left_0().size_full()
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.watch.is_none() {
+            self.watch = Some(cx.observe_window_activation(window, |root: &mut Self, window, cx| {
+                if !window.is_window_active() {
+                    root.timeline.update(cx, |part, cx| part.rest(cx));
+                }
+                cx.notify();
+            }));
+        }
+        let c = self.shared.theme(window);
+        let wide = f32::from(window.viewport_size().width);
+        let tall = f32::from(window.viewport_size().height);
+        let fixed = |width: f32| StyleRefinement::default().flex_none().w(px(width)).h_full();
+        let side = self.panel(wide, cx);
+        let tight = !self.inspector.read(cx).fits(wide, side);
+        if self.shared.state.update(cx, |state, _| state.squeeze(tight)) {
+            cx.notify();
+        }
+        self.turn(window, cx);
+        let middle = match self.shared.state.read(cx).pane() {
+            Pane::Scheme => AnyView::from(self.scheme.clone()),
+            Pane::Kanban => AnyView::from(self.kanban.clone()),
+            Pane::List => AnyView::from(self.list.clone()),
+        };
+        let room = self.inspector.read(cx).room(wide, side);
+        let over = self.shared.state.read(cx).inspector_over();
+        let strip = (wide < inspector::WIDE && room == 0.).then(|| bar::bar(&self.shared, c, cx)).flatten();
+        // У середины по 14 точек полей с каждой стороны.
+        let free = wide - side - room - 28.;
+        self.layout = Layout { side, middle: free + 28., inspector: room, over, bar: strip.is_some() };
+        self.top.update(cx, |top, _| top.fit(free));
+        self.list.update(cx, |list, _| list.fit(free));
+        let taken = if strip.is_some() { bar::HIGH } else { 0. };
+        let below = self.timeline.update(cx, |part, _| part.fit(tall - taken));
+        let line = div().flex_none().h(px(below)).mx(px(14.)).child(self.timeline.clone());
+        let alpha = self.shared.flow.view_alpha(cx.background_executor().now());
+        let over = over.then(|| {
+            let width = self.inspector.read(cx).width();
+            let panel = AnyView::from(self.inspector.clone()).cached(fixed(width));
+            div().absolute().top_0().bottom_0().right_0().w(px(width)).bg(c.win).occlude().child(panel)
+        });
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .bg(c.win)
+            .text_color(c.ink)
+            .text_size(px(size::FONT))
+            .font_family(".SystemUIFont")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|r, e, window, cx| r.key(e, window, cx)))
+            .on_key_up(cx.listener(|r, e: &KeyUpEvent, _, cx| {
+                r.scheme.update(cx, |part, cx| part.released(&e.keystroke, cx));
+            }))
+            // Нажатое мимо шкалы под пущенным временем ничего не делает: только возвращает настоящее.
+            .capture_any_mouse_down(cx.listener(|r, e: &MouseDownEvent, _, cx| {
+                if r.shared.state.read(cx).seeing().is_some() && !r.timeline.read(cx).holds(e.position) {
+                    r.present(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_any_mouse_down(cx.listener(|r, _, window, cx| {
+                window.focus(&r.focus, cx);
+                r.shared.tip.update(cx, |tip, cx| tip.dismiss(cx));
+            }))
+            .child(AnyView::from(self.side.clone()).cached(fixed(side)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.top.clone())
+                    .child(self.framed(middle).opacity(alpha))
+                    .when(below > 0., |d| d.child(line))
+                    .children(strip),
+            )
+            .when(room > 0., |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(room))))
+            .children(over)
+            .child(self.flights(window))
+            .child(self.shared.popups.clone())
+            .child(self.shared.tip.clone())
+    }
+}

@@ -83,7 +83,11 @@ impl State {
     }
 
     pub fn show_inspector(&mut self) {
-        self.inspector_hidden = false;
+        if self.tight {
+            self.over = true;
+        } else {
+            self.inspector_hidden = false;
+        }
     }
 
     /// Поиск живёт в «Списке»: со «Схемы» и «Канбана» открывается он.

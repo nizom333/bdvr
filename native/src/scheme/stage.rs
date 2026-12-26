@@ -94,9 +94,11 @@ impl Stage {
         let mix = |a: f32, b: f32| if (b - a).abs() < 0.05 { b } else { a + (b - a) * t };
         let lean = (mix(self.lean.0, lean.0), mix(self.lean.1, lean.1));
         let mut moved = look != self.look || lean != self.lean;
+        // Пришедший в уже показанную очередь кубик подпрыгивает на своём месте: видно, что он новый.
+        let shown = !self.hops.is_empty();
         for cube in &self.scene.cubes {
             let up = cube.up + if self.hover.as_ref() == Some(&cube.id) { RAISE } else { 0. };
-            let new = Hop { from: cube.at, to: cube.at, start: None, up };
+            let new = Hop { from: cube.at, to: cube.at, start: (shown && !still).then_some(now), up };
             let hop = self.hops.entry(cube.id.clone()).or_insert(new);
             if hop.to != cube.at {
                 *hop = Hop { from: hop.at(now).0, to: cube.at, start: Some(now), up: hop.up };

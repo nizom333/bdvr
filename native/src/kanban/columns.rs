@@ -6,8 +6,8 @@ use gpui::{App, Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, P
 
 use super::card::Card;
 use super::order::{self, COLUMNS};
-use super::slot::{Memory, Slot};
 use super::{GAP, Kanban, NARROWEST, words};
+use crate::parts::slot::{Memory, Slot};
 use crate::parts::{Icon, Item, Place, icon, menu};
 use crate::theme::Theme;
 
@@ -126,8 +126,10 @@ impl Kanban {
                 let press = cx.listener(move |board, e: &MouseDownEvent, _, _| board.press(&down, e));
                 d.cursor_grab().on_mouse_down(MouseButton::Left, press)
             });
-        let (id, memory) = (row.id.clone(), Memory::clone(&self.memory));
-        Slot { id, key, held, still, memory, child: Some(card.into_any_element()) }
+        let alpha = self.shared.flow.alpha(&row.id, cx.background_executor().now());
+        let card = card.when(alpha < 1., |d| d.opacity(alpha));
+        let (id, memory, flow) = (row.id.clone(), Memory::clone(&self.memory), self.shared.flow.clone());
+        Slot { id, key, held, still, memory, flow, child: Some(card.into_any_element()) }
     }
 
     fn open_menu(&mut self, id: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {

@@ -94,7 +94,7 @@ impl Tween {
     /// Значение для этого кадра; пока едет, просит следующий.
     pub fn frame(&self, window: &mut Window, cx: &App) -> f32 {
         let now = cx.background_executor().now();
-        if self.moving(now) {
+        if self.moving(now) && window.is_window_active() {
             window.request_animation_frame();
         }
         self.value(now)

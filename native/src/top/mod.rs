@@ -67,10 +67,9 @@ fn refusal(why: &str, c: Theme) -> gpui::Div {
 impl Render for Top {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
-        let wide = f32::from(window.viewport_size().width);
         let views = self.views(cx);
         let room = self.room;
-        let header = header::row(&self.shared, c, wide, room, cx);
+        let header = header::row(&self.shared, c, room, cx);
         let state = self.shared.state.read(cx);
         let refused = state.refused().map(|why| refusal(why, c));
         let banner = state.view().and_then(status::limit).map(|at| status::banner(at, c).mt_3());
@@ -81,8 +80,11 @@ impl Render for Top {
                 .flex()
                 .flex_col()
                 .child(path.render(window).mt_2())
-                .child(status::line(view, row, state.card(), c).mt_2())
+                .child(status::line(view, row, state.card(), c, room).mt_2())
         });
+        // У задачи без шагов пути нет, но место его остаётся: середина не прыгает при выборе.
+        let others = state.row().is_some() && state.view().is_some_and(|v| v.queue.iter().any(|r| !r.steps.is_empty()));
+        let hole = (path.is_none() && others).then(|| div().h(px(8. + road::HIGH + 8. + status::tall(room))));
         div()
             .flex()
             .flex_col()
@@ -98,5 +100,6 @@ impl Render for Top {
                 div().flex().mt(px(if state.view().and_then(status::limit).is_some() { 8. } else { 12. })).child(views),
             )
             .children(path)
+            .children(hole)
     }
 }

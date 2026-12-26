@@ -202,10 +202,10 @@ fn the_left_edge_changes_the_width_and_a_double_click_returns_it() {
 
     desk.drag(MouseButton::Left, (1094., 500.), (-100., 0.)).expect("край");
     // Край панели на 1092, её правый край на 1420: ширина — от курсора до него, плюс поле.
-    assert_eq!(stand.panel().room(1428.), 1420. - 994. + 8.);
+    assert_eq!(stand.panel().room(1428., 0.), 1420. - 994. + 8.);
 
     desk.double_click(996., 500.).expect("двойной щелчок");
-    assert_eq!(stand.panel().room(1428.), WIDTH + 8.);
+    assert_eq!(stand.panel().room(1428., 0.), WIDTH + 8.);
 }
 
 #[test]

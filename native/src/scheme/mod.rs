@@ -27,6 +27,7 @@ pub use self::bench::Bench;
 pub use self::labels::Rect;
 use self::notes::{Notes, notes};
 use self::paint::Shown;
+pub(crate) use self::paint::colors;
 pub use self::place::{Key, Look, Point, Tone};
 pub use self::signs::Painted;
 use self::stage::Stage;
@@ -137,7 +138,7 @@ impl Scheme {
         // После покоя первый шаг обычный, а не за всё время покоя.
         let moving = self.stage.step(now, gap.min(0.033), (size.0.max(1.), size.1.max(1.)), still);
         self.last = moving.then_some(now);
-        if moving || self.bench.is_some() {
+        if (moving && window.is_window_active()) || self.bench.is_some() {
             window.request_animation_frame();
         }
     }
@@ -176,6 +177,7 @@ impl Scheme {
                 let this = one.read(cx);
                 let (notes, stage, painted) = (Rc::clone(&this.notes), this.stage.clone(), Rc::clone(&this.painted));
                 let opened = this.opened;
+                let flow = this.shared.flow.clone();
                 if stage.scene.floors.is_empty() {
                     return;
                 }
@@ -198,7 +200,12 @@ impl Scheme {
                     let (origin, size) = extent(area);
                     paint::world(&stage, &stage.camera(size).shifted(origin), &c, &shown, window, cx);
                     let over = chrome::covered(size, window.viewport_size().width.into());
-                    *painted.borrow_mut() = signs::write(&stage, (origin, size, &over), &c, &notes, &shown, window, cx);
+                    let drawn = signs::write(&stage, (origin, size, &over), &c, &notes, &shown, window, cx);
+                    for (id, r) in &drawn.cubes {
+                        let size = gpui::size(px(r.r - r.l), px(r.b - r.t));
+                        flow.mark(id, Bounds::new(gpui::point(px(r.l), px(r.t)), size));
+                    }
+                    *painted.borrow_mut() = drawn;
                 });
             },
         )

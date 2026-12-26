@@ -1,4 +1,4 @@
-//! Место карточки на доске. Сменилось — карточка едет оттуда, где её видели, а соседи перетаскиваемой
+//! Место карточки на доске или строки в списке. Сменилось — карточка едет оттуда, где её видели, а соседи перетаскиваемой
 //! раздвигаются. Сдвиг считается по уже разложенному месту, поэтому лишнего кадра на старом месте нет.
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -11,13 +11,15 @@ use gpui::{
     deferred, point, px,
 };
 
-use crate::parts::motion::{E, MOVE, SECTION, Tween};
+use super::Flow;
+use super::motion::{E, MOVE, SECTION, Tween};
 
-/// Колонка и строка; чип влитой задачи — колонка `COLUMNS`.
-pub(super) type Key = (usize, usize);
+/// Колонка и строка; в списке колонка одна.
+pub(crate) type Key = (usize, usize);
 
-pub(super) struct Seen {
+pub(crate) struct Seen {
     key: Option<Key>,
+    frame: u64,
     /// Где место без сдвигов и где карточку видели на деле.
     pub home: Bounds<Pixels>,
     pub shown: Point<Pixels>,
@@ -29,7 +31,7 @@ pub(super) struct Seen {
 impl Default for Seen {
     fn default() -> Self {
         let (home, shown) = Default::default();
-        Self { key: None, home, shown, flight: None, aside: Tween::new(0., SECTION, E) }
+        Self { key: None, frame: 0, home, shown, flight: None, aside: Tween::new(0., SECTION, E) }
     }
 }
 
@@ -40,10 +42,11 @@ impl Seen {
     }
 }
 
-pub(super) type Memory = Rc<RefCell<HashMap<String, Seen>>>;
+pub(crate) type Memory = Rc<RefCell<HashMap<String, Seen>>>;
 
 /// Куда поставить перетаскиваемую: верх карточки в точках окна.
-pub(super) struct Slot {
+pub(crate) struct Slot {
+    pub flow: Flow,
     pub id: String,
     pub key: Key,
     pub held: Option<Pixels>,
@@ -100,6 +103,12 @@ impl Element for Slot {
         let now = cx.background_executor().now();
         let mut memory = self.memory.borrow_mut();
         let seen = memory.entry(self.id.clone()).or_default();
+        // Вид был закрыт или строка за краем: запомненное место устарело, ехать не откуда.
+        let frame = self.flow.frame();
+        if seen.frame + 1 < frame {
+            (seen.key, seen.flight) = (None, None);
+        }
+        seen.frame = frame;
         if seen.key.is_some_and(|k| k != self.key) {
             let from = seen.shown - bounds.origin;
             let far = f32::from(from.x).hypot(f32::from(from.y));
@@ -115,7 +124,9 @@ impl Element for Slot {
             if t < 1. {
                 let left = 1. - E.at(t);
                 offset = point(from.x * left, from.y * left);
-                window.request_animation_frame();
+                if window.is_window_active() {
+                    window.request_animation_frame();
+                }
             } else {
                 seen.flight = None;
             }
@@ -124,12 +135,13 @@ impl Element for Slot {
             Some(top) => offset.y = top - bounds.origin.y,
             None => {
                 offset.y += px(seen.aside.value(now));
-                if seen.aside.moving(now) {
+                if seen.aside.moving(now) && window.is_window_active() {
                     window.request_animation_frame();
                 }
             }
         }
         seen.shown = bounds.origin + offset;
+        self.flow.mark(&self.id, Bounds::new(seen.shown, bounds.size));
         drop(memory);
         window.with_element_offset(offset, |window| child.prepaint(window, cx));
     }

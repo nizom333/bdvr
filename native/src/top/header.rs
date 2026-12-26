@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{App, ClickEvent, Div, FontWeight, Window, div, px};
 
 use super::{status, words};
-use crate::parts::{Button, Icon, Segmented, Shared, tip};
+use crate::parts::{Button, Icon, Item, Place, Segmented, Shared, menu, tip};
 use crate::state::State;
 use crate::theme::{Theme, radius, size};
 
@@ -64,8 +64,26 @@ fn find(shared: &Shared) -> Button {
     })
 }
 
-/// `wide` — ширина окна, `room` — середины в нём.
-pub(super) fn row(shared: &Shared, c: Theme, wide: f32, room: f32, cx: &App) -> Div {
+/// Уже этого «Звать меня» рядом с названием и кнопками не помещается.
+const CALL_FITS: f32 = 520.;
+
+/// Меню «Ещё»: то, чему в заголовке не нашлось места.
+fn more(shared: &Shared, chosen: usize) -> Button {
+    let shared_menu = shared.clone();
+    Button::new("more", shared, "").icon(Icon::More).name(words::MORE).quiet().on_click(move |e, window, cx| {
+        let mut items = vec![Item::new(words::CALL_ME).disabled(true)];
+        items.extend(words::CALLS.iter().enumerate().map(|(i, (_, label, _))| Item::new(*label).chosen(i == chosen)));
+        let state = shared_menu.state.clone();
+        let pick = move |i: usize, _: &mut Window, cx: &mut App| {
+            let Some((call, ..)) = i.checked_sub(1).and_then(|i| words::CALLS.get(i)) else { return };
+            state.update(cx, |state, cx| state.call(*call, cx));
+        };
+        menu(&shared_menu, Place::At(e.position()), items, pick, window, cx);
+    })
+}
+
+/// `room` — ширина середины окна.
+pub(super) fn row(shared: &Shared, c: Theme, room: f32, cx: &App) -> Div {
     let state = shared.state.read(cx);
     let view = state.view();
     let (title, said) = named(view);
@@ -92,8 +110,10 @@ pub(super) fn row(shared: &Shared, c: Theme, wide: f32, room: f32, cx: &App) -> 
         .child(
             div().truncate().text_size(px(size::SMALL)).line_height(px(size::SMALL_LINE)).text_color(c.dim).child(said),
         );
-    let call = view.filter(|v| v.progress.is_some()).map(|_| {
-        let chosen = words::CALLS.iter().position(|(call, ..)| *call == state.called()).unwrap_or(1);
+    let asked = view
+        .filter(|v| v.progress.is_some())
+        .map(|_| words::CALLS.iter().position(|(call, ..)| *call == state.called()).unwrap_or(1));
+    let call = asked.filter(|_| room >= CALL_FITS).map(|chosen| {
         let to = shared.state.clone();
         let mut segments = Segmented::new("call", shared, chosen);
         for (_, label, bars) in words::CALLS {
@@ -115,17 +135,14 @@ pub(super) fn row(shared: &Shared, c: Theme, wide: f32, room: f32, cx: &App) -> 
         let (glyph, name) = if paused { (Icon::Play, words::RESUME) } else { (Icon::Pause, words::PAUSE) };
         tool("pause", shared, glyph, name, move |s, cx| s.pause(!paused, cx))
     });
-    // Уже 760 точек инспектора нет и кнопки к нему тоже.
-    let panel =
-        (wide >= 760.).then(|| tool("inspector", shared, Icon::Insp, words::INSPECTOR, |s, _| s.toggle_inspector()));
+    let panel = tool("inspector", shared, Icon::Insp, words::INSPECTOR, |s, _| s.toggle_inspector());
+    let extra = asked.filter(|_| room < CALL_FITS).map(|chosen| more(shared, chosen));
     div()
         .flex()
-        .flex_wrap()
         .items_center()
         .gap_x(px(10.))
-        .gap_y_2()
         .child(trail)
         .child(name)
         .children(call)
-        .child(group(c).ml_auto().children(pause).child(find(shared)).children(panel))
+        .child(group(c).ml_auto().children(extra).children(pause).child(find(shared)).child(panel))
 }

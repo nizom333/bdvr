@@ -111,3 +111,6 @@ pub fn shared_branch(epic: bool) -> &'static str {
 pub fn release(next: Option<&str>) -> String {
     next.map_or_else(|| "release".to_owned(), |v| format!("release/{}", v.strip_suffix(".0").unwrap_or(v)))
 }
+
+/// Кнопка с тем, что не поместилось.
+pub const MORE: &str = "Ещё";

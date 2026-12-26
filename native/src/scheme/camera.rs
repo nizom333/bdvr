@@ -85,7 +85,7 @@ impl Camera {
             }
         }
         let low_window = height < 380.;
-        let (pl, pr) = (if width < 560. { 104. } else { 128. }, 26.);
+        let (pl, pr) = (if width < 560. { 114. } else { 128. }, 26.);
         let (pt, pb) = if low_window { (52., 20.) } else { (66., 30.) };
         let k = ((width - pl - pr) / (r - l)).min((height - pt - pb) / (low - t)).clamp(0.12, 1.7);
         let c = ((width + pl - pr) / 2. - k * (l + r) / 2., (height + pt - pb) / 2. - k * (t + low) / 2.);

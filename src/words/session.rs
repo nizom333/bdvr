@@ -1,5 +1,6 @@
 use crate::engine::Words;
 use crate::finish::Flaw;
+use crate::journal::Action;
 use crate::rate::{self, Level};
 use crate::study::Cause;
 
@@ -38,6 +39,27 @@ const RENEWED: &str = "and do not start the task over.\n";
 const HAD_HANDED: &str = "It had handed its work in with the line READY.";
 
 const ANSWERED: &str = "The earlier session asked a question and somebody answered it:";
+
+/// Строка «Что делает агент»: одно действие из журнала сессии.
+pub fn did(what: &Action) -> String {
+    match what {
+        Action::Said(said) | Action::Ran(said) => said.clone(),
+        Action::Read(files) if files.len() == 1 => format!("Прочитал {}", files[0]),
+        Action::Read(files) => {
+            let stem = |f: &String| f.split_once('.').map_or(f.as_str(), |(stem, _)| stem).to_owned();
+            let named: Vec<_> = files.iter().take(3).map(stem).collect();
+            let more = if files.len() > 3 { "…" } else { "" };
+            let word = many(files.len() as u64, ["файл", "файла", "файлов"]);
+            format!("Прочитал {} {word}: {}{more}", files.len(), named.join(", "))
+        }
+        Action::Wrote { file, lines } => {
+            format!("Записал {file}, {lines} {}", many(*lines as u64, ["строка", "строки", "строк"]))
+        }
+        Action::Edited(file) => format!("Изменил {file}"),
+        Action::Searched(pattern) => format!("Искал «{pattern}»"),
+        Action::Command => "Выполнил команду".to_owned(),
+    }
+}
 
 /// С чего начала сессия, сменившая прежнюю, и сдавала ли та работу до неё: тогда весь её расход —
 /// возврат. `None` — это не задание такой сессии.

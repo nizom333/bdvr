@@ -258,6 +258,14 @@ pub struct Card {
     pub events: Vec<Event>,
     /// Когда задача готова: критерии приёмки по одному.
     pub criteria: Vec<String>,
+    /// Последние действия агента из журнала сессии, новые сверху.
+    pub doing: Vec<Deed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Deed {
+    pub at: Timestamp,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -468,6 +476,10 @@ fn waits_for_person(shot: &Shot, id: &str) -> bool {
 }
 
 /// Переносы и управляющие знаки чужого текста не должны ломать строку.
+fn deeds(journal: &Journal) -> Vec<Deed> {
+    journal.recent().map(|d| Deed { at: d.at, text: line(&words::did(&d.what)) }).collect()
+}
+
 fn line(text: &str) -> String {
     plain(&text.replace(['\n', '\t'], " "))
 }
@@ -780,6 +792,7 @@ impl View {
                 time,
                 events: events.map(|e| event(shot, e)).collect(),
                 criteria: is.map(criteria).unwrap_or_default(),
+                doing: shot.known().journal(id).map(deeds).unwrap_or_default(),
             }
         });
         self

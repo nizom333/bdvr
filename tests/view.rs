@@ -1066,3 +1066,28 @@ fn a_whole_waiting_for_the_word_is_offered_to_land_only_while_the_queue_stands_o
     shot.queue.as_mut().unwrap().pause = None;
     assert_eq!(land(&shot), None, "очередь идёт дальше: согласие уже дано");
 }
+
+#[test]
+fn the_card_tells_what_the_agent_did_from_the_session_journal_newest_first() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let log = dir.path().join("projects").join("p").join("sa.jsonl");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let step = |at: i64, tool: &str, input: Value| {
+        let part = json!({"type": "tool_use", "id": format!("c{at}"), "name": tool, "input": input});
+        json!({"type": "assistant", "timestamp": t(at).to_string(), "message": {"id": format!("m{at}"), "content": [part]}})
+            .to_string()
+            + "\n"
+    };
+    let read = step(2, "Read", json!({"file_path": "/p/Order.php"}));
+    let run = step(3, "Bash", json!({"command": "make test", "description": "Гоняю тесты"}));
+    std::fs::write(&log, read + &run).unwrap();
+    let mut j = bdvr::journal::Journal::default();
+    j.read(dir.path(), "sa");
+    let mut shot = shot();
+    shot.journals.insert("sa".into(), j);
+
+    let card = View::of(&shot, t(30)).about(&shot, "a", &[]).card.unwrap();
+
+    let did: Vec<(Timestamp, &str)> = card.doing.iter().map(|d| (d.at, d.text.as_str())).collect();
+    assert_eq!(did, [(t(3), "Гоняю тесты"), (t(2), "Прочитал Order.php")]);
+}

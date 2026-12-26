@@ -881,3 +881,44 @@ fn polling_reads_on_at_once_and_looks_for_new_files_now_and_then() {
     j.read(dir.path(), ID);
     assert_eq!(said(&j), ["m1", "m2", "m3"]);
 }
+
+fn uses(sec: u32, call: &str, tool: &str, input: Value) -> String {
+    says(sec, call, &json!({"type": "tool_use", "id": call, "name": tool, "input": input}), 1)
+}
+
+#[test]
+fn what_the_agent_did_is_told_in_words_newest_first_and_without_commands() {
+    let dir = TempDir::new().unwrap();
+    let mut j = Journal::default();
+    let file = |sec, name: &str| uses(sec, name, "Read", json!({"file_path": format!("/p/app/{name}.php")}));
+    let log = [
+        file(1, "Order"),
+        file(2, "Payment"),
+        file(3, "Order"),
+        file(4, "Mail"),
+        file(5, "Refund"),
+        says(6, "t", &json!({"type": "text", "text": "Поставил письмо в очередь\nи дальше"}), 1),
+        uses(7, "w", "Write", json!({"file_path": "/p/app/Receipt.php", "content": "a\nb\nc\n"})),
+        uses(8, "s", "Bash", json!({"command": "curl -H 'token: secret'"})),
+        uses(9, "d", "Bash", json!({"command": "make test", "description": "Гоняю тесты"})),
+        uses(10, "g", "Grep", json!({"pattern": "charge"})),
+        uses(11, "todo", "TodoWrite", json!({})),
+        says(12, "r", &json!({"type": "text", "text": "READY"}), 1),
+    ];
+    add(&self::file(&dir, "p"), &log.concat());
+    j.read(dir.path(), ID);
+
+    let told: Vec<String> = j.recent().map(|d| words::did(&d.what)).collect();
+    assert_eq!(
+        told,
+        [
+            "Искал «charge»",
+            "Гоняю тесты",
+            "Выполнил команду",
+            "Записал Receipt.php, 3 строки",
+            "Поставил письмо в очередь",
+            "Прочитал 4 файла: Order, Payment, Mail…",
+        ]
+    );
+    assert_eq!(j.recent().last().map(|d| d.at.to_string()), Some("2026-12-20T00:00:05Z".to_owned()));
+}

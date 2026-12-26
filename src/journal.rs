@@ -4,7 +4,7 @@
 //! только этот файл, а непонятная запись — не ошибка: её просто нет на экране. Решений по
 //! журналу очередь не принимает, кроме одного: отказ API виден только здесь (`Halt`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::ops::AddAssign;
@@ -178,6 +178,31 @@ pub struct Step {
     pub failed: u32,
 }
 
+/// Сколько последних действий помнить.
+const RECENT: usize = 8;
+
+/// Что агент сделал: словами это называет [`words::did`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Первая строка того, что он сказал.
+    Said(String),
+    /// Имена файлов, прочитанных подряд.
+    Read(Vec<String>),
+    Wrote { file: String, lines: usize },
+    Edited(String),
+    Searched(String),
+    /// Описание, которое агент дал команде или помощнику.
+    Ran(String),
+    /// Команда без описания: в её тексте может быть ключ.
+    Command,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Did {
+    pub at: Timestamp,
+    pub what: Action,
+}
+
 /// Вызов инструмента: для полоски на карточке.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Call {
@@ -223,6 +248,8 @@ pub struct Journal {
     open: HashMap<String, Open>,
     /// Последнее начатое действие.
     doing: String,
+    /// Последние действия, старые впереди.
+    recent: VecDeque<Did>,
     started: Option<Timestamp>,
     last: Option<Timestamp>,
     /// Запросы самой сессии по порядку; остальные расходы — субагентов.
@@ -425,6 +452,10 @@ impl Journal {
                         self.over |= says_ready(text);
                         self.handed |= says_ready(text);
                         self.ready = says_ready(text) || self.noted;
+                        let said = report(text).lines().map(str::trim).find(|l| !l.is_empty());
+                        if let Some(said) = said {
+                            self.did(at, Action::Said(said.to_owned()));
+                        }
                         self.steps.push(Step { at, until: at, text: text.to_owned(), calls: 0, failed: 0 });
                     }
                 }
@@ -524,6 +555,9 @@ impl Journal {
         self.calls.push(Call::Running);
         let tool = part["name"].as_str().unwrap_or_default();
         self.doing = doing(tool, &part["input"]);
+        if let Some(what) = action(tool, &part["input"]) {
+            self.did(at, what);
+        }
         self.tools.entry(tool.to_owned()).or_default().calls += 1;
         if study::edits(tool, part["input"]["command"].as_str().unwrap_or_default()) {
             let request = self.asked.len().saturating_sub(1);
@@ -546,6 +580,28 @@ impl Journal {
         let exact = exact.unwrap_or_default().to_owned();
         let open = Open { at, call: self.calls.len() - 1, step, tool: tool.to_owned(), what, exact, purpose };
         self.open.insert(part["id"].as_str().unwrap_or_default().to_owned(), open);
+    }
+
+    /// Чтения и правки одного файла подряд — одно действие.
+    fn did(&mut self, at: Timestamp, what: Action) {
+        match (self.recent.back_mut(), what) {
+            (Some(Did { at: last, what: Action::Read(files) }), Action::Read(more)) => {
+                files.extend(more.into_iter().filter(|f| !files.contains(f)).collect::<Vec<_>>());
+                *last = at;
+            }
+            (Some(Did { at: last, what: Action::Edited(file) }), Action::Edited(next)) if *file == next => *last = at,
+            (_, what) => {
+                if self.recent.len() == RECENT {
+                    self.recent.pop_front();
+                }
+                self.recent.push_back(Did { at, what });
+            }
+        }
+    }
+
+    /// Последние действия, новые впереди.
+    pub fn recent(&self) -> impl Iterator<Item = &Did> {
+        self.recent.iter().rev()
     }
 
     /// Тот же файл или тот же кусок, прочитанный снова: за него платят второй раз.
@@ -920,6 +976,26 @@ fn short(command: &str) -> String {
 }
 
 /// Вызов словами: описание команды, файл или имя инструмента.
+/// `None` — о вызове нечего сказать человеку: имя инструмента ему ничего не говорит.
+fn action(tool: &str, input: &Value) -> Option<Action> {
+    let word = |key: &str| input[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let path = word("file_path").or_else(|| word("notebook_path"));
+    let file = path.and_then(|p| Path::new(p).file_name()?.to_str()).map(str::to_owned);
+    match tool {
+        "Read" => file.map(|f| Action::Read(vec![f])),
+        "Write" => {
+            let lines = input["content"].as_str().unwrap_or_default().lines().count();
+            file.map(|file| Action::Wrote { file, lines })
+        }
+        "Edit" | "MultiEdit" | "NotebookEdit" => file.map(Action::Edited),
+        "Grep" | "Glob" => word("pattern").map(|p| Action::Searched(p.to_owned())),
+        _ => match word("description") {
+            Some(said) => Some(Action::Ran(said.to_owned())),
+            None => word("command").map(|_| Action::Command),
+        },
+    }
+}
+
 fn doing(tool: &str, input: &Value) -> String {
     let word = |key: &str| input[key].as_str().map(str::trim).filter(|s| !s.is_empty());
     let file = word("file_path").and_then(|p| Path::new(p).file_name()?.to_str());

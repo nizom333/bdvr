@@ -47,6 +47,11 @@ pub fn open(dark: Option<bool>, cx: &mut App) {
     cx.defer(move |cx| show(dark, cx));
 }
 
+/// Пункт меню: тема — как у окна, откуда просят.
+pub(crate) fn ask(from: Option<&Shared>, cx: &mut App) {
+    open(from.and_then(|shared| shared.dark), cx);
+}
+
 /// Открытое окно.
 pub fn window(cx: &mut App) -> Option<WindowHandle<Keys>> {
     let window = cx.default_global::<Opened>().window.flatten()?;

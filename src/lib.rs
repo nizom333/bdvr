@@ -29,6 +29,7 @@ pub mod engine;
 pub mod environ;
 pub mod exits;
 pub mod finish;
+pub mod first;
 pub mod flaky;
 pub mod flow;
 pub mod forecast;

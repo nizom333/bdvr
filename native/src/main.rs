@@ -84,12 +84,16 @@ fn open(
                         let Some(root) = shown.upgrade() else { return };
                         let next = root.update(cx, |_, cx| pump(shown.clone(), views, cx, Root::show));
                         drop(std::mem::replace(&mut showing, next));
+                        let shared = root.read(cx).shared();
+                        bdvr_native::first::greet(&shared.state.clone(), shared.dark, cx);
                     }
                 }
                 Err(e) => eprintln!("проект не открылся: {e:#}"),
             }
         })
         .detach();
+        let shared = root.read(cx).shared();
+        bdvr_native::first::greet(&shared.state.clone(), shared.dark, cx);
         root
     });
     cx.activate(true);

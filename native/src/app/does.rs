@@ -1,5 +1,5 @@
 //! Что команды делают с главным окном и что они о нём спрашивают.
-use gpui::{App, Context, Window};
+use gpui::{App, Context, Keystroke, Window};
 
 use super::Root;
 use crate::state::{Room, State};
@@ -11,6 +11,49 @@ impl Root {
             change(state);
             cx.notify();
         });
+    }
+
+    /// Обход лежит поверх всего: клавиши без ⌘ — его.
+    pub(super) fn guide_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if !self.guide.read(cx).is_open() || key.modifiers.secondary(cx) {
+            return false;
+        }
+        self.guide.update(cx, |guide, cx| guide.key(key, cx));
+        cx.stop_propagation();
+        true
+    }
+
+    /// Пока идёт показ, стрелки, пробел, Enter и Esc — его. `false` — клавиша не про показ.
+    pub(super) fn tour_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.shared.state.read(cx).tour().is_none() || key.modifiers.modified() {
+            return false;
+        }
+        match &*key.key {
+            "right" | "down" | "enter" => self.change(cx, |state| state.tour_move(1)),
+            "left" | "up" => self.change(cx, |state| state.tour_move(-1)),
+            "space" => self.change(cx, |state| state.tour_play(state.tour().is_some_and(|t| !t.play))),
+            "escape" => self.change(cx, State::end_tour),
+            _ => return false,
+        }
+        true
+    }
+
+    /// «Где что находится» водит по окну очереди.
+    pub fn guide_me(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shared.popups.update(cx, |popups, cx| popups.close(window, cx));
+        window.focus(&self.focus, cx);
+        self.change(cx, |state| {
+            state.end_tour();
+            state.see(None);
+            state.go_to(Room::Queue);
+        });
+        self.guide.update(cx, |guide, cx| guide.open(cx));
+    }
+
+    /// Где обход сейчас и по каким местам идёт.
+    pub fn guided(&self, cx: &App) -> Option<(crate::parts::Spot, Vec<crate::parts::Spot>)> {
+        let guide = self.guide.read(cx);
+        Some((guide.at()?, guide.there()))
     }
 
     pub(crate) fn write(&mut self, _: &mut Window, cx: &mut Context<Self>) {

@@ -451,6 +451,21 @@ fn load(project: &Path, file: &Path, depth: usize, seen: &mut BTreeSet<PathBuf>,
     }
 }
 
+/// Проверка проекта и компьютера одним отчётом.
+pub fn report(home: &Path, project: &Path, account: &Path) -> Report {
+    let mut report = check(project);
+    report.findings.extend(main_branch(project, Flow::of(&config::layers(home, project).0).main()));
+    report.findings.extend(environment());
+    report.findings.extend(flow_skills(project, account));
+    report.findings.sort_by_key(|f| f.level);
+    report
+}
+
+/// Действующая проверка слияния, если она в проекте есть.
+pub fn gate(project: &Path) -> Option<String> {
+    acting(project, CHECK)
+}
+
 /// Есть ли основная ветка: её имя — из настроек, а не из файлов проекта, поэтому вне `check`.
 pub fn main_branch(project: &Path, base: &str) -> Option<Finding> {
     let there = |name: &str| git(project, &["rev-parse", "--verify", "-q", name]);
@@ -525,16 +540,6 @@ pub fn flow_skills(project: &Path, account: &Path) -> Vec<Finding> {
 /// Модель и потолок цены сессии, что исправляет находки, пока не названы другие.
 pub const MODEL: &str = "sonnet";
 pub const BUDGET: f64 = 3.0;
-
-/// Проверка проекта и компьютера одним отчётом.
-pub fn report(home: &Path, project: &Path, account: &Path) -> Report {
-    let mut report = check(project);
-    report.findings.extend(main_branch(project, Flow::of(&config::layers(home, project).0).main()));
-    report.findings.extend(environment());
-    report.findings.extend(flow_skills(project, account));
-    report.findings.sort_by_key(|f| f.level);
-    report
-}
 
 /// Одна сессия Claude Code по находкам `report`; куда идёт её ответ, решает зовущий.
 /// После неё нужен [`tidy_after`].

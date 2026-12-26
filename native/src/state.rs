@@ -20,6 +20,7 @@ mod queue;
 mod room;
 mod seen;
 mod starting;
+mod tour;
 mod windows;
 mod writing;
 
@@ -76,12 +77,15 @@ pub enum Errand {
 
 pub use seen::Foresee;
 use seen::Seen;
+pub use tour::Tour;
 
 #[derive(Default)]
 pub struct State {
     view: Option<View>,
     /// Пущенное по шкале время: каким окно было или станет.
     seen: Option<Seen>,
+    /// Идёт «Показать путь»: на экране копия снимка.
+    tour: Option<Tour>,
     picked: Option<String>,
     /// Виденные карточки: открытая раньше видна сразу.
     cards: HashMap<String, Card>,
@@ -149,7 +153,7 @@ impl State {
     pub fn moved(&mut self, wake: Sender<feed::Wake>, place: Place) {
         (self.wake, self.place) = (Some(wake), Some(place));
         (self.view, self.picked, self.errand) = (None, None, None);
-        self.seen = None;
+        (self.seen, self.tour) = (None, None);
         self.cards.clear();
         // Ответа прежней очереди не будет: нажатое в ней и пройденные задачи остаются там.
         (self.history, self.paused, self.called, self.refused) = Default::default();
@@ -197,8 +201,9 @@ impl State {
         heard: impl FnOnce(bool, &mut Context<Self>) + 'static,
         then: impl FnOnce(&mut Self, Option<String>, &mut Context<Self>) + 'static,
     ) -> bool {
-        // Под пущенным временем на экране не настоящее: поручать по нему нечего.
-        let Some(Place { home, project }) = self.place.clone().filter(|_| self.seen.is_none()) else { return false };
+        // Под пущенным временем и в показе на экране не настоящее: поручать по нему нечего.
+        let real = self.seen.is_none() && self.tour.is_none();
+        let Some(Place { home, project }) = self.place.clone().filter(|_| real) else { return false };
         cx.notify();
         // Чем его вернуть, видно только сейчас: в следующем снимке прежнего уже нет.
         let undo = undo::inverse(&act, self);
@@ -237,7 +242,8 @@ impl State {
 
     /// Что показывать: настоящий снимок или тот, до которого пущено время.
     pub fn view(&self) -> Option<&View> {
-        self.seen.as_ref().map(|s| &s.view).or(self.view.as_ref())
+        let toured = self.tour.as_ref().map(Tour::view);
+        toured.or(self.seen.as_ref().map(|s| &s.view)).or(self.view.as_ref())
     }
 
     pub fn shot(&self) -> u64 {
@@ -339,7 +345,7 @@ impl State {
 
     /// Карточка выбранной задачи, если её уже читали.
     pub fn card(&self) -> Option<&Card> {
-        self.cards.get(self.picked.as_ref()?)
+        self.cards.get(self.picked.as_ref().filter(|_| self.tour.is_none())?)
     }
 
     /// Карточка, прочитанная раньше, чем её попросили.
@@ -371,6 +377,7 @@ impl State {
             self.know(card.clone());
         }
         self.resee(&view);
+        self.retour(&view);
         self.view = Some(view);
         self.shot += 1;
     }
@@ -381,6 +388,11 @@ impl State {
     }
 
     fn look(&mut self, id: String) {
+        // Выбрали другую задачу: показ был не о ней.
+        if self.tour.as_ref().is_some_and(|t| t.id != id) {
+            self.end_tour();
+            self.picked = None;
+        }
         if let Some(wake) = &self.wake {
             // Слежка кончилась вместе с окном: спрашивать уже некого.
             let _ = wake.send(feed::Wake::Look(id.clone()));

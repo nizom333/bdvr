@@ -27,7 +27,7 @@ pub use panel::{MAX, MIN, WIDTH};
 pub use words::LAND;
 
 use self::panel::{MARGIN, Panel};
-use crate::parts::{Scroll, Shared};
+use crate::parts::{Scroll, Shared, Spot};
 use crate::theme::{radius, size};
 use bdvr::view::View;
 
@@ -260,9 +260,17 @@ impl Render for Side {
         let current = now::section(&self.shared, compact, window, cx);
         let next = if compact { None } else { self.next(window, cx) };
         let why = refused.map(|why| div().px(px(9.)).py(px(4.)).text_color(c.youtx).child(why));
+        let places = self.shared.places.clone();
+        let marked = |spot, part: gpui::AnyElement| div().relative().child(part).child(places.mark(spot));
+        let nav = marked(Spot::Nav, nav.into_any_element());
+        let current = marked(Spot::Now, current.into_any_element());
+        let next = next.map(|next| marked(Spot::Next, next.into_any_element()));
+        let new_task = marked(Spot::NewTask, new_task.into_any_element());
+        let settings = marked(Spot::Settings, settings.into_any_element()).flex_none();
         let middle = div().flex().flex_col().px(px(8.)).pb(px(16.)).child(nav).child(current).children(next);
         let state = self.shared.state.read(cx);
         let limit = state.view().and_then(|v| limits::block(v, state.now(), compact, &c));
+        let limit = limit.map(|block| marked(Spot::Limit, block.into_any_element()).flex_none());
         let panel = div()
             .relative()
             .size_full()

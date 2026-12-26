@@ -171,6 +171,27 @@ fn settings_look(name: &str, shots: &Path, out: &Path, dark: bool, asked: (Optio
 
 /// «Найти или выполнить» на образце: набрано «лимит», а таких настроек в окне пока нет — они здесь свои.
 const FIND: &str = "Find";
+const GUIDE: &str = "Guide";
+/// Окно «Первый запуск» на образце.
+const FIRST: &str = "First";
+const FIRST_AT: (u32, u32, u32, u32) = (200, 94, 640, 560);
+
+fn first_look(shots: &Path, out: &Path, dark: bool, tall: Option<u32>) -> Result<()> {
+    let (left, top, wide, own) = FIRST_AT;
+    let tall = tall.unwrap_or(own);
+    let ours = common::settings::first(common::settings::folder(), dark, (wide, tall))?;
+    if dark || tall != own {
+        let file = out.join(format!("First-{wide}x{tall}{}.png", if dark { "-dark" } else { "" }));
+        println!("{FIRST}: образца для такого вида нет, только наш снимок: {}", file.display());
+        return Ok(ours.save(&file)?);
+    }
+    let file = out.join("First.png");
+    println!("{FIRST}: {}", file.display());
+    let sample = image::open(shots.join("First.png")).context("нет образца First")?.to_rgba8();
+    let shares = compare(&imageops::crop_imm(&sample, left, top, wide, own).to_image(), &ours, &file)?;
+    println!("  {:<14} {:>5.1}%", "всё окно", shares.last().context("нечего сравнивать")?.1);
+    Ok(())
+}
 
 const fn limit(key: &'static str, title: &'static str) -> Row {
     let control = Control::Segments(&[]);
@@ -241,11 +262,18 @@ fn main() -> Result<()> {
         names.extend(SETTINGS.map(String::from));
         names.push(KEYS.into());
         names.push(FIND.into());
+        names.push("Tour".into());
+        names.push(GUIDE.into());
+        names.push(FIRST.into());
         names.sort();
     }
     for name in names {
         if name == KEYS {
             keys_look(&shots, &out, args.dark)?;
+            continue;
+        }
+        if name == FIRST {
+            first_look(&shots, &out, args.dark, args.height)?;
             continue;
         }
         if SETTINGS.contains(&name.as_str()) {
@@ -278,6 +306,7 @@ fn main() -> Result<()> {
         let boards = screen.kanban;
         let session = screen.session.clone();
         let form = screen.create.clone();
+        let tour = screen.tour.clone();
         let mut desk = Desk::open(screen, args.dark, extent)?;
         if let Some(form) = form {
             desk.new_task(&form)?;
@@ -322,8 +351,25 @@ fn main() -> Result<()> {
         if boards {
             desk.boards()?;
         }
+        if let Some((id, step)) = tour {
+            let state = desk.shared()?.state;
+            desk.update(|cx| {
+                state.update(cx, |state, cx| {
+                    state.pick(id);
+                    state.start_tour(false);
+                    state.tour_move(step as isize);
+                    cx.notify();
+                })
+            });
+            desk.settle()?;
+        }
         if name == FIND {
             find(&mut desk)?;
+        }
+        if name == GUIDE {
+            desk.guide()?;
+            // Места названы вторым кадром.
+            desk.settle()?;
         }
         let ours = desk.picture()?;
         // Образец снят в одном виде: с другой темой или размером сравнивать нечего.

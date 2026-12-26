@@ -581,3 +581,42 @@ fn checks_in_the_new_folder_are_made_runnable() {
     assert!(empty.findings.iter().any(|f| f.what == "нет проверки слияния .bdvr/check"));
     assert!(setup::prompt(&empty, 1.0).contains("`.bdvr/setup/rules/<name>.md`"));
 }
+
+#[test]
+fn the_first_run_look_names_what_is_missing_and_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(done.status.success(), "git {args:?}");
+    };
+    let files = || {
+        let mut all: Vec<_> = fs::read_dir(root).unwrap().map(|e| e.unwrap().file_name()).collect();
+        all.sort();
+        all
+    };
+    write(root, "artisan", "");
+    write(root, "composer.json", "{}");
+    git(&["init", "-q", "-b", "develop"]);
+
+    let before = files();
+    let found = bdvr::first::look(home.path(), root);
+    assert_eq!(files(), before);
+    assert_eq!(found.stack, Some("Laravel"));
+    assert!(!found.ready() && found.gate.is_none());
+    assert!(found.missing.iter().any(|f| f.kind == Kind::NoGate && !f.how.is_empty()));
+
+    write(root, ".bdvr/check", "#!/bin/sh\n");
+    git(&["add", "-A"]);
+    git(&["-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "start"]);
+    git(&["tag", "v1.8.0"]);
+    let found = bdvr::first::look(home.path(), root);
+    assert_eq!(found.gate.as_deref(), Some(".bdvr/check"));
+    assert!(found.missing.iter().all(|f| f.kind != Kind::NoGate));
+    let branches = found.branches.unwrap();
+    assert!(branches.found && branches.tag.as_deref() == Some("v1.8.0"));
+
+    let gone = bdvr::first::look(home.path(), &root.join("нет"));
+    assert!(!gone.there && !gone.ready());
+}

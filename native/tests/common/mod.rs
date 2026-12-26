@@ -48,6 +48,9 @@ pub struct Screen {
     /// Что на образце выбрано в «Задачах»: такой экран открывают сразу там.
     #[serde(default)]
     pub tasks: Vec<String>,
+    /// Чей путь показывают и на каком шаге.
+    #[serde(skip)]
+    pub tour: Option<(String, usize)>,
     /// Ответ «Начать» о будущей очереди: её считает ядро, а у макета он готовый.
     #[serde(default)]
     pub ahead: Option<serde_json::Value>,
@@ -194,6 +197,13 @@ impl Screen {
             return Ok(Self::read("Main")?.idle(name));
         }
         // Под поиском на образце тот же «Список»: своих данных у него нет.
+        // Показ пути идёт по той же очереди: задача 6 на шаге «Готов к выпуску».
+        if name == "Tour" {
+            return Ok(Self { name: name.into(), tour: Some(("shop-pay.6".into(), 6)), ..Self::read("Main")? });
+        }
+        if name == "Guide" {
+            return Ok(Self { name: name.into(), ..Self::read("Main")? });
+        }
         if name == "Find" {
             return Ok(Self { name: name.into(), ..Self::read("Line")? });
         }
@@ -662,6 +672,18 @@ impl Desk {
     pub fn list<R>(&mut self, read: impl FnOnce(&List, &gpui::App) -> R) -> Result<R> {
         let window = self.window;
         self.cx.update(|cx| window.update(cx, |root, _, cx| read(root.list().read(cx), cx)))
+    }
+
+    /// Открывает «Где что находится» так, как пункт меню «Справка».
+    pub fn guide(&mut self) -> Result<()> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, window, cx| root.guide_me(window, cx)))?;
+        self.settle()
+    }
+
+    pub fn guided(&mut self) -> Result<Option<(bdvr_native::parts::Spot, Vec<bdvr_native::parts::Spot>)>> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, _, cx| root.guided(cx)))
     }
 
     /// Открывает лист изменений выбранного так, как кнопка «Изменения».

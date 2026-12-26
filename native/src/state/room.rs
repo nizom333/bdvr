@@ -37,6 +37,9 @@ impl State {
 
     /// «Начать» без цели открывает ближайшее из «Дальше».
     pub fn go_to(&mut self, room: Room) {
+        if room != Room::Queue {
+            self.end_tour();
+        }
         if room == Room::Start {
             if let Some(target) = self.nearest() {
                 self.start_of(target);

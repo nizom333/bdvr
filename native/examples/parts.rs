@@ -6,22 +6,31 @@ use std::sync::Arc;
 use anyhow::Result;
 use bdvr::view::{State as Step, StepName};
 use bdvr_native::parts::{
-    self, Button, Icon, Scroll, Segmented, Shared, StepTile, Switch, badge, icon, progress, segments,
+    self, Button, Choice, Icon, Input, Item, Place, Scroll, Segmented, Shared, StepTile, Switch, badge, icon, menu,
+    progress, segments,
 };
 use bdvr_native::state::State;
 use bdvr_native::theme::radius;
 use gpui::prelude::*;
-use gpui::{Context, HeadlessAppContext, Window, div, px, size};
+use gpui::{Bounds, Context, Entity, EntityInputHandler, HeadlessAppContext, Window, div, point, px, size};
+
+struct Theme {
+    shared: Shared,
+    scroll: Scroll,
+    /// Пустое, заполненное и в несколько строк с выделенным.
+    inputs: [Entity<Input>; 3],
+}
 
 struct Page {
-    themes: Vec<(Shared, Scroll)>,
+    themes: Vec<Theme>,
 }
 
 fn row(name: &'static str) -> gpui::Div {
     div().flex().items_center().gap_2().child(div().flex_none().w(px(110.)).child(name))
 }
 
-fn sample(i: usize, shared: &Shared, scroll: &Scroll, window: &Window) -> impl IntoElement {
+fn sample(i: usize, theme: &Theme, window: &Window) -> impl IntoElement {
+    let Theme { shared, scroll, inputs } = theme;
     let c = shared.theme(window);
     let id = |name: &str| gpui::SharedString::from(format!("{name}{i}"));
     let buttons = row("Кнопка")
@@ -70,6 +79,15 @@ fn sample(i: usize, shared: &Shared, scroll: &Scroll, window: &Window) -> impl I
             div().flex().flex_col().children(lines),
         )));
     let icons = div().flex().flex_wrap().gap(px(6.)).children(Icon::ALL.iter().map(|g| icon(*g, 16., c.ink)));
+    let field = |input: &Entity<Input>| div().w(px(300.)).child(input.clone());
+    let fields = row("Поле ввода").child(field(&inputs[0])).child(field(&inputs[1]));
+    let note = row("В строки").child(field(&inputs[2])).child(Choice::new(
+        id("choice"),
+        shared,
+        ["По правилу", "Сама"],
+        0,
+        |_, _, _| {},
+    ));
     div()
         .flex()
         .flex_col()
@@ -81,11 +99,13 @@ fn sample(i: usize, shared: &Shared, scroll: &Scroll, window: &Window) -> impl I
         .text_color(c.ink)
         .children([buttons, switches, steps, marks, bars, ways, scrolled])
         .child(icons)
+        .children([fields, note])
+        .child(shared.popups.clone())
 }
 
 impl Render for Page {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let columns = self.themes.iter().enumerate().map(|(i, (shared, scroll))| sample(i, shared, scroll, window));
+        let columns = self.themes.iter().enumerate().map(|(i, theme)| sample(i, theme, window));
         div()
             .size_full()
             .flex()
@@ -95,16 +115,69 @@ impl Render for Page {
     }
 }
 
+/// Меню, список выбора, панель и выделенное в поле — открытыми.
+fn samples(i: usize, (shared, note): (Shared, Entity<Input>), window: &mut Window, cx: &mut gpui::App) {
+    let left = 780. * i as f32;
+    note.update(cx, |input, cx| {
+        let text = "Покупатель вошёл с телефона и видит корзину, которую собрал на компьютере. Ўзбекча: o‘zbek.";
+        input.set_text(text, cx);
+        input.set_selected_text_range(11..48, window, cx);
+    });
+    let items = vec![
+        Item::new("Открыть сессию агента").icon(Icon::Term).hint("⌘T"),
+        Item::new("Взять следующей").disabled(true).hint("⌥⌘↑"),
+        Item::new("Начать заново…").disabled(true),
+        Item::new("Убрать из очереди").line().icon(Icon::Trash).hint("⌘⌫"),
+    ];
+    menu(&shared, Place::At(point(px(left + 16.), px(640.))), items, |_, _, _| {}, window, cx);
+    let items = ["По правилу", "Сама", "С остановкой"].into_iter().map(|w| Item::new(w).chosen(w == "Сама")).collect();
+    menu(&shared, Place::At(point(px(left + 300.), px(640.))), items, |_, _, _| {}, window, cx);
+    let panel = cx.new(|_| Panel(shared.clone()));
+    let sheet = Bounds::new(point(px(left + 460.), px(500.)), size(px(300.), px(480.)));
+    shared.popups.update(cx, |popups, cx| popups.open(Place::Bottom(sheet), panel, None, window, cx));
+}
+
+struct Panel(Shared);
+
+impl Render for Panel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w(px(260.))
+            .p_4()
+            .child("Панель с любым содержимым")
+            .child(Button::new("panel", &self.0, "Готово").primary())
+    }
+}
+
 fn main() -> Result<()> {
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui_platform_apple::AppleTextSystem::new()),
         Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
-    let window = cx.open_window(size(px(1560.), px(500.)), |_, cx| {
-        let themes =
-            [false, true].map(|dark| (parts::Shared::new(State::default(), Some(dark), cx), Scroll::default()));
+    let window = cx.open_window(size(px(1560.), px(1000.)), |_, cx| {
+        let themes = [false, true].map(|dark| {
+            let shared = parts::Shared::new(State::default(), Some(dark), cx);
+            let inputs = [
+                cx.new(|cx| Input::new(&shared, "Критерий", cx).placeholder("Свой критерий, потом Enter")),
+                cx.new(|cx| Input::new(&shared, "Название", cx)),
+                cx.new(|cx| Input::new(&shared, "Описание", cx).lines(3, 5)),
+            ];
+            inputs[1].update(cx, |input, cx| input.set_text("Корзина одна на всех устройствах 👍", cx));
+            Theme { shared, scroll: Scroll::default(), inputs }
+        });
         cx.new(|_| Page { themes: themes.into() })
+    })?;
+    cx.update_window(window.into(), |page, window, cx| {
+        let Ok(page) = page.downcast::<Page>() else { return };
+        for (i, theme) in
+            page.read(cx).themes.iter().map(|t| (t.shared.clone(), t.inputs[2].clone())).enumerate().collect::<Vec<_>>()
+        {
+            samples(i, theme, window, cx);
+        }
     })?;
     cx.simulate_window_scale_factor_change(window.into(), 2.);
     for _ in 0..3 {

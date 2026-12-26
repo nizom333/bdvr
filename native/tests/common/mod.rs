@@ -84,6 +84,10 @@ impl Desk {
         Ok(())
     }
 
+    pub fn window(&self) -> WindowHandle<Root> {
+        self.window
+    }
+
     pub fn picture(&mut self) -> Result<RgbaImage> {
         self.cx.capture_screenshot(self.window.into())
     }

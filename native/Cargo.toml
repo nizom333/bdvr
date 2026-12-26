@@ -11,6 +11,8 @@ gpui = "0.3.0"
 # Шейдеры собираются при запуске: набор Metal для Xcode тогда не нужен.
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 jiff = "1.1.1"
+# Границы букв и слов в поле ввода; уже собирается вместе с gpui.
+unicode-segmentation = "1.14.0"
 
 [dev-dependencies]
 # Снимки и нажатия без окна на экране: scripts/native-look.sh и tests/.

@@ -129,12 +129,12 @@ impl Render for Tip {
                     .text_size(px(size::FONT - 1.))
                     .child(line.clone())
             }));
-        div().child(deferred(
-            anchored()
-                .position(point(said.at.x, said.at.y - px(12.)))
-                .anchor(Anchor::BottomCenter)
-                .snap_to_window_with_margin(px(6.))
-                .child(bubble),
-        ))
+        let at = anchored()
+            .position(point(said.at.x, said.at.y - px(12.)))
+            .anchor(Anchor::BottomCenter)
+            .snap_to_window_with_margin(px(6.))
+            .child(bubble);
+        // Выше всплывающего: подсказка бывает и у того, что в нём.
+        div().child(deferred(at).with_priority(1000))
     }
 }

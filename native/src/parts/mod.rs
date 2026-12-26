@@ -3,7 +3,10 @@ mod badge;
 mod button;
 pub mod draw;
 mod icon;
+pub mod input;
+pub mod menu;
 pub mod motion;
+pub mod popup;
 mod progress;
 pub mod scroll;
 mod step;
@@ -17,7 +20,10 @@ use gpui::{App, Context, Entity, Keystroke, Render, Window};
 pub use badge::badge;
 pub use button::Button;
 pub use icon::{Icon, icon};
+pub use input::{Input, Typed};
+pub use menu::{Choice, Item, Menu, menu};
 pub use motion::Motion;
+pub use popup::{Place, Popups};
 pub use progress::{progress, segments};
 pub use scroll::Scroll;
 pub use step::{StepTile, step_icon};
@@ -28,11 +34,12 @@ use crate::scheme::Tone;
 use crate::state::State;
 use crate::theme::Theme;
 
-/// Общее у всех частей окна: состояние, одна подсказка, движение и тема.
+/// Общее у всех частей окна: состояние, одна подсказка, стопка всплывающего, движение и тема.
 #[derive(Clone)]
 pub struct Shared {
     pub state: Entity<State>,
     pub tip: Entity<Tip>,
+    pub popups: Entity<Popups>,
     pub motion: Motion,
     /// Тема вместо системной — для снимков.
     pub dark: Option<bool>,
@@ -43,7 +50,8 @@ impl Shared {
         let motion = Motion::default();
         let state = gpui::AppContext::new(cx, |_| state);
         let tip = gpui::AppContext::new(cx, |_| Tip::new(dark));
-        Self { state, tip, motion, dark }
+        let popups = gpui::AppContext::new(cx, |_| Popups::new(dark, motion.clone()));
+        Self { state, tip, popups, motion, dark }
     }
 
     pub fn theme(&self, window: &Window) -> Theme {

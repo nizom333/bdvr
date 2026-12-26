@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, onUpdated, ref, useTemplateRef, watch } from 'vue'
 import type { Card, Core, Demand, View } from '../../../core'
 import type { Shown } from '../read/review'
 import { slide } from '../../../motion'
@@ -33,15 +33,10 @@ const width = defineModel<number>('width', { required: true })
 const emit = defineEmits<{ hide: []; changes: [from: DOMRect, file?: string]; popout: [from: Element] }>()
 
 const root = useTemplateRef('root')
-/** Чья карточка уже показана целиком. */
-const shownFull = ref<string>()
+/** Чья карточка уже показана целиком. Не `ref`: отрисовке нужно то, что было на экране до неё. */
+let shownFull: string | undefined
 const files = ref(false)
 const { busy, trouble, tell: run } = useTell(props.words)
-watch(
-  () => (props.card.pending ? undefined : props.card.id),
-  (id) => (shownFull.value = id),
-  { immediate: true, flush: 'post' },
-)
 
 /** Тот же заголовок, спрошенный заново, — уже другой вопрос. */
 const question = computed(() => props.card.ask && `${props.card.ask.since} ${props.card.ask.title}`)
@@ -71,7 +66,12 @@ const resume = computed(() => (props.card.step !== null || props.card.ask ? prop
 
 const mode = (stop: boolean) => run(() => props.tell({ do: 'mode', issues: [props.card.id], stop }))
 
-onMounted(() => props.arrive && slide(root.value!))
+const remember = () => (shownFull = props.card.pending ? undefined : props.card.id)
+onMounted(() => {
+  remember()
+  if (props.arrive) slide(root.value!)
+})
+onUpdated(remember)
 </script>
 
 <template>

@@ -245,6 +245,8 @@ impl App {
 pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::RgbaImage> {
     let person = match sample {
         "SetMoney" => r#"{"queue": {"parallel": 2, "day_budget": 100}}"#,
+        "SetNotify" => r#"{"queue": {"call_command": "~/bin/bdvr-telegram"}}"#,
+        "SetTerm" => r#"{"ui": {"theme": "nord"}}"#,
         "SetAccounts" => r#"{"queue": {"parallel": 2}, "accounts": [{"name": "work", "dir": "~/.claude-work"}]}"#,
         _ => r#"{"queue": {"parallel": 2}}"#,
     };
@@ -273,6 +275,9 @@ pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::Rg
         "SetChecks" => Some(("Проверка", "")),
         "SetReview" => Some(("Ревью", "")),
         "SetMoney" => Some(("Расходы", "")),
+        "SetNotify" => Some(("Уведомления", "")),
+        "SetTerm" => Some(("Терминал", "ui.theme")),
+        "SetClean" => Some(("Уборка", "")),
         "SetAccounts" => Some(("Аккаунты", "")),
         _ => None,
     };
@@ -376,7 +381,7 @@ pub fn sample_facts() -> Result<Facts> {
         level(Level::Medium, 4, 15, 800_000),
         level(Level::Hard, 28, 36, 12_000_000),
     ];
-    Ok(Facts { measured: Measured { now: Some(now), ..Measured::default() }, levels })
+    Ok(Facts { measured: Measured { now: Some(now), ..Measured::default() }, levels, every: Some([3, 5]) })
 }
 
 /// Аккаунты и расходы с образцов «Расходы» и «Аккаунты».

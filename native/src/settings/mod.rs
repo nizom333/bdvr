@@ -3,15 +3,19 @@
 mod accounts;
 mod cards;
 mod checks;
+mod clean;
 mod code;
 mod controls;
 mod edit;
 mod find;
 mod foot;
 mod frame;
+mod hotkeys;
 mod keys;
 mod lists;
 mod money;
+mod nav;
+mod notify;
 mod order;
 mod rail;
 mod review;
@@ -21,6 +25,7 @@ mod session;
 mod start;
 mod step;
 mod table;
+mod term;
 mod turn;
 mod typing;
 mod usage;
@@ -82,6 +87,14 @@ pub enum View {
     Week,
     /// Аккаунты карточками; строка — выбор аккаунта очереди.
     Accounts,
+    /// Строки, а под ними образец уведомления и проверочное.
+    Notify,
+    /// Темы образцами и вид экрана; строка — тема.
+    Themes,
+    /// Клавиши по две в ряд.
+    Keys,
+    /// Расписания проекта из его доски, под ними строки.
+    Schedule,
 }
 
 /// Название строки таблицы.
@@ -130,6 +143,10 @@ pub enum Control {
     Words(&'static str),
     /// Один из названных аккаунтов.
     Account,
+    /// Клавиша действия: меняется нажатием новой.
+    Key,
+    /// Раз в сколько эпиков; ноль — никогда.
+    Every,
 }
 
 /// Когда изменённое начинает действовать.
@@ -152,6 +169,9 @@ pub static SECTIONS: &[Section] = &[
     review::SECTION,
     money::SECTION,
     accounts::SECTION,
+    notify::SECTION,
+    term::SECTION,
+    clean::SECTION,
 ];
 
 #[derive(Default)]

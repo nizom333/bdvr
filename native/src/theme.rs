@@ -58,6 +58,14 @@ colors! {
     wait: rgb(0xc4c8d1), rgb(0x6b7282);
 }
 
+/// Цвета вида экрана `bdvr` в настройках: фон и текст терминала и образцы темы «цвета терминала» с макета.
+pub mod terminal {
+    pub const BACK: u32 = 0x17191e;
+    pub const INK: u32 = 0xd9dce3;
+    /// По порядку `bdvr::theme::hexes`.
+    pub const PLAIN: [u32; 8] = [0xc7b24a, 0x4fb3c4, 0x6db36a, 0xcf5b5b, 0x7fa7e8, 0x4a4f5a, 0x44474f, 0xeeeeee];
+}
+
 fn shadow(color: Rgba, y: f32, blur: f32, spread: f32) -> BoxShadow {
     BoxShadow {
         color: color.into(),

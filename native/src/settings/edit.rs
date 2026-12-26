@@ -121,6 +121,7 @@ impl Settings {
         self.hopes.clear();
         self.fields.clear();
         (self.facts, self.measure_said, self.adding, self.list_said) = Default::default();
+        (self.call, self.schedule_said, self.catching) = (self.call.fresh(), None, None);
         (self.checking, self.money) = Default::default();
         self.recheck(cx);
         self.reread(cx);
@@ -149,7 +150,7 @@ impl Settings {
     }
 
     /// Ключ и так виден: он внизу в команде.
-    fn refuse(&mut self, key: &'static str, why: &str, cx: &mut Context<Self>) {
+    pub(super) fn refuse(&mut self, key: &'static str, why: &str, cx: &mut Context<Self>) {
         let why = why.strip_prefix(&format!("{key}: ")).unwrap_or(why);
         self.said = Some((key, Said::Refused(why.to_owned())));
         self.refill = true;

@@ -232,6 +232,11 @@ pub fn every(board: &Board, n: u32) -> Result<()> {
     tidy::counted(board, EVERY, n)
 }
 
+/// Через сколько спецификаций напоминание; ноль — выключено.
+pub fn scheduled(board: &Board) -> Result<u32> {
+    tidy::step_of(board, EVERY)
+}
+
 /// Ещё одна спецификация влита. Пора ли напомнить? По умолчанию — никогда.
 pub fn due(board: &Board) -> Result<bool> {
     tidy::count(board, EVERY)

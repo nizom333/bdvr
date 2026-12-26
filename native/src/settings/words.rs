@@ -22,7 +22,19 @@ pub const OWN: &str = "Своё имя…";
 pub const OWN_HINT: &str = "claude-…";
 pub const COPY: &str = "Скопировать команду";
 /// Подпись кнопки в системном окне выбора папки: папки с точкой оно прячет.
+pub const SERVICE_KEY: &str = "это служебная клавиша: стрелки, Enter и Tab не переназначить";
 pub const CHOOSE: &str = "Папка аккаунта (скрытые — ⇧⌘.)";
+
+/// «каждые 3 эпика».
+pub fn every(n: u32) -> String {
+    match (n, n % 10, n % 100) {
+        (0, ..) => "никогда".into(),
+        (1, ..) => "каждый эпик".into(),
+        (_, 1, t) if t != 11 => format!("каждый {n} эпик"),
+        (_, 2..=4, t) if !(12..=14).contains(&t) => format!("каждые {n} эпика"),
+        _ => format!("каждые {n} эпиков"),
+    }
+}
 
 /// «Только shop».
 pub fn only(project: &str) -> String {

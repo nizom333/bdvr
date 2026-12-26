@@ -53,6 +53,7 @@ pub mod measure;
 pub mod merge;
 pub mod migrate;
 pub mod model;
+pub mod notify;
 pub mod output;
 pub mod pace;
 pub mod page;

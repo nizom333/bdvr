@@ -93,6 +93,17 @@ pub fn find(name: &str) -> Option<Theme> {
     }
 }
 
+/// Цвета темы числами `0xRRGGBB`, по порядку `warn, work, ok, bad, head, line`, фон и текст выбранной
+/// строки: окно рисует ими образцы. У `terminal` своих нет.
+pub fn hexes(name: &str) -> Option<[u32; 8]> {
+    let t = find(name)?;
+    let (back, text) = t.selected;
+    Some([t.warn, t.work, t.ok, t.bad, t.head, t.line, back, text].map(|color| match color {
+        Color::Rgb(r, g, b) => u32::from_be_bytes([0, r, g, b]),
+        _ => 0,
+    }))
+}
+
 /// Образцы цветов темы. Цвета терминала названы номерами палитры: выбранная тема их не заменит.
 pub fn samples(name: &str) -> Vec<Span<'static>> {
     let colors = find(name).map_or([3, 6, 2, 1, 12].map(Color::Indexed), |t| [t.warn, t.work, t.ok, t.bad, t.head]);

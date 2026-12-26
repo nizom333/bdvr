@@ -28,6 +28,9 @@ impl Settings {
             }
             value => bdvr::words::shown(value),
         };
+        if let (Control::Every, Value::Int(n)) = (row.control, value) {
+            return words::every(*n);
+        }
         match row.control {
             Control::Segments(names) | Control::Select(names) | Control::Effort(names) => {
                 names.iter().find(|(v, _)| *v == text).map_or(text, |(_, name)| (*name).to_owned())
@@ -81,6 +84,8 @@ impl Settings {
             Control::Text(_) => self.typing(row, 240., c, window, cx),
             Control::Words(_) => self.words(row, now, c, window, cx),
             Control::Account => self.account_choice(row, cx).into_any_element(),
+            Control::Key => self.key_cap(row, &now.value, c, cx),
+            Control::Every => self.every(row, now, c, cx),
         }
     }
 

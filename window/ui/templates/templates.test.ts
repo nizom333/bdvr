@@ -29,6 +29,7 @@ const view: View = {
   chain: false,
 }
 const core: Core = {
+  compose: {} as Core['compose'],
   system: 'mac',
   window: async () => {},
   projects: async () => [{ path: `/work/${evil}`, running: true, chosen: true }],
@@ -167,7 +168,7 @@ const card: Card = {
   words: 'ждёт вашего ответа',
   step: 0,
   time_here: { secs: 840, since: null },
-  ask: { kind: 'question', retry: false, since: '2026-12-25T10:53:00Z', title: 'Сразу или после проверки?', details: '', options: ['Сразу', 'После проверки'], answers: true },
+  ask: { kind: 'question', retry: false, since: '2026-12-25T10:53:00Z', title: 'Сразу или после проверки?', details: '', options: ['Сразу', 'После проверки'], answers: true, stronger: null, criterion: null, auto: null },
   sent: false,
   session: 'ab12',
   model: 'opus-5-5',
@@ -230,6 +231,25 @@ test.each(Object.entries(templates))('шаблон %s даёт ответить 
   expect(button('Сразу')!.attributes('disabled')).toBeUndefined()
   expect(page.text()).not.toContain(ru.sent)
   page.unmount()
+})
+
+test('непройденная проверка предлагает выходы, и каждый шлёт своё поручение', async () => {
+  const since = '2026-12-25T10:53:00Z'
+  const ask = { ...card.ask!, kind: 'check' as const, retry: true, options: [], stronger: { model: 'opus', tokens: 2_000_000 }, criterion: 'Повтор через 5 минут', auto: false }
+  const { page, asked: told, button, click } = await asked(templates.default, { card: { ...card, ask } })
+  expect(button(ru.stronger('opus'))!.text()).toContain(ru.strongerAbout('2'))
+  await click(ru.autoStronger)
+  expect(told).toContainEqual({ do: 'auto', on: true })
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '2' }))
+  await flushPromises()
+  expect(told).toContainEqual({ do: 'unmet', issue: 'a', since, what: 'Повтор через 5 минут' })
+  page.unmount()
+
+  const none = await asked(templates.default, { card: { ...card, ask: { ...ask, stronger: null, criterion: null } } })
+  expect(none.button('Отдать модели')).toBeUndefined()
+  expect(none.button(ru.unmet)).toBeUndefined()
+  expect(none.button(ru.again)).toBeDefined()
+  none.page.unmount()
 })
 
 test.each(Object.entries(templates))('шаблон %s не обещает, что прочитанный ответ ещё прочтут', async (_, template) => {

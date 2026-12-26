@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import Access from './Access.vue'
 import type { Core, Demand, Popped, Project, View } from '../../core'
 import type { Words } from '../../words'
 import { useAttempt } from './attempt'
 import Caption from './Caption.vue'
+import Create from './create/Create.vue'
+import type { Kind } from './create/draft'
 import Empty from './Empty.vue'
 import Foreseen from './Foreseen.vue'
 import Header from './Header.vue'
@@ -32,8 +35,8 @@ import './base.css'
 
 /** Разделы в том порядке, в каком стоят слева. */
 const TABS: Tab[] = ['queue', 'tasks']
-/** `start`, `first` и `session` — с чего открыть: так снимают образцы. `popped` — это отдельное окно сессии. */
-const { core, words, start, first: opens, session, popped } = defineProps<{ core: Core; words: Words; start?: Show; first?: string; session?: Mode; popped?: Popped }>()
+/** `start`, `first`, `session` и `kind` — с чего открыть: так снимают образцы. `popped` — это отдельное окно сессии. */
+const { core, words, start, first: opens, session, popped, kind } = defineProps<{ core: Core; words: Words; start?: Show; first?: string; session?: Mode; popped?: Popped; kind?: Kind }>()
 const projects = shallowRef<Project[]>()
 const path = ref('')
 const view = shallowRef<View>()
@@ -43,8 +46,11 @@ const { chosen, tab, show, board, toList, selected, floor, history, look, select
 const list = useTemplateRef('list')
 const { clock, at, shown, play, stop } = usePlayback(view, words)
 
+let seen = false
 function receive(fresh: View) {
   view.value = fresh
+  if (kind && !seen) creating.value = new DOMRect()
+  seen = true
   // Пока человек не выбрал сам: первая ждущая его, а без неё идущая. Дальше выбор не прыгает.
   const first = fresh.now.find((t) => t.mark === 'yours') ?? fresh.now[0]
   if (!selected.value && (popped || first)) look(popped?.issue ?? opens ?? first!.id)
@@ -52,6 +58,7 @@ function receive(fresh: View) {
 
 const open = (next: string) =>
   attempt(() => {
+    creating.value = undefined
     path.value = next
     view.value = undefined
     selected.value = ''
@@ -66,6 +73,9 @@ const copy = (session: string | null) => core.copy(path.value, session)
 const card = computed(() => (view.value?.card?.id === selected.value ? view.value.card : null))
 const { hidden, width, arrive, toggle } = useInspector(card)
 const reveal = (id: string) => (select(id), hidden.value && toggle()) // Enter открывает карточку, даже у спрятанного инспектора.
+/** Откуда растёт форма новой задачи; нет — закрыта. */
+const creating = shallowRef<DOMRect>()
+const openTask = (id: string) => ((creating.value = undefined), history.visit(() => (chosen.value = 'tasks')), reveal(id))
 
 const popout = () =>
   attempt(async () => {
@@ -77,6 +87,9 @@ const popout = () =>
 const { mode, open: openSession, close, full } = useSession(session, selected, select, popout)
 // Переход в другой раздел или вид закрывает сессию: на её месте должно быть то, что выбрали.
 watch([chosen, show], () => close())
+// Форма новой задачи и сессия занимают одно место: открытая последней убирает другую.
+watch(creating, (from) => from && close())
+watch(mode, (now) => now && (creating.value = undefined))
 const changes = ref(false)
 const seeChanges = () => {
   close()
@@ -111,8 +124,9 @@ onMounted(() =>
     <Caption v-if="core.system === 'windows'" :words="words" :act="core.window" />
     <Empty v-if="projects && !projects.length" :words="words" />
     <div v-else class="window" data-tauri-drag-region>
-      <Side v-if="projects" v-show="mode !== 'full'" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" :mac="core.system === 'mac'" :selected="selected" :act="act" @pick="open" @show="history.visit(() => (chosen = $event))" @select="select" />
-      <main data-tauri-drag-region>
+      <Side v-if="projects" v-show="mode !== 'full'" :projects="projects" :path="path" :view="view" :words="words" :tab="creating ? ('' as typeof tab) : tab" :mac="core.system === 'mac'" :selected="creating ? '' : selected" :act="act" @pick="open" @show="(to) => ((creating = undefined), history.visit(() => (chosen = to)))" @select="(id) => ((creating = undefined), select(id))" @create="creating ??= $event" />
+      <Create v-if="view && creating" :key="path" v-bind="{ core, words, view, path }" :from="creating" :start="kind" @act="act" @open="openTask" @search="((creating = undefined), toList().then(() => list?.find()))" @close="creating = undefined" />
+      <main v-show="!creating" data-tauri-drag-region>
         <Header
           v-if="view"
           v-show="mode !== 'full'"
@@ -142,6 +156,7 @@ onMounted(() =>
             <StatusLine :view="shown!" :words="words" :selected="selected" />
           </template>
           <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
+          <Access v-if="!view && !trouble" :words="words" :mac="core.system === 'mac'" />
           <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
             <Kanban v-if="board" :view="shown!" :words="words" :selected="selected" :system="core.system" :tell="tell" @select="select" />
             <Scheme v-else-if="tab === 'queue' && show === 'scheme'" v-bind="{ words, selected, floor }" :view="shown!" @select="select" @floor="(key) => ((floor = key), hidden && toggle())" />
@@ -151,9 +166,9 @@ onMounted(() =>
           </Page>
         </Foreseen>
       </main>
-      <Branch v-if="view && floor && !hidden && !mode" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
+      <Branch v-if="view && floor && !hidden && !mode && !creating" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
       <Inspector
-        v-else-if="view && card && !hidden && !mode"
+        v-else-if="view && card && !hidden && !mode && !creating"
         :key="`${path} ${selected}`"
         v-model:width="width"
         v-bind="{ card, view, words, arrive, tell, copy, changes }"

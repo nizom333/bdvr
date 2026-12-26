@@ -14,6 +14,7 @@ async function list(view: View = shot) {
   const copied: (string | null)[] = []
   let send: (view: View) => void = () => {}
   const core: Core = {
+    compose: {} as Core['compose'],
     system: 'mac',
     window: async () => {},
     projects: async () => [{ path: '/work/shop', running: true, chosen: true }],

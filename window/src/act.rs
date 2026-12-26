@@ -3,11 +3,12 @@
 use std::path::Path;
 
 use bdvr::board::{Board, Demand};
-use bdvr::engine::Engine;
+use bdvr::engine::{Engine, Queue, Why};
 use bdvr::how::{self, How};
+use bdvr::settings::Value;
 use bdvr::store::New;
 use bdvr::tasks::Door;
-use bdvr::{config, rate, settings, tab, watch, words};
+use bdvr::{accept, config, exits, rate, settings, tab, watch, words};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,21 @@ pub enum Act {
     Answer {
         issue: String,
         text: String,
+    },
+    /// «Отдать модели сильнее».
+    Stronger {
+        issue: String,
+        since: Timestamp,
+    },
+    /// «Убрать этот критерий»: `what` — тот, что был на карточке.
+    Unmet {
+        issue: String,
+        since: Timestamp,
+        what: String,
+    },
+    /// «Впредь сразу отдавать модели сильнее».
+    Auto {
+        on: bool,
     },
     /// Выключатель «сама».
     Chain {
@@ -103,10 +119,14 @@ pub enum Refusal {
         session: String,
     },
     NoClipboard,
+    /// Mac не пустил к папке проекта.
+    Denied,
     /// Проект велит ждать человека (`queue.accept_changes`).
     ProjectCalls,
     /// Без ревью всей работы очередь сама не принимает.
     NoReview,
+    /// Проект выключил подъём на модель сильнее (`queue.stronger`).
+    ProjectForbids,
     /// Что сказала библиотека или система: показывается как есть.
     Other {
         text: String,
@@ -180,6 +200,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
     // Этим поручениям идущая очередь не нужна.
     match &act {
         Act::Chain { on } => return Ok(board.set_chain(*on)?),
+        Act::Auto { on } => return auto(home, project, &board, *on),
         Act::New { title } => return add(home, project, title),
         Act::Defer { issue } => return defer(home, project, &board, issue),
         Act::Mode { issue, stop } => {
@@ -253,18 +274,58 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             Demand::Answer { issue, text }
         }
         Act::Retry { issue, since } => {
-            // Согласие даётся на то, что человек видел на карточке.
-            let other = queue.parked(&issue).is_some_and(|p| p.since != since);
-            ensure(!other, || Refusal::Changed { issue: issue.clone() })?;
+            seen(&board, &queue, &issue, since)?;
             ensure(Engine::new(queue).takes_retry(&issue), || Refusal::NotAsked { issue: issue.clone() })?;
-            let told = board.demands()?.iter().any(|(_, d)| matches!(d, Demand::Retry { issue: of } if *of == issue));
-            ensure(!told, || Refusal::AlreadyTold { issue: issue.clone() })?;
+            Demand::Retry { issue }
+        }
+        Act::Stronger { issue, since } => {
+            seen(&board, &queue, &issue, since)?;
+            ensure(Engine::new(queue).takes_raise(&issue), || Refusal::NotAsked { issue: issue.clone() })?;
+            Demand::Stronger { issue }
+        }
+        Act::Unmet { issue, since, what } => {
+            seen(&board, &queue, &issue, since)?;
+            let tasks = tasks(home, project, &board)?;
+            let root = accept::root(home);
+            let checks = accept::list(&root, project, &issue)?;
+            let flaw = queue.parked(&issue).and_then(|p| match &p.why {
+                Why::Check { flaw, .. } => Some(flaw),
+                _ => None,
+            });
+            let now = flaw.and_then(|flaw| exits::unmet(&checks, flaw));
+            ensure(now.is_some_and(|c| c.what == what), || Refusal::Changed { issue: issue.clone() })?;
+            exits::drop_criterion(&root, project, &board, &tasks, &issue, None)?;
             Demand::Retry { issue }
         }
         Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } => return Ok(()),
-        Act::Chain { .. } | Act::New { .. } => unreachable!(),
+        Act::Chain { .. } | Act::New { .. } | Act::Auto { .. } => unreachable!(),
     };
     Ok(board.demand(&demand)?)
+}
+
+/// Карточка не устарела, и об этой задаче очереди ещё ничего не передано.
+fn seen(board: &Board, queue: &Queue, issue: &str, since: Timestamp) -> Result<()> {
+    // Согласие даётся на то, что человек видел на карточке.
+    let other = queue.parked(issue).is_some_and(|p| p.since != since);
+    ensure(!other, || Refusal::Changed { issue: issue.to_owned() })?;
+    let told = board
+        .demands()?
+        .iter()
+        .any(|(_, d)| matches!(d, Demand::Retry { issue: of } | Demand::Stronger { issue: of } if of == issue));
+    ensure(!told, || Refusal::AlreadyTold { issue: issue.to_owned() })
+}
+
+/// Пишет `queue.stronger` в файл человека; идущая очередь берёт это сразу.
+fn auto(home: &Path, project: &Path, board: &Board, on: bool) -> Result<()> {
+    let entry = settings::find("queue.stronger").map_err(other)?;
+    config::save(&config::person(home), entry, Some(Value::Bool(on)), true)?;
+    // Файл проекта может только выключить: тогда ваш выбор ничего не меняет.
+    let now = settings::resolve(entry, &config::layers(home, project).0).0.on();
+    ensure(now == on, || Refusal::ProjectForbids)?;
+    if board.running() {
+        board.demand(&Demand::Auto { stronger: on })?;
+    }
+    Ok(())
 }
 
 /// Заводит задачу с одним названием в хранилище проекта.
@@ -358,6 +419,44 @@ mod tests {
         assert_eq!(refusal(&home, &home.join("bank"), answer("a", "да")), Refusal::NoBoard);
         assert_eq!(demands(&board), []);
         assert!(!Board::place(&home.join(".config/bdvr"), &home.join("bank")).exists());
+    }
+
+    #[test]
+    fn a_failed_check_goes_to_a_stronger_model_once_and_a_question_does_not() {
+        let (home, project, board) = stand("stronger");
+        let since = Timestamp::UNIX_EPOCH;
+        let stronger = || Act::Stronger { issue: "a".into(), since };
+        let _led = lead(&board);
+
+        assert_eq!(refusal(&home, &project, stronger()), Refusal::NotAsked { issue: "a".into() });
+        let mut queue = board.queue().expect("доска").expect("очередь");
+        let flaw = bdvr::finish::Flaw::CheckChanged;
+        (queue.parked[0].session, queue.parked[0].why) = (Some("qa".into()), Why::Check { flaw, repeated: false });
+        board.save(&queue).expect("очередь");
+        // Работа ждёт согласия, а не переделки.
+        assert_eq!(refusal(&home, &project, stronger()), Refusal::NotAsked { issue: "a".into() });
+        queue.parked[0].why =
+            Why::Check { flaw: bdvr::finish::Flaw::Uncommitted { files: "a.rs".into() }, repeated: false };
+        board.save(&queue).expect("очередь");
+
+        perform(&home, &project, stronger()).expect("поручение");
+
+        assert_eq!(refusal(&home, &project, stronger()), Refusal::AlreadyTold { issue: "a".into() });
+        assert_eq!(demands(&board), [Demand::Stronger { issue: "a".into() }]);
+    }
+
+    #[test]
+    fn the_stronger_model_setting_is_written_unless_the_project_forbids_it() {
+        let (home, project, _) = stand("auto");
+        let entry = settings::find("queue.stronger").expect("настройка");
+        let now = || settings::resolve(entry, &config::layers(&home, &project).0).0.on();
+
+        perform(&home, &project, Act::Auto { on: true }).expect("настройка");
+        assert!(now());
+
+        std::fs::create_dir_all(project.join(".bdvr")).expect("папка");
+        std::fs::write(project.join(".bdvr/config.json"), r#"{"queue":{"stronger":false}}"#).expect("файл проекта");
+        assert_eq!(refusal(&home, &project, Act::Auto { on: true }), Refusal::ProjectForbids);
     }
 
     #[test]

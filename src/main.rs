@@ -67,6 +67,13 @@ enum AcceptOp {
     Run { issue: String },
     /// Убрать проверку задачи; без имени — все
     Rm { issue: String, name: Option<String> },
+    /// Убрать критерий, по которому не проходит работа: запись в задаче, остальные проверит очередь
+    Drop {
+        issue: String,
+        /// Почему: попадёт в запись
+        #[arg(long)]
+        why: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -386,6 +393,9 @@ enum Command {
         /// Не будить сессию, а проверить и влить то, что она уже закоммитила; будит, только если не прошло
         #[arg(long)]
         checks: bool,
+        /// Задачу, что не прошла проверку, отдать модели на ступень сильнее: та же ветка, новая сессия
+        #[arg(long, conflicts_with = "checks")]
+        stronger: bool,
     },
     /// Попросить очередь встать; сессии продолжат работать
     Pause,
@@ -887,7 +897,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Pause => queue::pause(&root, &main)?,
         Command::Answer { issue, text } => queue::answer(&root, &main, &tasks()?, &issue, text)?,
-        Command::Retry { issue, checks } => queue::retry(&root, &main, &tasks()?, &issue, checks)?,
+        Command::Retry { issue, checks, stronger } => queue::retry(&root, &main, &tasks()?, &issue, checks, stronger)?,
         Command::Wait { timeout } => return queue::wait(&Board::open(&root, &main)?, timeout),
         Command::Status { json, all: true, .. } => commands::status_all(&root, json)?,
         Command::Status { json, sessions: true, .. } => commands::sessions(&root, &home, &main, &tasks()?, json)?,

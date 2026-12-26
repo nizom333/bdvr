@@ -24,6 +24,23 @@ button {
   white-space: nowrap;
 }
 
+/* Не влезшая целиком надпись переносится на вторую строку, а та обрезана: пустая первая — от ::before. */
+button > span {
+  display: flex;
+  flex-wrap: wrap;
+  height: 100%;
+  overflow: hidden;
+}
+
+button > span::before {
+  content: '';
+  height: 100%;
+}
+
+i {
+  font-style: normal;
+}
+
 .small button {
   font-size: 10.5px;
 }
@@ -53,6 +70,8 @@ button:focus-visible {
 
 .cut.right > span {
   position: absolute;
+  top: 0;
+  right: 0;
   left: calc(var(--cut) + 5px);
   color: var(--ink);
 }
@@ -74,7 +93,7 @@ button:focus-visible {
   color: var(--agent-soft-text);
 }
 
-.limit span:not(:empty) {
+.limit i:not(:empty) {
   padding: 0 5px;
   border-radius: 3px;
   background: var(--hatch-gap);

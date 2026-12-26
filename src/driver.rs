@@ -65,6 +65,19 @@ pub fn start_over(engine: &mut Engine, memory: &mut impl Memory, issue: &str) ->
     memory.start_over(issue)
 }
 
+/// Человек отдаёт задачу модели сильнее.
+pub fn stronger(engine: &mut Engine, world: &mut impl World, forest: &Forest, issue: &str) {
+    // Та же модель, по которой решает и сама очередь: названную человеком не перебивают.
+    let session = engine.queue().parked(issue).and_then(|p| p.session.clone());
+    let model = session.and_then(|s| world.chosen(forest.get(issue)?, &s));
+    let level = model.and_then(|m| rate::next(&m, engine.queue().raised(issue)));
+    let said = match level.filter(|level| engine.raise(issue, *level)) {
+        Some(level) => words::asked_stronger(level),
+        None => words::NO_STRONGER.to_owned(),
+    };
+    world.say(Some(issue), &said);
+}
+
 /// Всё, что вне очереди.
 pub trait World: Memory {
     fn now(&self) -> Timestamp;
@@ -715,6 +728,8 @@ impl Eyes {
                         world.say(Some(&issue), "проверю работу как есть, сессию не бужу");
                     }
                 }
+                Demand::Stronger { issue } => stronger(engine, world, &self.forest, &issue),
+                Demand::Auto { stronger } => opt.patience.stronger = stronger,
                 Demand::Answer { issue, text } => {
                     if engine.answered(&issue, Words::Answer(text.clone())) {
                         let written = world.answer(&issue, &text);

@@ -146,6 +146,14 @@ pub enum Demand {
         issue: String,
         text: String,
     },
+    /// Отдать не прошедшую проверку задачу модели сильнее.
+    Stronger {
+        issue: String,
+    },
+    /// `queue.stronger` поменяли с карточки задачи: идущая очередь берёт это сразу.
+    Auto {
+        stronger: bool,
+    },
     /// Порядок запуска ждущих задач.
     Order {
         issues: Vec<String>,
@@ -729,6 +737,22 @@ impl Board {
         let mut all: BTreeSet<String> = self.note(DROPPED)?.unwrap_or_default();
         all.extend(self.queue()?.into_iter().flat_map(|q| q.dropped));
         Ok(all)
+    }
+
+    /// «Просто записать»: очередь эту задачу не берёт. Идущей — поручением, стоящую правим сами, без
+    /// очереди помним до той, что появится.
+    pub fn keep_out(&self, issue: &str) -> Result<()> {
+        if self.running() {
+            return self.demand(&Demand::Drop { issue: issue.to_owned() });
+        }
+        let _lock = self.lock()?;
+        if let Some(mut queue) = self.queue()? {
+            queue.dropped.insert(issue.to_owned());
+            return self.save(&queue);
+        }
+        let mut kept: BTreeSet<String> = self.note(DROPPED)?.unwrap_or_default();
+        kept.insert(issue.to_owned());
+        self.put(DROPPED, &kept)
     }
 
     /// Об этих задачах отныне помнит новая очередь: сначала записывают её.

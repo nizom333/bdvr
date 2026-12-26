@@ -19,6 +19,15 @@ export function demo(name: string): Core {
     look: async (id) => send({ ...screen.view, card: screen.cards[id] ?? null }),
     act: async () => {},
     copy: async () => {},
+    compose: {
+      form: async () => screen.create?.form ?? { log: null, epics: [] },
+      check: async () => ({ alike: null, soon: screen.create?.soon ?? null }),
+      propose: async () => ({ criteria: [], files: [], complexity: 'medium', risky: false }),
+      slice: async () => [],
+      write: async () => 'demo',
+      picture: async () => '/work/shot.png',
+      dropped: async () => () => {},
+    },
     terminal: async (_, session, size, on) => {
       const said = tty(session, size.cols)
       on({ rows: said.length, cols: size.cols, lines: said.map((runs, row) => [row, runs]), cursor: null, ended: null })

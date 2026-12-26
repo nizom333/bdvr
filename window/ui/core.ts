@@ -1,6 +1,7 @@
 /** Всё, что страница умеет просить у программы. О Tauri знает только этот файл. */
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 export interface Project {
@@ -240,6 +241,12 @@ export interface Ask {
   options: string[]
   /** Очередь примет ответ словами. */
   answers: boolean
+  /** Отдать модели сильнее; `null` — пункта нет. */
+  stronger: { model: string; tokens: number | null } | null
+  /** Критерий, который можно убрать: задача не проходит по нему одному. */
+  criterion: string | null
+  /** Настройка «впредь сразу сильнее»; `null` — задача не стоит на проверке. */
+  auto: boolean | null
 }
 
 /** Поручения очереди — `Act` в `src/act.rs`. */
@@ -251,6 +258,9 @@ export type Demand =
   | { do: 'chain'; on: boolean }
   | { do: 'new'; title: string }
   | { do: 'retry'; issue: string; since: string }
+  | { do: 'stronger'; issue: string; since: string }
+  | { do: 'unmet'; issue: string; since: string; what: string }
+  | { do: 'auto'; on: boolean }
   | { do: 'mode'; issue: string; stop: boolean }
   | { do: 'model'; issue: string; model: string; effort: string }
   | { do: 'order'; issues: string[] }
@@ -258,7 +268,7 @@ export type Demand =
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */
 export type Refusal =
-  | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' | 'project_calls' | 'no_review' }
+  | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' | 'denied' | 'project_calls' | 'no_review' | 'project_forbids' }
   | { why: 'not_led'; command: string }
   | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held' | 'changed' | 'started'; issue: string }
   | { why: 'not_session' | 'foreign_session'; session: string }
@@ -312,7 +322,72 @@ export interface Popped {
   issue: string
 }
 
+export type Level = 'simple' | 'medium' | 'hard'
+
+/** Набранное в форме новой задачи — `Draft` в `src/compose.rs`. */
+export interface Draft {
+  bug: boolean
+  title: string
+  details: string
+  criteria: string[]
+  files: string[]
+  /** `null` — оценит оценщик очереди. */
+  complexity: Level | null
+  risky: boolean
+  stop: boolean
+  urgent: boolean
+  epic: string | null
+  shot: string | null
+  log: string | null
+}
+
+export interface NewForm {
+  log: { path: string; name: string; error: string; at: string } | null
+  epics: { id: string; title: string }[]
+}
+
+export interface Check {
+  alike: { id: string; title: string; done: boolean } | null
+  /** Начнётся и будет готова; `null` — прогноза нет. */
+  soon: [Moment, Moment] | null
+}
+
+export interface Proposal {
+  criteria: string[]
+  files: string[]
+  complexity: Level
+  risky: boolean
+}
+
+/** Часть большой работы — будущая задача; `after` — номера частей, без которых её не начать. */
+export interface Part {
+  title: string
+  what: string
+  criteria: string[]
+  complexity: Level
+  risky: boolean
+  after: number[]
+}
+
+/** Кнопки «Записать в очередь», «Просто записать» и «Отложить». */
+export type Keep = 'queue' | 'aside' | 'later'
+
+/** Форма новой задачи — команды `new_*` в `src/main.rs`. */
+export interface Composer {
+  form(path: string): Promise<NewForm>
+  check(draft: Draft): Promise<Check>
+  propose(path: string, draft: Draft): Promise<Proposal>
+  slice(path: string, draft: Draft): Promise<Part[]>
+  /** Без частей — одна задача, с частями — эпик из них. */
+  write(path: string, draft: Draft, parts: Part[], keep: Keep): Promise<string>
+  /** Снимок из буфера обмена файлом. */
+  picture(path: string): Promise<string>
+  /** Файлы, что перетащили в окно; вернувшееся отписывает. */
+  dropped(on: (paths: string[]) => void): Promise<() => void>
+}
+
 export interface Core {
+  compose: Composer
   /** От него зависит рамка окна: на Mac кнопки рисует система, на Windows — страница. */
   system: 'mac' | 'windows' | 'other'
   window(what: 'minimize' | 'maximize' | 'close'): Promise<void>
@@ -354,6 +429,18 @@ export const core: Core = {
   popout: (what, title) => invoke('popout', { what, title }),
   popin: (what) => invoke('popin', { what }),
   returned: async (on) => void (await listen<Popped>('session-return', (e) => on(e.payload))),
+  compose: {
+    form: (path) => invoke('new_form', { path }),
+    check: (draft) => invoke('new_check', { draft }),
+    propose: (path, draft) => invoke('new_propose', { path, draft }),
+    slice: (path, draft) => invoke('new_slice', { path, draft }),
+    write: (path, draft, parts, keep) => invoke('new_write', { path, draft, parts, keep }),
+    picture: (path) => invoke('new_picture', { path }),
+    dropped: (on) =>
+      getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (payload.type === 'drop') on(payload.paths)
+      }),
+  },
   terminal: async (path, session, size, on) => {
     const channel = new Channel<Frame>()
     let closed = false

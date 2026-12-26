@@ -1,5 +1,5 @@
 /** Данные макета: проект shop, эпик «Оплата картой». Поля те же, что у настоящего снимка, и проверяет их тот же компилятор. */
-import type { Card, Row, Step, View } from '../core'
+import type { Card, Moment, NewForm, Row, Step, View } from '../core'
 import { busy, limited, quiet } from './schedule'
 
 export interface Screen {
@@ -18,6 +18,8 @@ export interface Screen {
   bare?: boolean
   /** Сессия этой задачи отдельным окном поверх образца. */
   popped?: string
+  /** Образец снят на форме новой задачи: что в ней набрано и что ответила программа. */
+  create?: { kind: 'task' | 'bug'; title: string; details?: string; urgent?: boolean; form: NewForm; soon: [Moment, Moment] }
 }
 
 const NAMES = ['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'] as const
@@ -72,6 +74,9 @@ const card: Card = {
     details: 'Возврат уже работает, осталось решить, кто его подтверждает.',
     options: ['Сразу\nПокупатель доволен, но ошибочный возврат не остановить', 'После проверки\nБезопаснее, но ждать придётся до одного дня'],
     answers: true,
+    stronger: null,
+    criterion: null,
+    auto: null,
   },
   sent: false,
   session: 'ab12',
@@ -279,6 +284,9 @@ function stopped(): Screen {
       details: 'Агент чинил три раза: письмо всё равно уходит сразу, а не через 5 минут.',
       options: [],
       answers: true,
+      stronger: { model: 'opus', tokens: 2_000_000 },
+      criterion: 'Повтора не будет, если почта лежит',
+      auto: false,
     },
     events: [{ at: at('14:27'), text: 'Задача 4 не прошла проверку', by: 'program' }, ...card.events],
   }
@@ -370,4 +378,24 @@ export const screens: Record<string, Screen> = {
   SessionAsk: asks(),
   SessionFull: { ...writes(), session: 'full', bare: true },
   SessionWin: { ...writes(), popped: receipt.id },
+  NewTask: {
+    ...timed(screen(track('you'), {}), busy),
+    create: {
+      kind: 'task',
+      title: 'Корзина одна на всех устройствах',
+      details: 'Покупатель вошёл с телефона и видит корзину, которую собрал на компьютере.',
+      form: { log: null, epics: [] },
+      soon: [ahead('16:26'), ahead('16:44')],
+    },
+  },
+  NewHot: {
+    ...timed(screen(track('you'), {}), busy),
+    create: {
+      kind: 'bug',
+      title: 'Заказ не оформляется, если скидка на товар 100%',
+      urgent: true,
+      form: { log: { path: '/work/shop/storage/logs/laravel.log', name: 'laravel.log', error: 'DivisionByZeroError в Checkout.php, строка 88', at: at('14:02') }, epics: [] },
+      soon: [ahead('14:21'), ahead('14:48')],
+    },
+  },
 }

@@ -21,6 +21,7 @@ use bdvr::settings::{self, Value};
 use bdvr::tab;
 use bdvr::tasks::{self, Door};
 use bdvr::watch::{self, Shared, TASKS, heard, see};
+use bdvr::{accept, exits};
 use bdvr::{clip, config, proc, rules, words, work};
 use jiff::Timestamp;
 use ratatui::DefaultTerminal;
@@ -248,6 +249,14 @@ impl App {
             Action::Retry { issue } => self.pass(&Demand::Retry { issue }, "передано очереди"),
             Action::Check { issue } => {
                 self.pass(&Demand::Check { issue }, "очередь проверит работу как есть, сессию не будит")
+            }
+            Action::Stronger { issue } => self.pass(&Demand::Stronger { issue }, "передано очереди"),
+            Action::Unmet { issue } => {
+                let (home, project) = (&self.claude.home, &self.claude.project);
+                let root = accept::root(home);
+                exits::drop_criterion(&root, project, &self.board, &self.tasks()?, &issue, None)?;
+                self.reread();
+                self.pass(&Demand::Retry { issue }, "критерий убран, остальные проверит очередь")
             }
             Action::Pause => self.pass(&Demand::Pause, "новых задач очередь не возьмёт, начатые доведёт до конца"),
             Action::Resume if self.board.running() => {

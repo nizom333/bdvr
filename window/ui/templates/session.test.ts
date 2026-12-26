@@ -193,3 +193,19 @@ test('конец программы и отказ открыть названы 
   await flushPromises()
   expect(page.find('.tty [role="alert"]').text()).toBe(ru.refusals.foreign_session('d85dcc7a'))
 })
+
+test('форма новой задачи закрывает сессию, а открытая сессия — форму', async () => {
+  const { page, panel, press, terminals } = await opened()
+  const mac = { code: 'KeyN', metaKey: true, ctrlKey: true }
+
+  await press('n', mac)
+
+  expect(page.find('.create').exists()).toBe(true)
+  expect(panel().exists()).toBe(false)
+  expect(terminals[0]!.closed).toBe(true)
+
+  await press('t', { code: 'KeyT', metaKey: true })
+
+  expect(panel().exists()).toBe(true)
+  expect(page.find('.create').exists()).toBe(false)
+})

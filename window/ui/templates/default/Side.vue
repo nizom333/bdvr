@@ -22,7 +22,7 @@ const { projects, path, view, words } = defineProps<{
   selected: string
   act: (what: Demand) => Promise<boolean>
 }>()
-defineEmits<{ pick: [path: string]; show: [tab: Tab]; select: [id: string] }>()
+defineEmits<{ pick: [path: string]; show: [tab: Tab]; select: [id: string]; create: [from: DOMRect] }>()
 
 const { width, compact, toggle, grab, pull, reset } = usePanel()
 
@@ -41,7 +41,7 @@ const tone = computed(() => {
       </button>
     </div>
     <ProjectPicker class="top" :projects="projects" :path="path" :label="words.project" :tone="tone" @pick="$emit('pick', $event)" />
-    <NewTask v-if="view" :words="words" :mac="mac" :add="(title) => act({ do: 'new', title })" @open="compact && toggle()" />
+    <NewTask v-if="view" :words="words" :mac="mac" @open="compact && toggle()" @create="$emit('create', $event)" />
     <div class="middle">
       <Nav v-if="view" :view="view" :words="words" :tab="tab" @show="$emit('show', $event)" />
       <NowSection v-if="view" :view="view" :words="words" :selected="selected" @select="$emit('select', $event)" />

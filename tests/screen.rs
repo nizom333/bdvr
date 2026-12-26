@@ -820,6 +820,30 @@ fn the_terminals_that_draw_round_signs_themselves_are_known() {
 }
 
 #[test]
+fn a_task_that_fails_its_check_offers_the_ways_out() {
+    let mut shot = shot();
+    let flaw = Flaw::Accept { what: "- повтор\nassert failed".into(), both: String::new() };
+    shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Check { flaw, repeated: false })];
+    shot.unmet = [("b".to_owned(), "повтор".to_owned())].into();
+    // Без сложности модель берётся у аккаунта: поднимать не с чего.
+    let task = json!([{"id": "b", "title": "Задача b", "status": "in_progress", "labels": ["complexity:medium"], "created_at": t(0)}]);
+    shot.forest = Some(Forest::new(serde_json::from_value(task).unwrap()));
+    let card = card(&shot, "b");
+    for said in [" E  Отдать модели", " U  Убрать критерий «повтор»"] {
+        assert!(card.contains(said), "{said}: {card}");
+    }
+    assert!(matches!(press(&mut on("b"), &shot, 'E'), Some(Action::Stronger { .. })));
+    // Критерий назад не вернуть: только вторым нажатием.
+    let mut ui = on("b");
+    assert_eq!(press(&mut ui, &shot, 'U'), None);
+    assert_eq!(press(&mut ui, &shot, 'U'), Some(Action::Unmet { issue: "b".into() }));
+    shot.unmet.clear();
+    assert_eq!(press(&mut on("b"), &shot, 'U'), None);
+    shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Ended)];
+    assert_eq!(press(&mut on("b"), &shot, 'E'), None, "задача не стоит на проверке");
+}
+
+#[test]
 fn keys_do_only_what_makes_sense() {
     let shot = shot();
     assert_eq!(press(&mut on("a"), &shot, 'o'), Some(Action::Open { session: "sa".into() }));

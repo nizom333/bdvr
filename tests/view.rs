@@ -8,11 +8,14 @@ use bdvr::flow::Flow;
 use bdvr::forecast::{Ahead, Took, What};
 use bdvr::forest::{Forest, Target};
 use bdvr::how::{self, How};
+use bdvr::model::Issue;
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::Shot;
 use bdvr::spans;
 use bdvr::spans::{Mark, Phase, Stage};
-use bdvr::view::{AskKind, By, Clock, Step, StepName, Unreleased, Version, View, Who, released_at, released_version};
+use bdvr::view::{
+    AskKind, By, Clock, Step, StepName, Unreleased, Version, View, Who, released_at, released_version, soon,
+};
 use bdvr::watch::{self, BoardWatch};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -198,9 +201,9 @@ fn the_queue_lists_its_tasks_in_order_with_their_steps() {
     let view = View::of(&epic, t(30));
 
     let said: Vec<_> = view.queue.iter().map(|r| (r.number.as_str(), r.step, r.words.as_str())).collect();
-    assert_eq!(said[0], ("e.1", Some(4), "сделана"));
-    assert_eq!((said[1].0, said[1].1), ("e.2", Some(2)));
-    assert_eq!(said[2], ("e.3", None, "ждёт e.2"));
+    assert_eq!(said[0], ("1", Some(4), "сделана"));
+    assert_eq!((said[1].0, said[1].1), ("2", Some(2)));
+    assert_eq!(said[2], ("3", None, "ждёт 2"));
     assert_eq!(said.len(), 3);
 }
 
@@ -515,6 +518,25 @@ fn the_forecast_goes_on_from_the_place_and_the_time_the_board_has() {
     );
     assert_eq!(forecast.end.map(|end| end.on(t(30))), Some(t(113)));
     assert_eq!(View::of(&Shot { running: false, ..shot }, t(30)).forecast, None);
+}
+
+#[test]
+fn a_task_not_written_yet_gets_its_time_from_the_same_forecast() {
+    let new = |parent: &str| Issue {
+        id: "new".into(),
+        parent: parent.into(),
+        acceptance_criteria: "- [ ] да".into(),
+        issue_type: "task".into(),
+        created_at: t(30),
+        ..Issue::default()
+    };
+    let (from, to) = soon(&shot(), new(""), t(30)).expect("очередь по проекту её возьмёт");
+
+    assert!(t(30) <= from.on(t(30)) && from.on(t(30)) < to.on(t(30)));
+    assert_eq!(soon(&Shot { running: false, ..shot() }, new(""), t(30)), None);
+    let mut other = shot();
+    other.queue.as_mut().unwrap().target = Target::Epic("a".into());
+    assert_eq!(soon(&other, new("g"), t(30)), None);
 }
 
 #[test]
@@ -910,4 +932,36 @@ fn the_card_lists_when_the_task_is_ready() {
     assert_eq!(criteria("a"), ["Возврат из карточки", "Двойного возврата нет", "Есть тест"]);
     assert_eq!(criteria("b"), ["Скидка 5%", "Копейки не теряются"]);
     assert!(criteria("c").is_empty());
+}
+
+#[test]
+fn inside_the_running_epic_numbers_lose_its_prefix_and_beside_other_epics_keep_it() {
+    let mut epic = shot();
+    let all = json!([
+        {"id": "s-work", "title": "Окно", "status": "open", "issue_type": "epic", "created_at": t(0)},
+        {"id": "s-work.1", "title": "Экран", "status": "in_progress", "created_at": t(0), "parent": "s-work"},
+        {"id": "s-work.2", "title": "Шкала", "status": "open", "created_at": t(0), "parent": "s-work"},
+        {"id": "s-core", "title": "Ядро", "status": "open", "issue_type": "epic", "created_at": t(0)},
+        {"id": "s-core.1", "title": "Снимок", "status": "open", "created_at": t(0), "parent": "s-core"},
+    ]);
+    epic.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    let mut q = Queue::new(Target::Epic("s-work".into()), t(0));
+    q.jobs.push(Job {
+        issue: "s-work.1".into(),
+        session: Some("sa".into()),
+        since: t(1),
+        stopped: false,
+        words: Words::GoOn,
+    });
+    epic.queue = Some(q);
+
+    let view = View::of(&epic, t(30)).about(&epic, "s-work.1", &[]);
+
+    let queued: Vec<_> = view.queue.iter().map(|r| r.number.as_str()).collect();
+    assert_eq!(queued, ["1", "2"]);
+    assert_eq!(view.card.as_ref().unwrap().number, "1");
+    let listed: Vec<_> = view.sections.iter().flat_map(|s| &s.rows).map(|r| r.number.as_str()).collect();
+    assert!(listed.contains(&"work.1") && listed.contains(&"core.1"), "{listed:?}");
+    let other = View::of(&epic, t(30)).about(&epic, "s-core.1", &[]);
+    assert_eq!(other.card.unwrap().number, "core.1");
 }

@@ -6,6 +6,7 @@ import type { Words } from '../../../words'
 import Tile from '../parts/Tile.vue'
 import { now } from '../now'
 import { Answered } from '../session/inject'
+import { choicesOf } from './choices'
 import Reply from './Reply.vue'
 import { useTell } from './tell'
 
@@ -37,13 +38,15 @@ const answer = (text: string) => send({ do: 'answer', issue: props.card.id, text
 const retry = () => send({ do: 'retry', issue: props.card.id, since: props.ask.since! })
 // Обе неудачи проверки выглядят одинаково, а кнопки у них разные: «ещё раз» не должно значить «согласен».
 const failed = computed(() => props.ask.kind === 'check' || props.ask.kind === 'consent')
+const choices = computed(() => choicesOf(props.ask, props.card.id, props.words, send))
+const auto = () => tell(() => props.tell({ do: 'auto', on: !props.ask.auto }))
 
 /** Цифра выбирает вариант, пока человек не пишет свой ответ. */
 function digit(e: KeyboardEvent) {
-  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || !props.ask.answers) return
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || busy.value) return
   if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return
-  const option = /^[1-9]$/.test(e.key) ? props.ask.options[Number(e.key) - 1] : undefined
-  if (option !== undefined) answer(option)
+  const choice = /^[1-9]$/.test(e.key) ? choices.value[Number(e.key) - 1] : undefined
+  if (choice && !choice.off) choice.pick()
 }
 
 onMounted(() => {
@@ -77,14 +80,17 @@ watch(key, () => {
       <button type="button" class="see" @click="emit('changes')">{{ words.seeChanges }}</button>
       <button type="button" class="land" :disabled="busy || !ask.retry" @click="retry">{{ busy ? words.sending : words.land }}</button>
     </p>
-    <Reply :key="`${ask.since} ${ask.title}`" :ask="ask" :words="words" :busy="busy" :answer="answer" />
+    <Reply :key="`${ask.since} ${ask.title}`" :ask="ask" :words="words" :busy="busy" :choices="choices" :answer="answer" />
     <button v-if="failed && ask.retry" type="button" class="see" :disabled="busy" @click="retry">
       {{ busy ? words.sending : ask.kind === 'consent' ? words.agree : words.again }}
     </button>
     <p v-if="trouble" role="alert">{{ trouble }}</p>
-    <p v-if="running" class="foot">
-      {{ failed ? words.othersGo : words.others }}
+    <p v-if="running || ask.auto !== null" class="foot">
+      <template v-if="running">{{ failed ? words.othersGo : words.others }}</template>
       <button v-if="ask.kind === 'question' && ask.answers" type="button" class="link" :disabled="busy" @click="answer(words.decideText)">{{ words.decide }}</button>
+      <button v-if="ask.auto !== null" type="button" class="link" :aria-pressed="ask.auto" :disabled="busy" @click="auto">
+        {{ ask.auto ? words.autoStrongerOn : words.autoStronger }}
+      </button>
     </p>
   </section>
 </template>

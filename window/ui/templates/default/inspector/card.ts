@@ -24,8 +24,8 @@ export function useCard(view: Readonly<Ref<View | undefined>>, selected: Readonl
       now.done.find((r) => r.id === id)
     if (!row) return null
     const old = seen.get(id)
-    // Строка снимка свежее виденной карточки; вопрос задачи, что больше не ждёт, уже закрыт.
-    return old ? { ...old, ...said(row, old), cached: true as const, ask: row.mark === 'yours' ? old.ask : null } : stub(row, now)
+    // Строка снимка свежее виденной карточки; вопрос задачи, что больше не ждёт или взята человеком, уже закрыт.
+    return old ? { ...old, ...said(row, old), cached: true as const, ask: row.mark === 'yours' && !row.mine ? old.ask : null } : stub(row, now)
   })
 }
 

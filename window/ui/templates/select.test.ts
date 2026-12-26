@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { templates } from '.'
-import type { Card, Core, View } from '../core'
+import type { Card, Core, Row, View } from '../core'
 import { demo } from '../demo/core'
 import { ru } from '../words'
 
@@ -46,7 +46,14 @@ function slow() {
       on(first)
     })
   const act = vi.spyOn(core, 'act')
-  return { core, act, cards, push: () => send({ ...view, card: cards[asked]! }) }
+  /** Человек взял задачу 3 себе: строка по-прежнему ждёт его, но вопроса в ней нет. */
+  const take = () => {
+    const mine = { since: '2026-12-24T14:20:00+05:00', folder: '/work/shop-3', passed: null, tail: '', flaw: null }
+    const own = (rows: Row[]) => rows.map((r) => (r.id === asked ? { ...r, mine } : r))
+    view = { ...view, queue: own(view.queue), sections: view.sections.map((x) => ({ ...x, rows: own(x.rows) })) }
+    send({ ...view, card: cards[other]! })
+  }
+  return { core, act, cards, take, push: () => send({ ...view, card: cards[asked]! }) }
 }
 
 async function opened(core: Core, props: Record<string, unknown> = {}) {
@@ -129,6 +136,20 @@ test('открытая раньше карточка видна целиком �
   expect(panel.querySelector('.you')).toBe(card)
   await press()
   expect(act).toHaveBeenCalledOnce()
+})
+
+test('задача, взятая себе, не показывает прежний вопрос по виденной карточке', async () => {
+  const { core, take } = slow()
+  const page = await opened(core)
+  await later()
+  await pick(page, other)
+  await later()
+  take()
+  await pick(page, asked)
+
+  const panel = page.find('.window > aside.card').element
+  expect(panel.textContent).toContain(own[1])
+  expect(panel.textContent).not.toContain(question)
 })
 
 test('вид «Сессия»: сразу про новую задачу, без чужого вопроса', async () => {

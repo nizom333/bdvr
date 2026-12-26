@@ -85,7 +85,7 @@ fn show(from: &Entity<State>, dark: Option<bool>, folder: Option<Folder>, cx: &m
         Some(None) => return,
         Some(Some(window)) => {
             let shown = window.update(cx, |first, window, cx| {
-                window.activate_window();
+                crate::parts::raise(window, cx);
                 first.check(cx);
             });
             if shown.is_ok() {
@@ -236,7 +236,7 @@ impl First {
         window.remove_window();
         cx.defer(move |cx| {
             let _ = main.update(cx, |_, window, cx| {
-                window.activate_window();
+                crate::parts::raise(window, cx);
                 commands::start(command, window, cx);
             });
         });

@@ -171,7 +171,13 @@ fn before_eyes(call: &Call, cx: &mut App) -> bool {
                 let root = root.read(cx);
                 let (layout, state) = (root.layout(), root.shared().state.read(cx));
                 let shown = layout.inspector > 0. || layout.over;
-                return shown && of(state) && state.room() == Room::Queue && state.picked() == Some(&call.issue);
+                // Показ пути и другой момент времени рисуют задачу не такой: вопроса на экране нет.
+                let real = state.tour().is_none() && state.seeing().is_none();
+                return shown
+                    && real
+                    && of(state)
+                    && state.room() == Room::Queue
+                    && state.picked() == Some(&call.issue);
             }
             let Ok(popped) = view.downcast::<Popped>() else { return false };
             let popped = popped.read(cx);

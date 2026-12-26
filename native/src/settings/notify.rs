@@ -98,13 +98,15 @@ impl Settings {
         let (own, place, program) = (self.command_of(row), self.place.clone(), self.call.program.clone());
         (self.call.sending, self.call.said) = (true, None);
         cx.notify();
-        let sent =
-            cx.background_spawn(async move { files::notify_test(&program, &place.home, &place.project, own, WHY) });
+        let at = place.clone();
+        let sent = cx.background_spawn(async move { files::notify_test(&program, &at.home, &at.project, own, WHY) });
         cx.spawn(async move |this, cx| {
             let sent = sent.await;
             let _ = this.update(cx, |this, cx| {
-                (this.call.sending, this.call.said) = (false, Some(sent));
-                cx.notify();
+                if this.place == place {
+                    (this.call.sending, this.call.said) = (false, Some(sent));
+                    cx.notify();
+                }
             });
         })
         .detach();

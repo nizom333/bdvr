@@ -89,8 +89,8 @@ pub(crate) fn front(project: Option<PathBuf>, after: impl FnOnce(&mut State) + '
 
 /// Главное окно с другим проектом сначала переходит в него.
 fn show(main: WindowHandle<Root>, project: Option<PathBuf>, after: impl FnOnce(&mut State) + 'static, cx: &mut App) {
-    let Ok(state) = main.update(cx, |root, window, _| {
-        window.activate_window();
+    let Ok(state) = main.update(cx, |root, window, cx| {
+        crate::parts::raise(window, cx);
         root.shared().state.clone()
     }) else {
         return;
@@ -148,7 +148,7 @@ fn open(from: &Entity<State>, id: String, kind: Kind, dark: Option<bool>, cx: &m
     match cx.default_global::<Windows>().open.get(&key).copied() {
         Some(None) => return,
         // Уже открытое выходит вперёд; закрытое на это не отзывается.
-        Some(Some(window)) if window.update(cx, |_, window, _| window.activate_window()).is_ok() => return,
+        Some(Some(window)) if window.update(cx, |_, window, cx| crate::parts::raise(window, cx)).is_ok() => return,
         _ => {}
     }
     cx.default_global::<Windows>().open.insert(key.clone(), None);

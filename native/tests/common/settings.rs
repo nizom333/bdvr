@@ -120,6 +120,25 @@ impl Pane {
         self.settle()
     }
 
+    /// Щелчок и тут же `then`: начатое щелчком в фоне ещё не сделано.
+    pub fn click_then(&mut self, name: &str, then: impl FnOnce(&mut gpui::Window, &mut gpui::App)) -> Result<()> {
+        let bounds = self.0.debug_bounds(name.to_owned().leak());
+        let Some(bounds) = bounds else { anyhow::bail!("нет «{name}»: {:?}", self.names()?) };
+        let position = bounds.center();
+        self.0.simulate_mouse_move(position, None, Modifiers::default());
+        self.0.update(|window, cx| {
+            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+            let down = gpui::MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            let up = gpui::MouseUpEvent { button, position, modifiers, click_count: 1 };
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+            then(window, cx);
+        });
+        // Окна могло не стать.
+        self.0.run_until_parked();
+        Ok(())
+    }
+
     /// Нажать на названном в доле `from` его ширины, провести до `to` и отпустить.
     pub fn drag(&mut self, name: &str, from: f32, to: f32) -> Result<()> {
         let bounds = self.0.debug_bounds(name.to_owned().leak()).context("нет того, что тащить")?;
@@ -254,6 +273,7 @@ impl App {
         let mut cx = VisualTestContext::from_window(window, &self.main.0.cx);
         cx.simulate_accessibility_activation();
         // Уход из поля окно замечает, только пока оно впереди.
+        #[expect(clippy::disallowed_methods)]
         cx.update(|window, _| window.activate_window());
         let mut pane = Pane(cx);
         pane.settle()?;

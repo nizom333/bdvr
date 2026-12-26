@@ -230,34 +230,48 @@ pub fn rewrite(
         bail!(skipped.join("; "));
     }
     let (files, _) = config::layers(home, project);
-    let old = was.map(|text| settings::layer(origin, text).0);
     // Слой проекта старше слоя человека.
     let mut after: Vec<Layer> = files.iter().filter(|l| l.origin() != origin).cloned().collect();
     after.insert(if shared { 0 } else { after.len() }, new.clone());
-    let mut weakened = Vec::new();
-    for entry in TABLE {
-        let had = old.as_ref().and_then(|l| settings::written(std::slice::from_ref(l), origin, entry));
-        let value = settings::written(std::slice::from_ref(&new), origin, entry);
-        if had == value {
-            continue;
-        }
+    for (entry, value) in changed(origin, was, now) {
         if entry.kind == Kind::Account
             && let Some(why) = settings::refusal(&after, entry, value.as_ref(), shared)
         {
             bail!(why);
         }
-        if settings::weakens(&files, origin, entry, value) {
-            weakened.push(entry.key);
-        }
     }
+    let weakened = weakened(home, project, shared, was, now);
     if !sure && !weakened.is_empty() {
         return Ok(weakened);
     }
+    // Об ослаблении спрошено выше.
+    #[expect(clippy::disallowed_methods)]
     put(home, project, shared, was, now)?;
     Ok(Vec::new())
 }
 
-/// Пишет файл настроек как есть, без проверки текста: так его возвращают после сброса и отмены.
+/// Ключи, которые в тексте `now` заданы не так, как в `was`, и новые значения.
+fn changed(origin: Origin, was: Option<&str>, now: &str) -> Vec<(&'static settings::Entry, Option<Value>)> {
+    let read = |text: &str| settings::layer(origin, text).0;
+    let (old, new) = (was.map(read), read(now));
+    let value = |layer: &Layer, entry| settings::written(std::slice::from_ref(layer), origin, entry);
+    let all = TABLE.iter().map(|entry| (entry, value(&new, entry)));
+    all.filter(|(entry, new)| old.as_ref().and_then(|old| value(old, entry)) != *new).collect()
+}
+
+/// Какие проверки ослабит замена текста `was` на `now` в этом файле: без согласия человека так не пишут.
+pub fn weakened(home: &Path, project: &Path, shared: bool, was: Option<&str>, now: &str) -> Vec<&'static str> {
+    let origin = if shared { Origin::Project } else { Origin::Person };
+    let (files, _) = config::layers(home, project);
+    let weaker = changed(origin, was, now).into_iter();
+    weaker
+        .filter(|(entry, value)| settings::weakens(&files, origin, entry, value.clone()))
+        .map(|(e, _)| e.key)
+        .collect()
+}
+
+/// Пишет файл настроек как есть, без проверки текста и без вопроса об ослаблении проверок (см. `weakened`):
+/// так его возвращают после сброса и отмены.
 pub fn put(home: &Path, project: &Path, shared: bool, was: Option<&str>, now: &str) -> Result<()> {
     let origin = if shared { Origin::Project } else { Origin::Person };
     let entry = settings::find(tasks::KEY).map_err(|why| anyhow!(why))?;

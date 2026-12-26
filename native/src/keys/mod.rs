@@ -62,7 +62,7 @@ fn show(dark: Option<bool>, cx: &mut App) {
     let opened = cx.default_global::<Opened>().window;
     match opened {
         Some(None) => return,
-        Some(Some(window)) if window.update(cx, |_, window, _| window.activate_window()).is_ok() => return,
+        Some(Some(window)) if window.update(cx, |_, window, cx| crate::parts::raise(window, cx)).is_ok() => return,
         _ => {}
     }
     cx.default_global::<Opened>().window = Some(None);

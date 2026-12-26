@@ -241,7 +241,7 @@ fn show(from: &Entity<State>, dark: Option<bool>, sections: &'static [Section], 
             let shown = window.update(cx, |settings, window, cx| {
                 settings.follow(from, cx);
                 land(settings, cx);
-                window.activate_window();
+                crate::parts::raise(window, cx);
             });
             if shown.is_ok() {
                 return;

@@ -2,6 +2,7 @@
 mod common;
 
 use anyhow::{Context as _, Result, ensure};
+use bdvr_native::commands;
 use bdvr_native::parts::{Icon, Own, own};
 use bdvr_native::settings::{Control, Group, Row, Section, Side, View, When};
 use common::settings::{App, Home, Pane};
@@ -524,5 +525,89 @@ fn a_setting_is_found_changed_and_taken_back_without_the_mouse() -> Result<()> {
     pane.key("escape")?;
     ensure!(app.window().is_none(), "Esc закрывает");
     assert_eq!(app.main.focused()?, before);
+    Ok(())
+}
+
+/// Набирает файл настроек заново в разделе «Файл» и сохраняет.
+fn retype(pane: &mut Pane, text: &str) -> Result<()> {
+    pane.click("Править")?;
+    pane.key("cmd-a")?;
+    pane.type_text(text)?;
+    pane.key("cmd-enter")
+}
+
+#[test]
+fn undo_of_a_whole_file_does_not_weaken_the_checks() -> Result<()> {
+    let (off, on) = (r#"{"review": {"enabled": false}}"#, r#"{"review": {"enabled": true}}"#);
+    let mut app = App::new("file-weaker", off)?;
+    app.main.update(commands::install);
+    app.main.key("cmd-,")?;
+    let mut pane = app.settings()?;
+    pane.click("Файл")?;
+    pane.wait(1000)?;
+    retype(&mut pane, on)?;
+    assert_eq!(app.person("review.enabled")?, true);
+    pane.key("cmd-w")?;
+    app.main.key("cmd-z")?;
+    app.main.settle()?;
+    assert_eq!(app.person("review.enabled")?, true, "отмена выключила бы ревью без вопроса");
+    let state = app.state();
+    let said = app.main.update(|cx| state.read(cx).refused().map(str::to_owned));
+    ensure!(said.as_deref().is_some_and(|why| why.contains("ослабит проверки")), "{said:?}");
+
+    // Повтор той же правки, что выключала с согласия, тоже спрашивать некому.
+    app.main.key("cmd-,")?;
+    let mut pane = app.settings()?;
+    pane.click("Файл")?;
+    pane.wait(1000)?;
+    retype(&mut pane, off)?;
+    pane.click("Всё равно сохранить")?;
+    assert_eq!(app.person("review.enabled")?, false);
+    pane.key("cmd-z")?;
+    pane.settle()?;
+    assert_eq!(app.person("review.enabled")?, true, "отмена, что усиливает, проходит");
+    pane.key("cmd-shift-z")?;
+    pane.settle()?;
+    assert_eq!(app.person("review.enabled")?, true);
+    Ok(())
+}
+
+#[test]
+fn a_window_setting_taken_back_or_written_late_acts_without_the_settings_window() -> Result<()> {
+    let mut app = App::new("window-undo", "{}")?;
+    app.main.update(commands::install);
+    let open = |app: &mut App, section: &str| -> Result<Pane> {
+        app.main.key("cmd-,")?;
+        let mut pane = app.settings()?;
+        pane.click(section)?;
+        pane.wait(1000)?;
+        Ok(pane)
+    };
+    // Переключатель.
+    let mut pane = open(&mut app, "Окно")?;
+    pane.click("Тема: тёмная")?;
+    pane.key("cmd-w")?;
+    app.main.key("cmd-z")?;
+    app.main.settle()?;
+    assert_eq!(own().dark, None, "отмена действует");
+    app.main.key("cmd-shift-z")?;
+    app.main.settle()?;
+    assert_eq!(own().dark, Some(true), "и повтор");
+
+    // Запись, что кончилась уже без окна настроек.
+    let mut pane = open(&mut app, "Окно")?;
+    pane.click_then("Тема: светлая", |window, _| window.remove_window())?;
+    app.main.settle()?;
+    ensure!(app.window().is_none());
+    assert_eq!(own().dark, Some(false));
+
+    // Файл целиком.
+    let mut pane = open(&mut app, "Файл")?;
+    retype(&mut pane, r#"{"window": {"theme": "dark"}}"#)?;
+    assert_eq!(own().dark, Some(true));
+    pane.key("cmd-w")?;
+    app.main.key("cmd-z")?;
+    app.main.settle()?;
+    assert_eq!(own().dark, Some(false));
     Ok(())
 }

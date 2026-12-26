@@ -74,6 +74,8 @@ pub fn call(cx: &mut App) {
         return;
     }
     if let Some(open) = window(cx) {
+        // Панель берёт клавиатуру, не выводя вперёд саму программу.
+        #[expect(clippy::disallowed_methods)]
         let _ = open.update(cx, |_, window, _| window.activate_window());
         return;
     }

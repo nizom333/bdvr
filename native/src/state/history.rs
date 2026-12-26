@@ -57,6 +57,7 @@ impl State {
     }
 
     pub fn back(&mut self) {
+        self.end_tour();
         let here = self.spot();
         if let Some(spot) = self.take(true) {
             self.history.forward.push(here);
@@ -65,6 +66,7 @@ impl State {
     }
 
     pub fn forward(&mut self) {
+        self.end_tour();
         let here = self.spot();
         if let Some(spot) = self.take(false) {
             self.history.back.push(here);

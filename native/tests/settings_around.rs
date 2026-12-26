@@ -1,7 +1,8 @@
 //! «Уведомления», «Терминал» и «Уборка»: проверочное уведомление, новая клавиша и расписания.
 mod common;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
+use bdvr_native::state::Place;
 use common::settings::{App, Pane};
 use serde_json::{Value, json};
 
@@ -111,5 +112,72 @@ fn schedules_and_keeping_are_set_with_the_buttons() -> Result<()> {
     ensure!(says(&mut pane, "Искать плохие места в коде, каждый эпик")?, "{:?}", pane.names()?);
     let place = app.home.place();
     assert_eq!(bdvr_desk::settings::facts(&place.home, &place.project).every, Some([1, 0]));
+    Ok(())
+}
+
+/// Главное окно переходит в соседний проект; окно настроек идёт за ним.
+fn elsewhere(app: &mut App) -> Result<impl FnOnce(&mut gpui::Window, &mut gpui::App) + use<>> {
+    let other = Place { project: app.home.0.join("other"), ..app.home.place() };
+    std::fs::create_dir_all(&other.project)?;
+    let state = app.state();
+    Ok(move |_: &mut gpui::Window, cx: &mut gpui::App| {
+        state.update(cx, |state, cx| {
+            state.moved(std::sync::mpsc::channel().0, other);
+            cx.notify();
+        })
+    })
+}
+
+/// Папку проекта подменяет файл: ни одна программа в ней уже не запустится, и платного не случится.
+fn broken(app: &App) -> Result<()> {
+    let project = app.home.place().project;
+    std::fs::remove_dir_all(&project)?;
+    std::fs::write(project, "")?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_about_the_former_project_is_not_said_in_the_new_one() -> Result<()> {
+    // Замер: отказ остался бы в разделе соседнего проекта.
+    let mut app = App::new("late-measure", "{}")?;
+    let mut pane = opened(&mut app, "Сессия")?;
+    broken(&app)?;
+    let button = pane.names()?.into_iter().find(|n| n.starts_with("Замерить")).context("нет замера")?;
+    let switch = elsewhere(&mut app)?;
+    let said = pane.click_then(&button, switch).and_then(|()| pane.settle()).and_then(|()| pane.names())?;
+    ensure!(!said.iter().any(|n| n.contains("не запуск") || n.contains("ot a directory")), "{said:?}");
+
+    // Проверочное уведомление.
+    let mut app = App::new("late-notify", r#"{"queue": {"call_command": "/nowhere/call"}}"#)?;
+    let mut pane = opened(&mut app, "Уведомления")?;
+    let window = app.window().context("окно настроек")?;
+    app.main.update(|cx| window.update(cx, |this, _, cx| this.notify_with("/nowhere/system".into(), cx)))?;
+    let switch = elsewhere(&mut app)?;
+    pane.click_then("Прислать проверочное", switch)?;
+    pane.settle()?;
+    ensure!(!says(&mut pane, "Не отправлено")? && !says(&mut pane, "Отправлено.")?, "{:?}", pane.names()?);
+
+    // Починка из проверки проекта.
+    let mut app = App::new("late-cure", "{}")?;
+    let mut pane = opened(&mut app, "Проект")?;
+    pane.wait(1000)?;
+    let place = pane.names()?.into_iter().find(|n| n.starts_with("Поставить: ")).context("ставить нечего")?;
+    std::fs::write(app.home.0.join("shop/.claude"), "")?;
+    let switch = elsewhere(&mut app)?;
+    pane.click_then(&place, switch)?;
+    pane.settle()?;
+    ensure!(!says(&mut pane, "ot a directory")? && !says(&mut pane, "File exists")?, "{:?}", pane.names()?);
+
+    // Платная сессия.
+    let mut app = App::new("late-session", "{}")?;
+    let mut pane = opened(&mut app, "Проект")?;
+    pane.wait(1000)?;
+    pane.click("Исправить всё одной сессией, до $3")?;
+    broken(&app)?;
+    let switch = elsewhere(&mut app)?;
+    pane.click_then("Запустить", switch)?;
+    pane.settle()?;
+    ensure!(!says(&mut pane, "не запуст")? && !says(&mut pane, "исправлять нечего")?, "{:?}", pane.names()?);
     Ok(())
 }

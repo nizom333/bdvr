@@ -509,3 +509,40 @@ fn a_taken_shortcut_is_said_once() -> Result<()> {
     assert!(!said(&mut again));
     Ok(())
 }
+
+#[test]
+fn a_window_asked_for_from_outside_comes_with_the_program() -> Result<()> {
+    let home = Home::new("mac-front", "{}")?;
+    let shop = home.place().project;
+    let (mut desk, ..) = heard(&home, "{}", Some(true), |_| true)?;
+    let fronted = Rc::new(std::cell::Cell::new(0));
+    let count = fronted.clone();
+    desk.update(|cx| parts::front_by(move |_| count.set(count.get() + 1), cx));
+    for (deed, times) in [(Deed::Open, 1), (Deed::Show { project: shop, issue: Some("shop-pay.3".into()) }, 2)] {
+        desk.update(|cx| mac::act(deed, cx));
+        desk.settle()?;
+        assert_eq!(fronted.get(), times);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_question_behind_the_path_show_is_told_and_opening_the_task_ends_the_show() -> Result<()> {
+    let home = Home::new("mac-tour", "{}")?;
+    let shop = home.place().project;
+    let (mut desk, _, _, told) = heard(&home, "{}", Some(true), |_| true)?;
+    know(&mut desk, vec![asking(&home, Vec::new())])?;
+    let state = desk.shared()?.state;
+    desk.activate()?;
+    desk.update(|cx| state.update(cx, |state, _| state.start_tour(false)));
+    let toured = desk.update(|cx| state.read(cx).tour().map(|t| t.id.clone())).context("показ не начался")?;
+    let asked = Wait { issue: toured.clone(), ..wait("3", fresh(&["Сразу"])) };
+    know(&mut desk, vec![asking(&home, vec![asked])])?;
+    assert_eq!(told.borrow().len(), 1, "на экране показ, а не вопрос: {:?}", told.borrow());
+
+    desk.update(|cx| mac::act(Deed::Show { project: shop, issue: Some(toured.clone()) }, cx));
+    desk.settle()?;
+    assert!(desk.update(|cx| state.read(cx).tour().is_none()), "показ кончился");
+    assert_eq!(desk.picked()?, Some(toured));
+    Ok(())
+}

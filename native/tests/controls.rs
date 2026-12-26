@@ -86,6 +86,8 @@ impl Page {
                 .detach();
                 Bench { shared, line, note, focus: cx.focus_handle(), seen: shown }
             });
+            // Тесту нужно только окно впереди.
+            #[expect(clippy::disallowed_methods)]
             window.activate_window();
             window.focus(&bench.read(cx).focus.clone(), cx);
             bench

@@ -204,11 +204,14 @@ impl Settings {
             let (at, asked) = (place.clone(), value.clone());
             let done =
                 cx.background_spawn(async move { files::set(&at.home, &at.project, key, asked, project, sure) }).await;
-            if done.is_ok() {
+            if let Ok(files) = &done {
                 let set = |value| vec![Do::Set { key, value, project }];
                 let step = Step { title: setting(row.title), back: set(was), again: set(value.clone()) };
-                // И когда окно уже закрыли: набранное записывается последним.
-                cx.update(|cx| undo::done(&place.project, step, cx));
+                // И когда окно уже закрыли: набранное записывается последним и действует сразу.
+                cx.update(|cx| {
+                    crate::parts::wear(&files.layers, cx);
+                    undo::done(&place.project, step, cx);
+                });
             }
             let _ = this.update(cx, |this, cx| {
                 this.hopes.retain(|h| h.turn != turn);

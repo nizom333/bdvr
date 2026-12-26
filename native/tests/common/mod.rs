@@ -598,6 +598,8 @@ impl Desk {
 impl Desk {
     /// Окно впереди остальных: без этого в нём ничего не движется.
     pub fn activate(&mut self) -> Result<()> {
+        // Тесту нужно только окно впереди.
+        #[expect(clippy::disallowed_methods)]
         self.cx.update_window(self.window.into(), |_, window, _| window.activate_window())?;
         self.settle()
     }

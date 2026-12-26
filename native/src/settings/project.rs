@@ -84,13 +84,16 @@ impl Settings {
     }
 
     fn cured(&mut self, how: Cure, cx: &mut Context<Self>) {
-        let at = self.place.project.clone();
+        let place = self.place.clone();
+        let at = place.project.clone();
         let done = cx.background_spawn(async move { project::apply(&at, how) });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             let _ = this.update(cx, |this, cx| {
-                this.ready.said = done.err();
-                this.reread_project(cx);
+                if this.place == place {
+                    this.ready.said = done.err();
+                    this.reread_project(cx);
+                }
                 cx.notify();
             });
         })
@@ -99,13 +102,19 @@ impl Settings {
 
     fn start_session(&mut self, only: Option<String>, cx: &mut Context<Self>) {
         let place = self.place.clone();
-        let done = cx.background_spawn(async move { project::fix(&place.home, &place.project, only.as_deref()) });
+        let done = cx.background_spawn({
+            let place = place.clone();
+            async move { project::fix(&place.home, &place.project, only.as_deref()) }
+        });
         self.ready.said = Some(words::FIXING.into());
         cx.spawn(async move |this, cx| {
             let done = done.await;
             let _ = this.update(cx, |this, cx| {
-                this.ready.said = Some(done.map_or_else(|why| why, |said| words::fixed(&said)));
-                this.reread_project(cx);
+                // Сессия шла по прежнему проекту, а в новом лишь освободилась кнопка.
+                if this.place == place {
+                    this.ready.said = Some(done.map_or_else(|why| why, |said| words::fixed(&said)));
+                    this.reread_project(cx);
+                }
                 cx.notify();
             });
         })

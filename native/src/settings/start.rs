@@ -129,13 +129,19 @@ impl Settings {
     fn measure(&mut self, cx: &mut Context<Self>) {
         let place = self.place.clone();
         self.measure_said = None;
-        let done = cx.background_spawn(async move { files::measure(&place.home, &place.project) });
+        let done = cx.background_spawn({
+            let place = place.clone();
+            async move { files::measure(&place.home, &place.project) }
+        });
         // Отсоединена: закрытое окно не должно бросать оплаченное.
         cx.spawn(async move |this, cx| {
             let done = done.await;
             let _ = this.update(cx, |this, cx| {
-                this.measure_said = done.err();
-                this.reread_facts(cx);
+                // Пока замеряли, проект могли сменить: ответ не о нём, а кнопка снова свободна.
+                if this.place == place {
+                    this.measure_said = done.err();
+                    this.reread_facts(cx);
+                }
                 cx.notify();
             });
         })

@@ -116,7 +116,10 @@ impl Settings {
     fn reset_file(&mut self, cx: &mut Context<Self>) {
         let Some(Ask::Reset { was, now, shared, .. }) = self.file.ask.take() else { return };
         self.write_file(words::FILE_RESET, shared, cx, move |home, project| {
-            prefs::put(home, project, shared, Some(&was), &now).map_err(|why| format!("{why:#}"))?;
+            // Что пропадёт, человек прочёл и согласился.
+            #[expect(clippy::disallowed_methods)]
+            let put = prefs::put(home, project, shared, Some(&was), &now);
+            put.map_err(|why| format!("{why:#}"))?;
             Ok(Written { change: Some((was, now)), ..Written::default() })
         });
     }
@@ -147,12 +150,20 @@ impl Settings {
         self.turn_of_write += 1;
         cx.spawn(async move |this, cx| {
             let at = place.clone();
-            let made = cx.background_spawn(async move { job(&at.home, &at.project) }).await;
+            let (made, layers) = cx
+                .background_spawn(async move {
+                    let made = job(&at.home, &at.project);
+                    (made, config::layers(&at.home, &at.project).0)
+                })
+                .await;
             if let Ok(Written { change: Some((was, now)), .. }) = &made {
                 let put = |from: &String, to: &String| vec![Do::File { shared, from: from.clone(), to: to.clone() }];
                 let step = Step { title: title.into(), back: put(now, was), again: put(was, now) };
-                // И когда окно уже закрыли: записанное отменяется.
-                cx.update(|cx| undo::done(&place.project, step, cx));
+                // И когда окно уже закрыли: записанное действует и отменяется.
+                cx.update(|cx| {
+                    crate::parts::wear(&layers, cx);
+                    undo::done(&place.project, step, cx);
+                });
             }
             let _ = this.update(cx, |this, cx| {
                 if this.place != place {

@@ -120,7 +120,13 @@ fn perform(home: &Path, project: &Path, one: Do) -> Result<(), Refused> {
     match one {
         Do::Act(act) => act::perform(home, project, act).map_err(|e| (None, crate::words::refusal(&e))),
         Do::File { shared, from, to } => {
-            bdvr::prefs::put(home, project, shared, Some(&from), &to).map_err(|why| (None, format!("{why:#}")))
+            if !bdvr::prefs::weakened(home, project, shared, Some(&from), &to).is_empty() {
+                return Err((None, words::WEAKENS.into()));
+            }
+            // Ослабление проверено строкой выше.
+            #[expect(clippy::disallowed_methods)]
+            let put = bdvr::prefs::put(home, project, shared, Some(&from), &to);
+            put.map_err(|why| (None, format!("{why:#}")))
         }
         // Ослабить проверки можно только с согласия, а его спрашивает окно настроек.
         Do::Set { key, value, project: shared } => match files::set(home, project, key, value, shared, false) {
@@ -141,13 +147,19 @@ pub(crate) fn step(place: Place, again: bool, asked: AnyWindowHandle, cx: &mut A
     let doing = if again { step.again.clone() } else { step.back.clone() };
     let at = place.clone();
     let made = cx.background_spawn(async move {
+        let wrote = doing.iter().any(|one| !matches!(one, Do::Act(_)));
         // Делается всё, что можно: отказ на одной задаче не бросает остальные.
         let made: Vec<_> = doing.into_iter().map(|one| perform(&at.home, &at.project, one)).collect();
-        made.into_iter().collect::<Result<(), Refused>>()
+        let layers = wrote.then(|| bdvr::config::layers(&at.home, &at.project).0);
+        (made.into_iter().collect::<Result<(), Refused>>(), layers)
     });
     cx.spawn(async move |cx| {
-        let made = made.await;
+        let (made, layers) = made.await;
         cx.update(|cx| {
+            // Окна настроек может не быть: выбор окна берётся из файлов здесь.
+            if let Some(layers) = layers {
+                crate::parts::wear(&layers, cx);
+            }
             let trail = cx.default_global::<Trails>().0.entry(place.project.clone()).or_default();
             trail.busy = false;
             // Отказанное не возвращается в список: мир уже другой, и второй раз откажут так же.

@@ -1,1 +1,5 @@
 allow-unwrap-in-tests = true
+disallowed-methods = [
+    { path = "gpui::Window::activate_window", reason = "окно останется позади чужой программы: берите `parts::raise(window, cx)`" },
+    { path = "bdvr::prefs::put", reason = "пишет, не спросив об ослаблении проверок: берите `prefs::rewrite` или сначала `prefs::weakened`" },
+]

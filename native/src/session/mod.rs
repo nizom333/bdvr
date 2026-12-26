@@ -11,7 +11,6 @@ mod terminal;
 mod words;
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 use bdvr::view::Card;
@@ -29,13 +28,13 @@ use crate::theme::{Theme, radius, size, tty};
 /// Что экран просит у окна: лист «Изменения» живёт у инспектора.
 pub enum Asked {
     Changes(Point<Pixels>),
+    Popin,
 }
 
 pub struct Session {
     shared: Shared,
     full: bool,
-    /// Вместо `claude attach` проекта — у тестов и снимков.
-    source: Option<Arc<dyn Source>>,
+    windowed: bool,
     open: Option<(String, Entity<Terminal>)>,
     line: Entity<Input>,
     /// На какие вопросы отсюда уже ответили.
@@ -74,7 +73,7 @@ impl Session {
         Self {
             shared,
             full: false,
-            source: None,
+            windowed: false,
             open: None,
             line,
             told: HashSet::new(),
@@ -86,8 +85,9 @@ impl Session {
         }
     }
 
-    pub fn run_by(&mut self, source: Arc<dyn Source>) {
-        self.source = Some(source);
+    /// Терминал отдельным окном.
+    pub(crate) fn windowed(shared: Shared, cx: &mut Context<Self>) -> Self {
+        Self { windowed: true, ..Self::new(shared, cx) }
     }
 
     pub fn terminal(&self) -> Option<Entity<Terminal>> {
@@ -136,9 +136,7 @@ impl Session {
             }
             self.refused = None;
             if let Some(session) = want {
-                let state = self.shared.state.read(cx);
-                let source =
-                    self.source.clone().or_else(|| state.place().cloned().map(|p| Arc::new(p) as Arc<dyn Source>));
+                let source = self.shared.state.read(cx).terminals();
                 let terminal = cx.new(|cx| Terminal::new(session.clone(), source, cx));
                 let full = self.full;
                 terminal.update(cx, |t, _| t.full = full);
@@ -278,6 +276,9 @@ impl Render for Session {
         {
             let focus = terminal.read(cx).focus().clone();
             window.focus(&focus, cx);
+        }
+        if self.windowed {
+            return div().size_full().flex().flex_col().child(self.panel(c, cx));
         }
         let top = (!self.full).then(|| crate::top::row(&self.shared, c, self.room, cx));
         let list = (!self.full).then(|| self.list(c, cx));

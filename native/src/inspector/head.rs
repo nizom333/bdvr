@@ -9,7 +9,8 @@ use gpui::{canvas, div, px};
 use super::{Inspector, Resized, Seen, mode, words};
 use crate::parts::menu::{Item, menu};
 use crate::parts::popup::Place;
-use crate::parts::{Button, Icon, icon};
+use crate::parts::{Button, Icon, icon, tone_of};
+use crate::popped::Kind;
 
 impl Inspector {
     pub(super) fn header(&self, seen: &Seen, cx: &mut Context<Self>) -> Div {
@@ -44,6 +45,7 @@ impl Inspector {
                     .child(div().flex_1().min_w_0().truncate().text_color(c.dim).child(about))
                     .when(row.risky, |d| d.child(mark(Icon::Money, words::MONEY)))
                     .children(level.map(|(glyph, name)| mark(glyph, name)))
+                    .children(self.popout(seen, cx))
                     .children(self.more(seen, cx))
                     .child(
                         Button::new("hide", &self.shared, "")
@@ -60,6 +62,18 @@ impl Inspector {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(row.title.clone()),
             )
+    }
+
+    /// «Отдельное окно» задачи очереди.
+    fn popout(&self, seen: &Seen, cx: &mut Context<Self>) -> Option<Button> {
+        let id = seen.row.id.clone();
+        let state = self.shared.state.clone();
+        let button = Button::new("popout", &self.shared, "").icon(Icon::Win).name(crate::words::POPOUT).small();
+        self.shared
+            .state
+            .read(cx)
+            .queued(&id)
+            .then(|| button.on_click(move |_, _, cx| state.update(cx, |state, cx| state.popout(&id, Kind::Task, cx))))
     }
 
     /// Меню задачи с сессией: то, чему не нашлось места в кнопках.
@@ -88,10 +102,16 @@ impl Inspector {
         Some(
             div()
                 .flex()
+                .items_center()
                 .gap(px(8.))
                 .px(px(5.))
                 .text_color(seen.c.dim)
-                .child(div().flex_1().min_w_0().child(words))
+                // В окне задачи нет списка рядом: цвет дела стоит здесь.
+                .children(self.aside.then(|| {
+                    let color = seen.c.cube(tone_of(&seen.row)).0;
+                    div().flex_none().size(px(8.)).rounded(px(2.5)).bg(color)
+                }))
+                .child(div().flex_1().min_w_0().when(self.aside, |d| d.text_color(seen.c.ink)).child(words))
                 .children(step.map(|s| div().flex_none().child(s))),
         )
     }

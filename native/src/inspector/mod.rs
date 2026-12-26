@@ -1,4 +1,5 @@
 //! Инспектор: всё о выбранной задаче и ответ агенту.
+mod aside;
 mod ask;
 mod facts;
 mod head;
@@ -7,6 +8,7 @@ mod land;
 mod mine;
 mod mode;
 mod note;
+mod open;
 mod panel;
 mod plan;
 mod sheet;
@@ -14,7 +16,7 @@ mod tell;
 mod term;
 mod words;
 
-pub(crate) use words::MODES;
+pub(crate) use words::{MODES, SENT};
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,7 +27,7 @@ use jiff::Timestamp;
 
 use crate::parts::motion::{E, INSPECTOR, QUESTION, Tween};
 use crate::parts::{Input, Part, Scroll, Shared};
-use crate::theme::{Theme, radius, size};
+use crate::theme::Theme;
 
 use note::{note, white};
 pub use panel::{MARGIN, MAX, MIN, Panel, WIDE, WIDTH};
@@ -84,6 +86,7 @@ pub struct Inspector {
     /// Вопрос, что раскрывается, и задача под ним.
     opened: (String, Option<String>),
     grow: Tween,
+    aside: bool,
 }
 
 impl EventEmitter<Resized> for Inspector {}
@@ -131,6 +134,7 @@ impl Inspector {
             report: None,
             opened: (String::new(), None),
             grow: Tween::new(1., QUESTION, E),
+            aside: false,
         }
     }
 
@@ -230,6 +234,9 @@ impl Render for Inspector {
             self.slide.aim(0., now, still);
         }
         let slide = self.slide.frame(window, cx);
+        if self.aside {
+            return self.column(c, cx);
+        }
         let Some(seen) = self.seen(c, cx) else {
             let Some(land) = self.shared.state.read(cx).land().cloned() else { return div() };
             let body = self.land(c, &land, cx);
@@ -276,24 +283,5 @@ impl Render for Inspector {
             .children(self.changed(&seen, cx))
             .children(self.feed(&seen));
         self.framed(id, c, slide, body, cx)
-    }
-}
-
-impl Inspector {
-    /// Панель с прокруткой и краем вокруг того, что в ней показано.
-    fn framed(&mut self, id: String, c: Theme, slide: f32, body: Div, cx: &mut Context<Self>) -> Div {
-        let scroll = self.scrolls.entry(id).or_default();
-        let panel = div()
-            .id("inspector-panel")
-            .aria_label(words::NAME)
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .rounded(px(radius::PANEL))
-            .bg(c.side)
-            .line_height(px(size::LINE))
-            .child(scroll.area("inspector", &c, body))
-            .child(self.edge(cx));
-        div().size_full().pr(px(MARGIN)).py(px(MARGIN)).when(slide > 0., |d| d.relative().left(px(slide))).child(panel)
     }
 }

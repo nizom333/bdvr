@@ -177,6 +177,7 @@ impl Tasks {
         let click = cx.listener(move |tasks: &mut Self, e: &ClickEvent, _, cx| {
             if !std::mem::take(&mut tasks.dragged) {
                 tasks.click_card(&of, &id, e.modifiers(), cx);
+                tasks.shared.state.update(cx, |state, cx| state.clicked(&id, e, cx));
             }
         });
         let (of, id, at) = (column.key.clone(), row.id.clone(), slot.clone());

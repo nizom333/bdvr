@@ -19,6 +19,7 @@ mod queue;
 mod room;
 mod seen;
 mod starting;
+mod windows;
 mod writing;
 
 pub use diffs::Diffs;
@@ -112,6 +113,10 @@ pub struct State {
     starting: Starting,
     /// Изменения не из git проекта, а готовые.
     diffs: Option<std::sync::Arc<dyn Diffs>>,
+    /// Отдельное окно: выбранная задача не меняется.
+    pinned: bool,
+    /// Терминалы не из проекта, а свои.
+    terminals: Option<std::sync::Arc<dyn crate::session::Source>>,
 }
 
 impl EventEmitter<Switch> for State {}
@@ -340,7 +345,7 @@ impl State {
     /// Новый снимок. Выбор остаётся; пропала задача — выбирается та, что ждёт человека, идёт или готова.
     pub fn show(&mut self, view: View) {
         // Выбранную на «Начать» снимок идущей очереди не сбивает.
-        let lost = self.picked.as_ref().is_none_or(|id| !there(&view, id) && !self.previewed(id));
+        let lost = !self.pinned && self.picked.as_ref().is_none_or(|id| !there(&view, id) && !self.previewed(id));
         if let Some(id) = lost.then(|| first(&view)).flatten() {
             self.look(id);
         }

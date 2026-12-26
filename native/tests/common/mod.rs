@@ -20,6 +20,7 @@ use bdvr_native::app::{Layout, Live, Options, Root};
 use bdvr_native::create;
 use bdvr_native::list::List;
 use bdvr_native::parts::Shared;
+use bdvr_native::popped::{self, Popped};
 use bdvr_native::scheme::Scheme;
 use bdvr_native::session::{Session, Source};
 use bdvr_native::state::{Diffs, Foretell, Pane, Place, Room};
@@ -63,6 +64,11 @@ pub struct Screen {
     /// Образец «Сессия»: рядом со списком (`split`) или во весь экран (`full`).
     #[serde(default)]
     pub session: Option<String>,
+    /// Чью задачу образец показывает отдельным окном; `task` — окно задачи, а не сессии.
+    #[serde(default)]
+    pub popped: Option<String>,
+    #[serde(default)]
+    pub task: bool,
     /// Образец снят с открытым листом.
     #[serde(default)]
     pub reading: bool,
@@ -286,18 +292,47 @@ impl Desk {
     pub fn settle(&mut self) -> Result<()> {
         for _ in 0..3 {
             self.cx.run_until_parked();
-            let took = self.cx.update_window(self.window.into(), |_, window, cx| {
+            self.draw_popped()?;
+            // Главное окно могли закрыть: отдельные живут без него.
+            let window = self.window;
+            if !self.cx.update(|cx| cx.windows().contains(&window.into())) {
+                continue;
+            }
+            let took = self.cx.update_window(window.into(), |_, window, cx| {
                 window.refresh();
                 let started = std::time::Instant::now();
                 window.draw(cx).clear(cx);
                 started.elapsed()
             })?;
-            let window = self.window;
             let (layout, middle) =
                 self.cx.update(|cx| window.update(cx, |root, _, _| (root.layout(), root.middle())))?;
             self.frames.push(Frame { took, layout, middle });
         }
         Ok(())
+    }
+
+    fn draw_popped(&mut self) -> Result<()> {
+        for window in self.cx.update(|cx| popped::windows(cx)) {
+            // Масштаб главного: иначе терминал узнает один размер, а на снимке будет другой.
+            self.cx.simulate_window_scale_factor_change(window.into(), 1.);
+            self.cx.update_window(window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Снимок отдельного окна.
+    pub fn picture_of(&mut self, window: WindowHandle<Popped>) -> Result<RgbaImage> {
+        self.settle()?;
+        self.cx.capture_screenshot(window.into())
+    }
+
+    /// Закрывает главное окно, как красная кнопка.
+    pub fn close(&mut self) -> Result<()> {
+        self.cx.update_window(self.window.into(), |_, window, _| window.remove_window())?;
+        self.settle()
     }
 
     /// Человек потянул окно за угол.
@@ -409,6 +444,15 @@ impl Desk {
         Ok(())
     }
 
+    /// Откуда брать терминалы: на «Сессию» окно не переходит.
+    pub fn serve(&mut self, source: impl Source + 'static) -> Result<()> {
+        // Кадры идут из настоящего потока псевдотерминала: часы теста его не ждут.
+        self.cx.allow_parking();
+        let state = self.shared()?.state;
+        self.cx.update(|cx| state.update(cx, |state, _| state.terminals_by(Arc::new(source))));
+        Ok(())
+    }
+
     /// Открывает «Сессию» выбранной задачи, где вместо `claude attach` — `source`.
     pub fn sit(&mut self, source: impl Source + 'static, full: bool) -> Result<()> {
         // Кадры идут из настоящего потока псевдотерминала: часы теста его не ждут.
@@ -416,8 +460,8 @@ impl Desk {
         let window = self.window;
         self.cx.update(|cx| {
             window.update(cx, |root, _, cx| {
-                root.session().update(cx, |session, _| session.run_by(Arc::new(source)));
                 root.shared().state.clone().update(cx, |state, cx| {
+                    state.terminals_by(Arc::new(source));
                     state.go_to(Room::Session);
                     cx.notify();
                 });

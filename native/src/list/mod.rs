@@ -211,7 +211,10 @@ impl List {
             .aria_label(SharedString::from(spoken))
             .h(px(HIGH + GAP))
             .w_full()
-            .on_click(cx.listener(move |list, _, _, cx| list.pick(id.clone(), cx)))
+            .on_click(cx.listener(move |list, e, _, cx| {
+                list.pick(id.clone(), cx);
+                list.shared.state.update(cx, |state, cx| state.clicked(&id, e, cx));
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |list, e: &MouseDownEvent, window, cx| {

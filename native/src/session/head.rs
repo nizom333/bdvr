@@ -4,8 +4,9 @@ use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, div, px};
 
 use super::list::tile;
-use super::{Session, words};
+use super::{Asked, Session, words};
 use crate::parts::{Button, Icon, icon};
+use crate::popped::Kind;
 use crate::state::Room;
 use crate::theme::{Theme, radius, size};
 
@@ -14,22 +15,25 @@ impl Session {
         let state = self.shared.state.read(cx);
         let row = state.view().and_then(|v| v.queue.iter().find(|r| r.id == card.id));
         let model = card.model.as_deref().or(card.planned.model.as_deref());
-        let about = words::about(&card.number, model, &card.words);
+        // Отдельное окно называет задачу своим заголовком.
+        let about = words::about(if self.windowed { "" } else { &card.number }, model, &card.words);
         let titles = div()
             .flex_1()
             .min_w_0()
+            .when(!self.windowed, |d| {
+                d.child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(14.))
+                        .line_height(px(18.))
+                        .child(card.title.clone()),
+                )
+            })
             .child(
                 div()
                     .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .child(card.title.clone()),
-            )
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(size::SMALL))
+                    .text_size(px(if self.windowed { size::FONT } else { size::SMALL }))
                     .line_height(px(size::SMALL_LINE))
                     .text_color(c.dim)
                     .child(about),
@@ -52,6 +56,36 @@ impl Session {
                 })
             },
         );
+        let bar = div().flex().flex_none().items_center().gap(px(10.));
+        if self.windowed {
+            let popin = Button::new("popin", &self.shared, words::POPIN)
+                .icon(Icon::Side)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Asked::Popin)));
+            let mark = row.map(|row| tile(&c, row));
+            return bar
+                .h(px(44.))
+                .pt(px(6.))
+                .pb(px(8.))
+                .pl(px(14.))
+                .pr(px(8.))
+                .when_some(mark, ParentElement::child)
+                .child(titles)
+                .children(copy)
+                .child(popin);
+        }
+        let id = card.id.clone();
+        let popout = card.session.is_some().then(|| {
+            Button::new("popout", &self.shared, crate::words::POPOUT).icon(Icon::Win).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.shared.state.update(cx, |state, cx| {
+                        state.popout(&id, Kind::Session, cx);
+                        // Терминал уехал в своё окно: здесь его место занимает очередь.
+                        state.go_to(Room::Queue);
+                        cx.notify();
+                    });
+                },
+            ))
+        });
         div()
             .flex()
             .flex_none()
@@ -64,6 +98,7 @@ impl Session {
             .children(row.map(|row| tile(&c, row)))
             .child(titles)
             .children(copy)
+            .children(popout)
             .child(full)
             .child(close)
     }

@@ -1,6 +1,12 @@
 //! Ширина инспектора и скрыт ли он: своё у каждого компьютера, рядом с памятью левой панели.
 use std::path::PathBuf;
 
+use gpui::prelude::*;
+use gpui::{Context, Div, div, px};
+
+use super::{Inspector, words};
+use crate::theme::{Theme, radius, size};
+
 pub const WIDTH: f32 = crate::theme::size::INSPECTOR;
 pub const MIN: f32 = 280.;
 pub const MAX: f32 = 520.;
@@ -63,5 +69,24 @@ impl Panel {
     pub fn reset(&mut self) {
         self.width = WIDTH;
         self.save();
+    }
+}
+
+impl Inspector {
+    /// Панель с прокруткой и краем вокруг того, что в ней показано.
+    pub(super) fn framed(&mut self, id: String, c: Theme, slide: f32, body: Div, cx: &mut Context<Self>) -> Div {
+        let scroll = self.scrolls.entry(id).or_default();
+        let panel = div()
+            .id("inspector-panel")
+            .aria_label(words::NAME)
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .rounded(px(radius::PANEL))
+            .bg(c.side)
+            .line_height(px(size::LINE))
+            .child(scroll.area("inspector", &c, body))
+            .child(self.edge(cx));
+        div().size_full().pr(px(MARGIN)).py(px(MARGIN)).when(slide > 0., |d| d.relative().left(px(slide))).child(panel)
     }
 }

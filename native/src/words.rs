@@ -114,3 +114,6 @@ pub fn empty_hint(epic: Option<(&str, usize)>) -> String {
 pub const ANSWER: &str = "Ответить";
 pub const OPEN: &str = "Подробнее";
 pub const STRIP: &str = "Выбранная задача";
+
+/// Кнопка и строка меню: задача или сессия отдельным окном.
+pub const POPOUT: &str = "Отдельное окно";

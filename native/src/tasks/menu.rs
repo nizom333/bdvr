@@ -6,6 +6,7 @@ use gpui::{App, Context, Pixels, Point, Window};
 
 use super::{By, Picked, Tasks, chosen, words};
 use crate::parts::{Icon, Item, Place, menu};
+use crate::popped::Kind;
 
 enum Move {
     By(isize),
@@ -49,10 +50,16 @@ pub(super) fn open(tasks: &mut Tasks, row: &Row, at: Point<Pixels>, window: &mut
             moves.push(Move::Join(name));
         }
     }
+    let out = items.len();
+    let queued = tasks.shared.state.read(cx).queued(&row.id);
+    items.push(Item::new(crate::words::POPOUT).icon(Icon::Win).disabled(!queued).line());
     let ways = chosen::WAYS.len();
     let this = cx.entity();
     let (state, id, session, retry) = (tasks.shared.state.clone(), row.id.clone(), row.session.clone(), row.retry);
     let pick = move |i: usize, _: &mut Window, cx: &mut App| {
+        if i == out {
+            return state.update(cx, |state, cx| state.popout(&id, Kind::Task, cx));
+        }
         if let Some(moved) = i.checked_sub(4 + ways).and_then(|n| moves.get(n)) {
             return this.update(cx, |tasks, cx| match moved {
                 Move::By(by) => tasks.step(&id, *by, cx),

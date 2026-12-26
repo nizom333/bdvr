@@ -68,8 +68,10 @@ impl Tasks {
                         let up = on && n > 0 && is(lines.get(n - 1));
                         let down = on && is(lines.get(n + 1));
                         let (id, menued) = (task.id.clone(), (*task).clone());
-                        let click =
-                            cx.listener(move |tasks, e: &ClickEvent, _, cx| tasks.click(&id, e.modifiers(), cx));
+                        let click = cx.listener(move |tasks, e: &ClickEvent, _, cx| {
+                            tasks.click(&id, e.modifiers(), cx);
+                            tasks.shared.state.update(cx, |state, cx| state.clicked(&id, e, cx));
+                        });
                         let open = cx.listener(move |tasks, e: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             menu::open(tasks, &menued, e.position, window, cx);

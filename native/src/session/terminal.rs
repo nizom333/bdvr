@@ -72,6 +72,8 @@ impl Terminal {
             });
         })
         .detach();
+        // Окно закрыли вместе с терминалом: программа кончается с ним.
+        cx.on_release(|this, _| this.close()).detach();
         Self {
             focus: cx.focus_handle(),
             terms: Arc::default(),

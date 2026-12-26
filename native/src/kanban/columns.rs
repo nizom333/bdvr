@@ -107,9 +107,10 @@ impl Kanban {
         let (click, down, right) = (row.id.clone(), row.id.clone(), row.id.clone());
         let movable = key.0 == 0 && order::movable(row);
         let card = card
-            .on_click(cx.listener(move |board, _, _, cx| {
+            .on_click(cx.listener(move |board, e, _, cx| {
                 if !std::mem::take(&mut board.dragged) {
                     board.pick(&click, cx);
+                    board.shared.state.update(cx, |state, cx| state.clicked(&click, e, cx));
                 }
             }))
             .on_mouse_down(
@@ -140,6 +141,7 @@ impl Kanban {
             Item::new(words::COPY).icon(Icon::Copy).disabled(session.is_none()),
             Item::new(words::RETRY).icon(Icon::Back).disabled(retry.is_none()).line(),
             Item::new(words::DEFER).icon(Icon::Later).disabled(!defer),
+            Item::new(crate::words::POPOUT).icon(Icon::Win).line(),
         ];
         let state = self.shared.state.clone();
         let pick = move |index: usize, _: &mut Window, cx: &mut App| {
@@ -147,6 +149,7 @@ impl Kanban {
                 (0, Some(session), _) => state.copy_session(session.clone(), cx),
                 (1, _, Some(since)) => state.ask(Act::Retry { issue: issue.clone(), since }, cx),
                 (2, _, _) => state.ask(Act::Defer { issues: vec![issue.clone()] }, cx),
+                (3, ..) => state.popout(&issue, crate::popped::Kind::Task, cx),
                 _ => {}
             });
         };

@@ -7,6 +7,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use bdvr_native::popped::{self, Kind};
 use bdvr_native::state::Room;
 use common::{Desk, Screen};
 use image::{Rgba, RgbaImage, imageops};
@@ -59,6 +60,45 @@ fn shares(differs: &[bool], w: u32, h: u32) -> Vec<(&'static str, f32)> {
     areas.map(|(name, x, y, wide, tall)| (name, 100. * count(x, y, wide, tall) as f32 / (wide * tall) as f32)).into()
 }
 
+/// Отдельное окно на образце: шириной 820, а где слева и сверху и какой высоты — вот.
+const POPPED: u32 = 820;
+const TASK: (u32, u32, u32) = (310, 154, 620);
+const SESSION: (u32, u32, u32) = (380, 218, 560);
+
+/// Снимает одно отдельное окно и сравнивает с его местом на образце.
+fn popped_look(screen: Screen, sample: &RgbaImage, dark: bool, file: &Path) -> Result<f32> {
+    let id = screen.popped.clone().context("чьё окно")?;
+    let (kind, (left, top, tall)) = if screen.task { (Kind::Task, TASK) } else { (Kind::Session, SESSION) };
+    let theirs = imageops::crop_imm(sample, left, top, POPPED, tall).to_image();
+    let mut desk = Desk::open(screen, dark, (sample.width() - 2 * DESK.0, sample.height() - DESK.0 - DESK.1))?;
+    let state = desk.shared()?.state;
+    let session = desk.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.pick(id.clone());
+            cx.notify();
+        });
+        state.read(cx).card().and_then(|c| c.session.clone())
+    });
+    if kind == Kind::Session {
+        desk.serve(common::tty::shown(&session.context("у задачи нет сессии")?))?;
+    }
+    desk.update(|cx| state.update(cx, |state, cx| state.popout(&id, kind, cx)));
+    desk.settle()?;
+    let window = desk.update(|cx| popped::windows(cx)).pop().context("окно не открылось")?;
+    if kind == Kind::Session {
+        desk.until("терминал образца", |d| {
+            d.update(|cx| {
+                let session = window.read(cx)?.session().context("не окно сессии")?;
+                let shown = session.read(cx).terminal().map(|t| t.read(cx).text().join("\n"));
+                Ok(shown.is_some_and(|t| t.contains("Пишет тест")))
+            })
+        })?;
+    }
+    let ours = desk.picture_of(window)?;
+    let shares = compare(&theirs, &ours, file)?;
+    shares.last().map(|s| s.1).context("нечего сравнивать")
+}
+
 /// Образец, наше и разница рядом, одной картинкой.
 fn compare(theirs: &RgbaImage, ours: &RgbaImage, file: &Path) -> Result<Vec<(&'static str, f32)>> {
     let (w, h) = theirs.dimensions();
@@ -96,6 +136,12 @@ fn main() -> Result<()> {
         let screen = Screen::read(&name)?;
         let sample =
             image::open(shots.join(format!("{name}.png"))).with_context(|| format!("нет образца {name}"))?.to_rgba8();
+        if screen.popped.is_some() {
+            let file = out.join(format!("{name}.png"));
+            println!("{name}: {}", file.display());
+            println!("  {:<14} {:>5.1}%", "всё окно", popped_look(screen, &sample, args.dark, &file)?);
+            continue;
+        }
         let theirs = if screen.bare {
             sample
         } else {

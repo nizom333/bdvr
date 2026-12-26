@@ -4,7 +4,7 @@ mod frame;
 mod live;
 mod rooms;
 
-pub use live::{Live, Options};
+pub use live::{Live, Options, follow, pump};
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -69,6 +69,7 @@ impl Root {
         };
         let shared = Shared::new(State::new(wake, place, options.clock), options.dark, cx);
         cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
+        crate::popped::listen(&shared, cx);
         if let Some(source) = source {
             shared.state.update(cx, |state, _| state.foresee_by(source));
         }

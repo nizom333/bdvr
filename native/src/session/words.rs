@@ -1,6 +1,7 @@
 //! Слова экрана «Сессия»; те же, что у окна в `window/ui/words.ts`.
 pub const FULL: &str = "На весь экран";
 pub const LIST: &str = "Вернуть список";
+pub const POPIN: &str = "Вернуть к списку";
 pub const CLOSE: &str = "Закрыть терминал";
 pub const SCREEN: &str = "Терминал агента";
 pub const COPY: &str = "Скопировать команду";

@@ -46,8 +46,9 @@ impl Session {
     }
 
     pub(super) fn panel(&self, c: Theme, cx: &mut Context<Self>) -> Div {
-        let panel = div().flex().flex_col().flex_1().min_w_0().min_h_0().bg(c.side);
-        let panel = panel.when(!self.full, |d| d.rounded(px(radius::PANEL)));
+        let back = if self.windowed { c.win } else { c.side };
+        let panel = div().flex().flex_col().flex_1().min_w_0().min_h_0().bg(back);
+        let panel = panel.when(!self.full && !self.windowed, |d| d.rounded(px(radius::PANEL)));
         let Some(card) = self.card(cx).cloned() else { return panel.child(self.dark(None, cx)).py(px(6.)) };
         let session = card.session.as_deref();
         panel.child(self.head(&card, c, cx)).children(self.banners(&card, c, cx)).child(self.dark(session, cx)).map(

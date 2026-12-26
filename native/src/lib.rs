@@ -9,6 +9,7 @@ pub mod inspector;
 mod kanban;
 pub mod list;
 pub mod parts;
+pub mod popped;
 mod read;
 pub mod scheme;
 pub mod session;

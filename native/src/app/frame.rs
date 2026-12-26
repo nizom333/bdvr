@@ -56,7 +56,7 @@ impl Render for Root {
             }));
             // Лист «Изменения» открывает инспектор: ему нужно окно, а при сборке корня его ещё нет.
             cx.subscribe_in(self.rooms.session(), window, |root, _, asked, window, cx| {
-                let Asked::Changes(from) = *asked;
+                let &Asked::Changes(from) = asked else { return };
                 root.inspector.update(cx, |part, cx| part.open_read(None, from, window, cx));
             })
             .detach();

@@ -7,6 +7,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
 
+use crate::board::Board;
 use crate::forest::{self, Forest, GROUP_PREFIX};
 use crate::model::{HUMAN_LABEL, Issue, MERGING_PREFIX, SPLIT_KEPT_PREFIX, Status, URGENT_LABEL};
 use crate::rate::{self, Level};
@@ -134,6 +135,13 @@ fn stems(title: &str) -> std::collections::BTreeMap<String, String> {
         .filter(|w| w.chars().count() >= 4)
         .map(|w| (w.chars().take(5).collect(), w.to_owned()))
         .collect()
+}
+
+/// Взятые очередью: их сессии уже прочитали описание.
+pub fn taken(board: &Board) -> Result<HashSet<String>> {
+    Ok(board.queue()?.map_or_else(HashSet::new, |q| {
+        q.jobs.into_iter().map(|j| j.issue).chain(q.parked.into_iter().map(|p| p.issue)).collect()
+    }))
 }
 
 /// План влить `others` в `keep`; отказ — ничего объединять нельзя.

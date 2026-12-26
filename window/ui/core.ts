@@ -34,6 +34,8 @@ export interface View {
   queue: Row[]
   /** Незакрытые задачи по разделам. */
   sections: Section[]
+  /** Закрытые задачи, свежие первыми. */
+  done: Row[]
   five_hours: Limit | null
   week: Limit | null
   troubles: string[]
@@ -177,6 +179,12 @@ export interface Row {
   /** Номера открытых задач, после которых эта может начаться. */
   waits_for: string[]
   risky: boolean
+  bug: boolean
+  /** Помечена «с остановкой». */
+  stop: boolean
+  /** Эпик, в котором задача лежит. */
+  epic: { id: string; title: string } | null
+  groups: string[]
   /** Дальше — тоже только у строк очереди. Живая сессия задачи. */
   session: string | null
   /** Остановленная, которую можно вернуть: с какого времени она стоит. */
@@ -198,6 +206,11 @@ export interface Card {
   program: boolean
   complexity: 'simple' | 'medium' | 'hard' | null
   risky: boolean
+  /** Пункты чек-листа задачи. */
+  criteria: string[]
+  /** Номера открытых задач, после которых эта может начаться, и тех, что ждут её. */
+  after: string[]
+  before: string[]
   words: string
   step: number | null
   time_here: Clock | null
@@ -249,10 +262,13 @@ export type Demand =
   | { do: 'chain'; on: boolean }
   | { do: 'new'; title: string }
   | { do: 'retry'; issue: string; since: string }
-  | { do: 'mode'; issue: string; stop: boolean }
+  | { do: 'mode'; issues: string[]; stop: boolean }
   | { do: 'model'; issue: string; model: string; effort: string }
   | { do: 'order'; issues: string[] }
-  | { do: 'defer'; issue: string }
+  | { do: 'defer'; issues: string[] }
+  | { do: 'first'; issues: string[] }
+  | { do: 'group'; issues: string[]; name: string }
+  | { do: 'merge'; issues: string[] }
   | { do: 'open'; session: string }
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */

@@ -15,7 +15,7 @@ use crate::board::{self, Demand};
 use crate::engine::{Engine, Why};
 use crate::finish::Flaw;
 use crate::forecast::Forecast;
-use crate::forest::{Forest, Target};
+use crate::forest::{Forest, GROUP_PREFIX, Target};
 use crate::journal::{Journal, Spend};
 use crate::list::{self, Known, Line, Mark};
 use crate::model::Issue;
@@ -63,6 +63,8 @@ pub struct View {
     pub queue: Vec<Row>,
     /// Незакрытые задачи по разделам `bdvr list`.
     pub sections: Vec<Section>,
+    /// Закрытые задачи, свежие первыми: в разделах их нет.
+    pub done: Vec<Row>,
     pub five_hours: Option<Limit>,
     pub week: Option<Limit>,
     /// Последние события, старые сверху.
@@ -125,6 +127,12 @@ pub struct Row {
     pub complexity: Option<Level>,
     /// Помечена рискованной: ошибка в ней пускает чужих, портит данные или деньги.
     pub risky: bool,
+    pub bug: bool,
+    /// Помечена «с остановкой».
+    pub stop: bool,
+    /// Эпик, в котором задача лежит.
+    pub epic: Option<Epic>,
+    pub groups: Vec<String>,
     /// На сколько ступеней она под той, что её держит; 0 — стоит сама.
     pub depth: usize,
     /// Задачу ведёт уже не агент: идут проверки или слияние.
@@ -146,6 +154,12 @@ pub struct Row {
     pub asks: bool,
     /// Ждёт лимита или сервера: до этого времени.
     pub paused: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Epic {
+    pub id: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -183,6 +197,11 @@ pub struct Card {
     pub complexity: Option<Level>,
     /// Как [`Row::risky`].
     pub risky: bool,
+    /// Пункты «- [ ]» описания и критериев.
+    pub criteria: Vec<String>,
+    /// Номера открытых задач, после которых эта может начаться, и тех, что ждут её.
+    pub after: Vec<String>,
+    pub before: Vec<String>,
     /// Что с задачей сейчас.
     pub words: String,
     /// Как [`Row::step`].
@@ -296,6 +315,23 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
     }
 }
 
+/// Пункты чек-листа задачи, отмеченные тоже.
+fn criteria(is: &Issue) -> Vec<String> {
+    let lines = is.description.lines().chain(is.acceptance_criteria.lines());
+    lines
+        .filter_map(|l| l.trim_start().strip_prefix("- [ ]").or_else(|| l.trim_start().strip_prefix("- [x]")))
+        .map(str::trim)
+        .filter(|said| !said.is_empty())
+        .map(line)
+        .collect()
+}
+
+/// Номер задачи так, как его показывают строки.
+fn short(shot: &Shot, id: &str) -> String {
+    let ids = shot.forest.as_ref().map(Forest::listed).unwrap_or_default();
+    id.strip_prefix(list::prefix(&ids)).unwrap_or(id).to_owned()
+}
+
 /// С какой моделью и усилием пойдёт сессия задачи.
 fn planned(shot: &Shot, is: &Issue) -> Planned {
     let how = shot.how.as_ref().filter(|_| shot.queue.is_some()).unwrap_or(&shot.settled);
@@ -394,6 +430,10 @@ impl Rows<'_> {
             waits_for: Vec::new(),
             complexity: Level::of(is),
             risky: rate::risky(is),
+            bug: is.issue_type == "bug",
+            stop: rate::stops(is),
+            epic: self.epic(&is.id),
+            groups: is.labels.iter().filter_map(|l| l.strip_prefix(GROUP_PREFIX)).map(line).collect(),
             depth: 0,
             program: mark == Mark::Works && self.shot.checking(&is.id),
             step: None,
@@ -405,6 +445,18 @@ impl Rows<'_> {
             asks: false,
             paused: None,
         }
+    }
+
+    fn epic(&self, id: &str) -> Option<Epic> {
+        let top = self.forest.get(self.forest.spec(id).filter(|top| *top != id)?)?;
+        Some(Epic { id: line(&top.id), title: line(list::own_title(top)) })
+    }
+
+    fn done(&self) -> Vec<Row> {
+        let kind = |is: &&Issue| !matches!(is.issue_type.as_str(), "epic" | "event") && !is.is_template;
+        let mut closed: Vec<&Issue> = self.forest.issues().filter(|is| is.closed()).filter(kind).collect();
+        closed.sort_by(|a, b| b.closed_at.cmp(&a.closed_at).then_with(|| a.id.cmp(&b.id)));
+        closed.into_iter().map(|is| self.row(is, Mark::Done, words::state(Mark::Done))).collect()
     }
 
     fn listed(&self, l: &Line, parent: Option<&str>) -> Option<Row> {
@@ -525,11 +577,11 @@ impl View {
             })
         });
         let going = going.collect();
-        let (queue, sections) = match &shot.forest {
+        let (queue, sections, done) = match &shot.forest {
             Some(forest) => {
                 let ids = forest.listed();
                 let rows = Rows { shot, forest, same: list::prefix(&ids) };
-                (rows.queue(&lines), rows.sections(&lines))
+                (rows.queue(&lines), rows.sections(&lines), rows.done())
             }
             None => Default::default(),
         };
@@ -566,6 +618,7 @@ impl View {
             now: going,
             queue,
             sections,
+            done,
             five_hours: limit(Span::Session),
             week: limit(Span::Week),
             events: events.collect(),
@@ -589,7 +642,8 @@ impl View {
     pub fn about(mut self, shot: &Shot, id: &str, demands: &[Demand]) -> Self {
         let listed = self.sections.iter().flat_map(|s| s.rows.iter().map(move |r| (r, s.name)));
         let queued = self.queue.iter().find(|r| r.id == id);
-        let found = queued.map(|r| (r, "")).or_else(|| listed.clone().find(|(r, _)| r.id == id));
+        let done = || self.done.iter().find(|r| r.id == id).map(|r| (r, ""));
+        let found = queued.map(|r| (r, "")).or_else(|| listed.clone().find(|(r, _)| r.id == id)).or_else(done);
         self.card = found.map(|(row, section)| {
             let words = if row.words.is_empty() { section.to_owned() } else { row.words.clone() };
             let ask = (row.mark == Mark::Yours).then(|| ask(shot, id, &words));
@@ -611,6 +665,13 @@ impl View {
                 program: row.program,
                 complexity: row.complexity,
                 risky: row.risky,
+                criteria: is.map(criteria).unwrap_or_default(),
+                after: row.waits_for.iter().map(|w| short(shot, w)).collect(),
+                before: listed
+                    .clone()
+                    .filter(|(r, _)| r.waits_for.contains(&row.id))
+                    .map(|(r, _)| r.number.clone())
+                    .collect(),
                 step: shot.step(id).or(row.step),
                 time_here: self.now.iter().find(|n| n.id == id).map(|n| n.time),
                 sent: ask.is_some() && demands.iter().any(answered),

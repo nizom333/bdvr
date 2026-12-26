@@ -1,13 +1,24 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import type { Demand, View } from '../../core'
 import type { Words } from '../../words'
 import type { Tab } from './Nav.vue'
+import Icon from './Icon.vue'
 import Buttons, { type Button } from './parts/Buttons.vue'
 import Segments from './parts/Segments.vue'
+import type { By } from './tasks/arrange'
 
 const { view, words, tab, back, forward, inspector } = defineProps<{ view: View; words: Words; tab: Tab; back: boolean; forward: boolean; inspector: boolean }>()
 const emit = defineEmits<{ act: [what: Demand]; back: []; forward: []; search: []; inspect: [] }>()
+const query = defineModel<string>('query', { required: true })
+const by = defineModel<By>('by', { required: true })
+const field = useTemplateRef('field')
+defineExpose({ find: () => field.value?.focus() })
+const arranged = computed(() => [
+  { value: 'state', label: words.table.states },
+  { value: 'epic', label: words.table.epics },
+  { value: 'group', label: words.table.groups },
+])
 
 const title = computed(() => {
   if (tab === 'tasks') return words.tasks
@@ -57,6 +68,13 @@ const tools = computed(() => {
       <span aria-hidden="true">{{ words.callMe }}</span>
       <Segments :value="called" :options="calls" :label="words.callMe" @pick="call" />
     </div>
+    <template v-if="tab === 'tasks'">
+      <Segments :value="by" :options="arranged" :label="words.table.by" @pick="by = $event as By" />
+      <label class="find">
+        <Icon name="search" />
+        <input ref="field" v-model="query" type="search" :placeholder="words.table.find" :aria-label="words.table.findLabel" @keydown.esc="query = ''" />
+      </label>
+    </template>
     <Buttons class="tools" :items="tools" />
   </header>
 </template>
@@ -112,5 +130,37 @@ p {
 
 .tools {
   margin-left: auto;
+}
+
+.find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 150px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text-dim);
+}
+
+.find:focus-within {
+  outline: 2px solid var(--text-dim);
+}
+
+.find svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.find input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
 }
 </style>

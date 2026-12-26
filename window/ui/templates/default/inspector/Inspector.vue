@@ -4,6 +4,7 @@ import type { Card, Core, Demand, View } from '../../../core'
 import { slide } from '../../../motion'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
+import About from './About.vue'
 import Edge from './Edge.vue'
 import Facts from './Facts.vue'
 import Feed from './Feed.vue'
@@ -52,7 +53,7 @@ const at = computed(() => steps.value.findIndex((s) => s.state === 'now' || s.st
 const asking = computed(() => !!props.card.ask && !sent.value)
 const resume = computed(() => (props.card.step !== null || props.card.ask ? props.view.resume : null))
 
-const mode = (stop: boolean) => run(() => props.tell({ do: 'mode', issue: props.card.id, stop }))
+const mode = (stop: boolean) => run(() => props.tell({ do: 'mode', issues: [props.card.id], stop }))
 
 onMounted(() => {
   opened.value = true
@@ -84,6 +85,7 @@ onMounted(() => {
     <Session :session="card.session" :resume="resume" :system="system" :words="words" :tell="tell" :copy="copy" />
     <Mode v-if="card.mark !== 'done'" :stop="card.stop" :rule="rule" :words="words" :trouble="trouble" @pick="mode" />
     <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :stops="stops" :words="words" :busy="busy" :short="asking" @toggle="mode(!card.stop)" />
+    <About v-if="!card.started" :card="card" :words="words" />
     <Facts v-if="!asking" :card="card" :words="words" :tell="tell" />
     <Files v-if="card.changes?.files.length" :changes="card.changes" :words="words" :open="files" @toggle="files = !files" />
     <Feed v-if="card.events.length" :events="card.events" :words="words" />

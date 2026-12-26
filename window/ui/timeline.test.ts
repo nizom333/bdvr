@@ -12,7 +12,7 @@ const need = (task: string, from: string, to: string, stop: Need['stop'] = 'answ
 const row = (id: string, more: Partial<Row> = {}): Row => ({
   id, number: id, title: `задача ${id}`, mark: 'ready', words: 'ждёт', complexity: null, depth: 0, program: false, step: null,
   steps: (['code', 'check', 'accept', 'merge', 'review', 'run'] as const).map((name) => ({ name, state: 'ahead', from: null, to: null, time: { secs: 0, since: null } })),
-  waits_for: [], risky: false, session: null, retry: null, defer: false, stops: [], asks: false, paused: null, ...more,
+  waits_for: [], risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, ...more,
 })
 
 const view = (more: Partial<View> = {}): View => ({
@@ -21,7 +21,7 @@ const view = (more: Partial<View> = {}): View => ({
   unreleased: [], version: null,
   card: null, reading: false, progress: { title: null, parts: [0, 0, 0, 1, 2] }, now: [],
   queue: [row('1', { mark: 'works', words: 'пишет код', step: 0 }), row('2'), row('3', { mark: 'yours', step: 0 })],
-  sections: [], five_hours: null, week: null, troubles: [],
+  sections: [], done: [], five_hours: null, week: null, troubles: [],
   places: [[{ kind: 'agent', task: '1', from: at('14:00'), to: null }]],
   asked: [{ task: '3', from: at('14:07'), to: null }],
   forecast: {

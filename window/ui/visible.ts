@@ -1,12 +1,10 @@
-/** Что из длинного списка рисовать. Высота всех строк списка одна. */
-import type { Mark, Row, Section } from './core'
+/** Что из длинного списка рисовать. */
+import type { Row } from './core'
 
 /** Больше строк в странице разом не бывает. */
 const MOST = 100
 /** Запас выше и ниже видимого, чтобы прокрутка не открывала пустоту. */
 const SPARE = 10
-
-export type Line = { kind: 'head'; section: Section } | { kind: 'row'; row: Row }
 
 /** Номера первой рисуемой строки и следующей за последней. */
 export function visible(total: number, scrolled: number, height: number, row: number): [number, number] {
@@ -21,18 +19,23 @@ export function reveal(index: number, scrolled: number, height: number, row: num
   return Math.max(Math.min(scrolled, index * row), (index + 1) * row - height)
 }
 
+/** То же для строк разной высоты: что рисовать и сколько пустого места оставить вокруг. */
+export function slice(heights: number[], scrolled: number, height: number): { from: number; to: number; above: number; below: number } {
+  const tops = [0]
+  for (const h of heights) tops.push(tops[tops.length - 1]! + h)
+  const total = tops[heights.length]!
+  const seen = Math.max(Math.min(scrolled, total - height), 0)
+  let first = 0
+  while (first < heights.length - 1 && tops[first + 1]! <= seen) first++
+  let last = first
+  while (last < heights.length && tops[last]! < seen + height) last++
+  const from = Math.max(first - SPARE, 0)
+  const to = Math.min(last + SPARE, from + MOST, heights.length)
+  return { from, to, above: tops[from]!, below: total - tops[to]! }
+}
+
 export function matching(rows: Row[], query: string): Row[] {
   const find = query.trim().toLowerCase()
   if (!find) return rows
   return rows.filter((r) => r.number.toLowerCase().includes(find) || r.title.toLowerCase().includes(find))
-}
-
-/** Разделы строками: шапка и, если раздел открыт, его задачи. Поиск видит и свёрнутое. */
-export function lines(sections: Section[], folded: ReadonlySet<Mark>, query: string): Line[] {
-  return sections.flatMap((section): Line[] => {
-    const found = matching(section.rows, query)
-    if (!found.length) return []
-    const open = !!query.trim() || !folded.has(section.mark)
-    return [{ kind: 'head', section }, ...(open ? found.map((row): Line => ({ kind: 'row', row })) : [])]
-  })
 }

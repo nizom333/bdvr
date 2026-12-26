@@ -8,9 +8,9 @@ import { screens } from './shop'
 const screen = new URLSearchParams(location.search).get('screen') ?? 'Kanban'
 const core = demo(screen)
 document.documentElement.lang = ru.locale
-const { start = 'scheme', first, hidden, create } = screens[screen] ?? {}
+const { start = 'scheme', first, hidden, create, tasks } = screens[screen] ?? {}
 localStorage.setItem('inspector', JSON.stringify({ hidden }))
-createApp(templates.default, { core, words: ru, start, first, kind: create?.kind }).mount('#app')
+createApp(templates.default, { core, words: ru, start, first, kind: create?.kind, chosen: tasks }).mount('#app')
 
 /** Набранное на образце печатается в саму форму: у программы для этого нет отдельного входа. */
 function type() {

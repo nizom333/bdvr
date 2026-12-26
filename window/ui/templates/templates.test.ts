@@ -19,6 +19,7 @@ const view: View = {
   now: [{ id: 'a', title: evil, mark: 'yours', words: evil, program: false, time: { secs: 840, since: null }, session: null }],
   queue: [],
   sections: [],
+  done: [],
   five_hours: { used: 42, resets: '2026-12-25T11:40:00Z' },
   week: null,
   troubles: [evil],
@@ -103,7 +104,7 @@ const tasks = Array.from({ length: 2000 }, (_, i) => ({
   depth: 0,
   program: false,
   step: null,
-  steps: [], waits_for: [], risky: false, session: null, retry: null, defer: false, stops: [], asks: false, paused: null,
+  steps: [], waits_for: [], risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null,
 }))
 const many: View = { ...view, progress: null, sections: [{ mark: 'ready', name: 'Можно начать', count: 2000, rows: tasks }] }
 
@@ -131,7 +132,7 @@ test.each(Object.entries(templates))('шаблон %s рисует часть д
   expect(rows().length).toBeLessThanOrEqual(100)
 
   await page.find('input[type="search"]').setValue('1999')
-  expect(rows().map((r) => r.text())).toEqual(['1999задача 1999'])
+  expect(rows().map((r) => r.text())).toEqual(['1999задача 1999Сама'])
   await page.find('input[type="search"]').setValue('такой нет')
   expect(page.text()).toContain(ru.nothingFound)
   await press('Escape')
@@ -143,13 +144,13 @@ test.each(Object.entries(templates))('шаблон %s держит выбор и
   const { page, send, press, selected } = await listed(template)
   for (let i = 0; i < 30; i++) await press('ArrowDown')
   await press('ArrowUp')
-  expect(selected()).toEqual(['29задача 29'])
+  expect(selected()).toEqual(['29задача 29Сама'])
   const scroller = page.find('.scroller').element
   const scrolled = scroller.scrollTop
 
   send({ ...many, troubles: [] })
   await flushPromises()
-  expect(selected()).toEqual(['29задача 29'])
+  expect(selected()).toEqual(['29задача 29Сама'])
   expect(scroller.scrollTop).toBe(scrolled)
   page.unmount()
 })
@@ -158,6 +159,9 @@ const card: Card = {
   id: 'a',
   number: '3',
   risky: false,
+  criteria: [],
+  after: [],
+  before: [],
   title: 'Возврат денег',
   mark: 'yours',
   program: false,
@@ -384,7 +388,7 @@ test('«Звать меня» уходит поручением, а отказ �
 
 test('назад и вперёд возвращают раздел, а инспектор убирается кнопкой', async () => {
   const shot = stepping(['code', 'merge'], view.road)
-  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, risky: false, words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, planned: { model: null, effort: null }, started: true, stop: false, tokens: null, report: null, changes: null, time: null, events: [] }
+  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, risky: false, criteria: [], after: [], before: [], words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, planned: { model: null, effort: null }, started: true, stop: false, tokens: null, report: null, changes: null, time: null, events: [] }
   const { page, press } = await driven({ ...shot, card })
   const title = () => page.find('h1').text()
   const nav = (label: string) => `button[aria-label="${label}"]`

@@ -916,3 +916,33 @@ fn the_version_that_is_out_and_the_next_one_come_from_the_release_tag() {
     s.settled = how("main", None);
     assert_eq!(told(&s, "v1.8.3"), None, "выпусков в проекте нет");
 }
+
+#[test]
+fn the_table_gets_done_tasks_marks_epics_groups_and_the_card_of_an_untouched_task() {
+    let all = json!([
+        {"id": "s-e", "title": "Оплата", "issue_type": "epic", "status": "open", "created_at": t(0)},
+        {"id": "s-e.1", "title": "Форма", "parent": "s-e", "status": "open", "created_at": t(0),
+         "labels": ["group:rel", "stop:merge"], "issue_type": "bug",
+         "description": "Текст\n- [ ] кнопка есть", "acceptance_criteria": "- [x] письмо ушло"},
+        {"id": "s-e.2", "title": "Отчёт", "parent": "s-e", "status": "open", "created_at": t(0),
+         "dependencies": [{"issue_id": "s-e.2", "depends_on_id": "s-e.1", "type": "blocks"}]},
+        {"id": "s-old", "title": "Старая", "status": "closed", "created_at": t(0), "closed_at": t(1)},
+        {"id": "s-new", "title": "Свежая", "status": "closed", "created_at": t(0), "closed_at": t(2)},
+    ]);
+    let shot = Shot { forest: Some(Forest::new(serde_json::from_value(all).unwrap())), ..Shot::default() };
+    let view = View::of(&shot, t(30));
+
+    let done: Vec<_> = view.done.iter().map(|r| r.number.as_str()).collect();
+    assert_eq!(done, ["new", "old"]);
+    let rows: Vec<_> = view.sections.iter().flat_map(|s| &s.rows).collect();
+    let form = rows.iter().find(|r| r.id == "s-e.1").unwrap();
+    let epic = form.epic.as_ref().map(|e| (e.id.as_str(), e.title.as_str()));
+    assert_eq!((form.bug, form.stop, epic), (true, true, Some(("s-e", "Оплата"))));
+    assert_eq!(form.groups, ["rel"]);
+
+    let card = view.clone().about(&shot, "s-e.1", &[]).card.unwrap();
+    assert_eq!(card.criteria, ["кнопка есть", "письмо ушло"]);
+    assert_eq!((card.after, card.before), (vec![], vec!["e.2".to_owned()]));
+    assert_eq!(view.clone().about(&shot, "s-e.2", &[]).card.unwrap().after, ["e.1"]);
+    assert_eq!(view.about(&shot, "s-old", &[]).card.unwrap().title, "Старая");
+}

@@ -462,10 +462,7 @@ pub(crate) fn group_cmd(tasks: &Door, json: bool, op: Option<GroupOp>) -> Result
             if !group::exists(&forest, &name) {
                 println!("{}", plain(&words::group_created(&name)));
             }
-            for id in &ids {
-                tasks.label(id, &group::label(&name))?;
-                println!("{}", plain(&words::group_joined(id, &name)));
-            }
+            group::add(tasks, &name, &ids, |id| println!("{}", plain(&words::group_joined(id, &name))))?;
         }
         Some(GroupOp::Remove { name, issues }) => {
             ensure!(group::exists(&forest, &name), words::group_missing(&name));
@@ -494,13 +491,6 @@ pub(crate) fn group_cmd(tasks: &Door, json: bool, op: Option<GroupOp>) -> Result
     Ok(())
 }
 
-/// Взятые очередью: их сессии уже прочитали описание.
-pub(crate) fn taken_by_queue(board: &Board) -> Result<HashSet<String>> {
-    Ok(board.queue()?.map_or_else(HashSet::new, |q| {
-        q.jobs.into_iter().map(|j| j.issue).chain(q.parked.into_iter().map(|p| p.issue)).collect()
-    }))
-}
-
 /// `bdvr merge`: пары или объединение названных задач.
 pub(crate) fn merge_cmd(
     project: &Path,
@@ -511,7 +501,7 @@ pub(crate) fn merge_cmd(
     dry_run: bool,
 ) -> Result<()> {
     let forest = Forest::new(tasks.list()?);
-    let taken = taken_by_queue(board)?;
+    let taken = merge::taken(board)?;
     let Some((keep, others)) = issues.split_first() else {
         let pairs = merge::suggest(&forest, &taken);
         if pairs.is_empty() {
@@ -549,7 +539,7 @@ pub(crate) fn split(root: &Path, home: &Path, project: &Path, tasks: &Door, issu
     let checks = accept::root(home);
     let forest = Forest::new(tasks.list()?);
     let id = resolve_all(&forest, &[issue.to_owned()])?.remove(0);
-    let plan = split::plan(&forest, &id, &taken_by_queue(&board)?)?;
+    let plan = split::plan(&forest, &id, &merge::taken(&board)?)?;
     let tree = work::main_tree(&project);
     // `counts` только читает, а `list` переносит проверки из bdv: для --dry-run это уже запись.
     let count = |id: &str| {
@@ -742,7 +732,7 @@ pub(crate) fn check_cmd(
 ) -> Result<ExitCode> {
     let forest = Forest::new(tasks.list()?);
     // Доска одна на проект, из какой бы рабочей копии ни звали.
-    let taken = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
+    let taken = merge::taken(&Board::open(root, &work::main_folder(project))?)?;
     let tracked = places::tracked(project);
     let spread = |name: &str| places::mentioning(project, name);
     let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked, &spread, Timestamp::now())
@@ -1543,7 +1533,7 @@ fn task_restore(root: &Path, project: &Path, copy: &str) -> Result<()> {
 pub(crate) fn next(root: &Path, project: &Path, tasks: &Door, target: TargetArgs) -> Result<()> {
     let forest = Forest::new(tasks.list()?);
     // Доска одна на проект, из какой бы рабочей копии ни звали.
-    let led = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
+    let led = merge::taken(&Board::open(root, &work::main_folder(project))?)?;
     show_next(&forest, &target.resolve(&forest)?, &led)?;
 
     Ok(())

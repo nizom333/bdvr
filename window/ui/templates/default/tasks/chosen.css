@@ -1,0 +1,175 @@
+/* Всё под `aside.chosen`: файл не scoped, а перебить надо и `panel.css`. */
+aside.chosen {
+  header {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  header h2 {
+    grid-row: auto;
+  }
+
+  h3 {
+    margin: 0 0 3px;
+    font-size: 13px;
+  }
+
+  .dim {
+    color: var(--text-dim);
+  }
+
+  & > section {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin: 0 5px;
+  }
+
+  button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--panel-strong);
+    color: var(--text);
+    font: inherit;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  button:focus-visible,
+  input:focus-visible {
+    outline: 2px solid var(--text-dim);
+  }
+
+  button:disabled {
+    color: var(--text-dim);
+  }
+
+  svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+  }
+
+  .modes button {
+    justify-content: flex-start;
+    height: 34px;
+    border-radius: 4px;
+    background: var(--raised);
+  }
+
+  .modes button[aria-checked='true'] {
+    border-radius: 10px;
+    background: var(--program);
+    color: var(--program-on);
+  }
+
+  .way {
+    width: 84px;
+    height: 11px;
+    margin-left: auto;
+  }
+
+  .way path {
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-dasharray: 1.5 3;
+    opacity: 0.6;
+  }
+
+  .way rect {
+    fill: var(--you);
+  }
+
+  & > .acts {
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  button.first {
+    background: var(--program);
+    color: var(--program-on);
+  }
+
+  .rest {
+    display: flex;
+    gap: 6px;
+  }
+
+  .rest button {
+    flex: 1;
+    min-width: 0;
+    padding: 0 4px;
+  }
+
+  .name {
+    display: flex;
+    gap: 6px;
+  }
+
+  input {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--raised);
+    color: var(--text);
+    font: inherit;
+  }
+
+  .trouble {
+    color: var(--you-text);
+  }
+
+  /* Полоса снизу: то же самое в ряд. */
+  &.bar {
+    position: fixed;
+    top: auto;
+    bottom: 8px;
+    left: 50%;
+    z-index: 2;
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: center;
+    width: max-content;
+    max-width: calc(100vw - 16px);
+    margin: 0;
+    padding: 10px 12px;
+    box-shadow: var(--shadow);
+    transform: translateX(-50%);
+    right: auto;
+  }
+
+  .bar header {
+    display: flex;
+    gap: 6px;
+  }
+
+  .bar h2 {
+    font-size: 13px;
+    line-height: 18px;
+  }
+
+  .bar h3,
+  .bar .numbers,
+  .bar .way {
+    display: none;
+  }
+
+  &.bar > section,
+    &.bar > .acts {
+    flex-direction: row;
+    margin: 0;
+  }
+
+  .bar .rest button {
+    padding: 0 10px;
+  }
+}

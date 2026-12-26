@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import type { Core, Demand, Project, View } from '../../core'
 import type { Words } from '../../words'
 import { useAttempt } from './attempt'
@@ -23,22 +23,42 @@ import Kanban from './queue/Kanban.vue'
 import Timeline from './queue/Timeline.vue'
 import Side from './Side.vue'
 import StatusLine from './StatusLine.vue'
-import TaskList from './TaskList.vue'
+import type { By } from './tasks/arrange'
+import Chosen from './tasks/Chosen.vue'
+import Table from './tasks/Table.vue'
 import Views, { type Show } from './Views.vue'
 import './colors.css'
 import './base.css'
 
 /** Разделы в том порядке, в каком стоят слева. */
 const TABS: Tab[] = ['queue', 'tasks']
-/** `start`, `first` и `kind` — с какого вида, задачи и формы открыть: так снимают образцы. */
-const { core, words, start, first: opens, kind } = defineProps<{ core: Core; words: Words; start?: Show; first?: string; kind?: Kind }>()
+/** `start`, `first`, `kind` и `chosen` — с какого вида, задачи, формы и набора открыть: так снимают образцы. */
+const { core, words, start, first: opens, kind, chosen: preset } = defineProps<{ core: Core; words: Words; start?: Show; first?: string; kind?: Kind; chosen?: string[] }>()
 const projects = shallowRef<Project[]>()
 const path = ref('')
 const view = shallowRef<View>()
 const { trouble, attempt } = useAttempt(words)
 
 const { chosen, tab, show, board, toList, selected, floor, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
+// Набор на образце есть только в разделе задач: с него и начинают.
+if (preset) chosen.value = 'tasks'
 const list = useTemplateRef('list')
+const header = useTemplateRef('header')
+/** Поиск, раскладка и набор выбранных таблицы задач переживают переход в другой раздел. */
+const query = ref('')
+const by = ref<By>('state')
+const picked = ref<string[]>(preset ?? [])
+const rows = computed(() => new Map([...(view.value?.sections ?? []).flatMap((s) => s.rows), ...(view.value?.done ?? [])].map((r) => [r.id, r])))
+const chosenRows = computed(() => (tab.value === 'tasks' ? picked.value.flatMap((id) => rows.value.get(id) ?? []) : []))
+const many = computed(() => chosenRows.value.length > 1)
+// Узкому окну колонка справа легла бы поверх таблицы: тогда тоже полоса снизу. Ширина — как в panel.css.
+const narrow = ref(window.innerWidth < 1185)
+const resized = () => (narrow.value = window.innerWidth < 1185)
+onMounted(() => window.addEventListener('resize', resized))
+onBeforeUnmount(() => window.removeEventListener('resize', resized))
+watch(path, () => ((picked.value = preset ?? []), (query.value = '')))
+const check = (title: string) => core.compose.check({ bug: false, title, details: '', criteria: [], files: [], complexity: null, risky: false, stop: false, urgent: false, epic: null, shot: null, log: null })
+const find = () => toList().then(() => (tab.value === 'tasks' ? header.value?.find() : list.value?.find()))
 const { clock, at, shown, play, stop } = usePlayback(view, words)
 
 let seen = false
@@ -89,10 +109,13 @@ onMounted(() =>
     <Empty v-if="projects && !projects.length" :words="words" />
     <div v-else class="window" data-tauri-drag-region>
       <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="creating ? ('' as typeof tab) : tab" :mac="core.system === 'mac'" :selected="creating ? '' : selected" :act="act" :copy="take" @pick="open" @show="(to) => ((creating = undefined), history.visit(() => (chosen = to)))" @select="(id) => ((creating = undefined), select(id))" @create="creating ??= $event" />
-      <Create v-if="view && creating" :key="path" v-bind="{ core, words, view, path }" :from="creating" :start="kind" @act="act" @open="openTask" @search="((creating = undefined), toList().then(() => list?.find()))" @close="creating = undefined" />
+      <Create v-if="view && creating" :key="path" v-bind="{ core, words, view, path }" :from="creating" :start="kind" @act="act" @open="openTask" @search="((creating = undefined), find())" @close="creating = undefined" />
       <main v-show="!creating" data-tauri-drag-region>
         <Header
           v-if="view"
+          ref="header"
+          v-model:query="query"
+          v-model:by="by"
           :view="view"
           :words="words"
           :tab="tab"
@@ -102,7 +125,7 @@ onMounted(() =>
           @act="act"
           @back="history.back"
           @forward="history.forward"
-          @search="toList().then(() => list?.find())"
+          @search="find"
           @inspect="toggle"
         />
         <Foreseen :at="at">
@@ -116,12 +139,13 @@ onMounted(() =>
             <Kanban v-if="board" :view="shown!" :words="words" :selected="selected" :system="core.system" :tell="tell" :copy="copy" @select="select" />
             <Scheme v-else-if="tab === 'queue' && show === 'scheme'" v-bind="{ words, selected, floor }" :view="shown!" @select="select" @floor="(key) => ((floor = key), hidden && toggle())" />
             <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ words, selected }" :view="shown!" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
-            <TaskList v-else ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
+            <Table v-else v-model:query="query" :barred="many && (hidden || narrow)" v-model:picked="picked" v-bind="{ view, words, by, selected, check, tell }" @select="select" @open="reveal" />
             <Timeline v-if="tab === 'queue' && (view.places.length || view.forecast)" :view="view" :words="words" :now="clock" :at="at" @select="select" @play="play" @stop="stop" />
           </Page>
         </Foreseen>
       </main>
-      <Branch v-if="view && floor && !hidden && !creating" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
+      <Chosen v-if="view && many && !creating" v-model:width="width" v-bind="{ words, tell }" :key="`${hidden || narrow}`" :rows="chosenRows" :bar="hidden || narrow" @done="picked = []" />
+      <Branch v-else-if="view && floor && !hidden && !creating" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
       <Inspector
         v-else-if="view && card && !hidden && !creating"
         :key="`${path} ${selected}`"

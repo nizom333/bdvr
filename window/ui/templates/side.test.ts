@@ -20,6 +20,7 @@ const view: View = {
   ],
   queue: [],
   sections: [],
+  done: [],
   five_hours: null,
   week: null,
   troubles: [],

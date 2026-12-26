@@ -12,6 +12,8 @@ export interface Screen {
   first?: string
   /** На образце инспектор спрятан. */
   hidden?: boolean
+  /** Образец снят в разделе задач с этими выбранными. */
+  tasks?: string[]
   /** Образец снят на форме новой задачи: что в ней набрано и что ответила программа. */
   create?: { kind: 'task' | 'bug'; title: string; details?: string; urgent?: boolean; form: NewForm; soon: [Moment, Moment] }
 }
@@ -38,7 +40,7 @@ const row = (
   program = false,
   more: Partial<Row> = {},
 ): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: path(step, mark),
-  waits_for: [], risky: false, session: null, retry: null, defer: false, stops: [], asks: false, paused: null, ...more })
+  waits_for: [], risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, ...more })
 
 const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
 const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0, false, { risky: true, stops: ['merge'], asks: true })
@@ -57,6 +59,9 @@ const card: Card = {
   program: false,
   complexity: 'hard',
   risky: true,
+  criteria: [],
+  after: [],
+  before: [],
   words: refund.words,
   step: 0,
   time_here: { secs: 840, since: null },
@@ -107,6 +112,7 @@ const view: View = {
     { id: history.id, title: history.title, mark: 'works', words: 'идут тесты', program: true, time: { secs: 120, since: null }, session: 'ef56' },
   ],
   queue: [...paid, refund, receipt, history, retry, report],
+  done: [],
   sections: [
     { mark: 'yours', name: 'Ждут вас', count: 1, rows: [refund] },
     { mark: 'works', name: 'Идут', count: 2, rows: [receipt, history] },
@@ -144,6 +150,51 @@ const track = (now: Step['state'], name: 'code' | 'check' = 'code'): Step[] => [
   step('merge', 'ahead'),
   ...LATER.map((later) => step(later, 'ahead')),
 ]
+
+/** Раздел «Задачи» с тремя выбранными. */
+function tasks(): Screen {
+  const task = (number: string, title: string, mark: Row['mark'], words: string, complexity: Row['complexity'], more: Partial<Row> = {}): Row => ({
+    ...row(0, title, mark, words, complexity, null, false, more),
+    id: `shop-${number}`,
+    number,
+  })
+  const at = (step: number, program = false) => ({ step, program })
+  const stop = { stop: true }
+  const money = { stop: true, risky: true }
+  const sections: [Row['mark'], string, Row[]][] = [
+    ['yours', 'Нужны вы', [task('pay.3', 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', { ...money, ...at(0) }), task('find.4', 'Подсказки при вводе', 'yours', 'нет критериев', 'medium')]],
+    ['works', 'В работе', [task('pay.5', 'История платежей', 'works', 'идут тесты', 'medium', at(1, true)), task('pay.4', 'Письмо с чеком', 'works', 'пишет тест без почты', 'medium', at(0))]],
+    ['own', 'Делаете вы', [task('49', 'Запись DNS для писем', 'own', 'код пишете вы', 'simple')]],
+    ['ready', 'Можно начать', [
+      task('pay.6', 'Повтор платежа', 'ready', 'ждёт свободного места', 'simple', money),
+      task('find.1', 'Индекс товаров', 'ready', '', 'medium', stop),
+      task('find.2', 'Строка поиска в шапке', 'ready', '', 'simple'),
+      task('41', 'Сбой при нулевой сумме', 'ready', 'срочный баг', 'medium', { ...money, bug: true }),
+      task('52', 'Сжать картинки каталога', 'ready', '', 'simple'),
+      task('53', 'Ленивая загрузка картинок', 'ready', '', 'simple'),
+      task('47', 'Обновить Laravel до 13', 'ready', '', 'hard', stop),
+    ]],
+    ['waits', 'Ждут других', [
+      task('pay.7', 'Отчёт бухгалтеру', 'waits', 'после задачи 5', 'medium', stop),
+      task('find.3', 'Фильтр по цене и цвету', 'waits', 'после задачи 1', 'medium'),
+      task('find.5', 'Страница результатов', 'waits', 'после задач 1 и 2', 'hard'),
+      task('find.6', 'Поиск с опечатками', 'waits', 'после задачи 1', 'medium'),
+      task('48', 'Убрать старую корзину', 'waits', 'после задачи 47', 'medium'),
+    ]],
+    ['later', 'Отложены', ['Тёмная тема', 'Отзывы', 'Сравнение товаров'].map((title, i) => task(`${60 + i}`, title, 'later', '', null))],
+  ]
+  const main = timed(screen(track('you'), {}), busy)
+  return {
+    ...main,
+    view: {
+      ...main.view,
+      sections: sections.map(([mark, name, rows]) => ({ mark, name, count: rows.length, rows })),
+      done: ['Подключить банк', 'Форма оплаты', 'Каталог'].map((title, i) => task(`${i + 1}`, title, 'done', 'готово', null)),
+    },
+    first: 'shop-41',
+    tasks: ['shop-52', 'shop-53', 'shop-41'],
+  }
+}
 
 /** Тот же макет с задачей 3 в другом положении. */
 function screen(steps: Step[], change: Partial<Card>): Screen {
@@ -346,6 +397,7 @@ export const screens: Record<string, Screen> = {
   Compact: { ...timed(screen(track('you'), {}), busy), hidden: true },
   Calm: calm(),
   Stopped: stopped(),
+  Tasks: tasks(),
   Line: { view: list, cards: { [card.id]: card }, start: 'list' },
   Limit: limit(),
   NewTask: {

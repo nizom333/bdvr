@@ -55,7 +55,7 @@ test('режим, «пусть решит сама» и переключател
   await flushPromises()
   await page.find('aside.card button[aria-pressed="true"]').trigger('click')
   await flushPromises()
-  expect(act).toHaveBeenLastCalledWith('/work/shop', { do: 'mode', issue: 'shop-pay.3', stop: false })
+  expect(act).toHaveBeenLastCalledWith('/work/shop', { do: 'mode', issues: ['shop-pay.3'], stop: false })
   await page.findAll('aside.card button').find((b) => b.text() === ru.decide)!.trigger('click')
   await flushPromises()
   expect(act).toHaveBeenLastCalledWith('/work/shop', { do: 'answer', issue: 'shop-pay.3', text: ru.decideText })

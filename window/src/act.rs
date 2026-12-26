@@ -6,10 +6,11 @@ use std::process::Command;
 
 use bdvr::board::{Board, Demand};
 use bdvr::engine::Engine;
+use bdvr::forest::Forest;
 use bdvr::how::{self, How};
 use bdvr::store::New;
 use bdvr::tasks::Door;
-use bdvr::{config, rate, settings, tab, watch, words};
+use bdvr::{accept, config, merge, rate, settings, tab, watch, words, work};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -40,9 +41,9 @@ pub enum Act {
         issue: String,
         since: Timestamp,
     },
-    /// «С остановкой» (`stop`) или «Сама» — одной задаче.
+    /// «С остановкой» (`stop`) или «Сама».
     Mode {
-        issue: String,
+        issues: Vec<String>,
         stop: bool,
     },
     Model {
@@ -54,9 +55,22 @@ pub enum Act {
     Order {
         issues: Vec<String>,
     },
+    /// «Начать с этих»: названные встают в начало порядка, остальной порядок прежний.
+    First {
+        issues: Vec<String>,
+    },
+    /// «В группу», как `bdvr group add`.
+    Group {
+        issues: Vec<String>,
+        name: String,
+    },
+    /// «Объединить», как `bdvr merge`: всё вливается в первую.
+    Merge {
+        issues: Vec<String>,
+    },
     /// Убрать из готовых: очередь отложенную не берёт.
     Defer {
-        issue: String,
+        issues: Vec<String>,
     },
     /// Открыть сессию в терминале; кнопка есть только на Mac.
     Open {
@@ -178,16 +192,36 @@ fn script(dir: &Path, session: &str, line: &str) -> std::io::Result<PathBuf> {
 }
 
 /// Отложить — статус задачи, а не поручение: пишется в хранилище задач сразу.
-fn defer(home: &Path, project: &Path, board: &Board, issue: &str) -> Result<()> {
-    let held = board
-        .queue()?
-        .is_some_and(|q| q.job(issue).is_some() || q.parked(issue).is_some_and(|p| p.why.returns() || p.why.open()));
+fn defer(home: &Path, project: &Path, board: &Board, issues: &[String]) -> Result<()> {
+    let queue = board.queue()?;
     let tasks = tasks(home, project, board)?;
     let all = tasks.list()?;
-    let is = all.iter().find(|is| is.id == issue).ok_or_else(|| Refusal::ForeignTask { issue: issue.to_owned() })?;
-    let merging = all.iter().any(|main| !main.closed() && main.merging().any(|of| of == issue));
-    ensure(!held && !is.closed() && !is.held() && !merging, || Refusal::Held { issue: issue.to_owned() })?;
-    Ok(tasks.defer(issue)?)
+    // Сначала проверяются все: отказ на третьей не должен оставить две отложенными.
+    for issue in issues {
+        let held = queue.as_ref().is_some_and(|q| {
+            q.job(issue).is_some() || q.parked(issue).is_some_and(|p| p.why.returns() || p.why.open())
+        });
+        let is = all.iter().find(|is| is.id == *issue).ok_or_else(|| Refusal::ForeignTask { issue: issue.clone() })?;
+        let merging = all.iter().any(|main| !main.closed() && main.merging().any(|of| of == issue));
+        ensure(!held && !is.closed() && !is.held() && !merging, || Refusal::Held { issue: issue.clone() })?;
+    }
+    issues.iter().try_for_each(|issue| Ok(tasks.defer(issue)?))
+}
+
+fn group(home: &Path, project: &Path, board: &Board, name: &str, issues: &[String]) -> Result<()> {
+    let tasks = tasks(home, project, board)?;
+    let all = tasks.list()?;
+    if let Some(issue) = issues.iter().find(|id| !all.iter().any(|is| is.id == **id)) {
+        return Err(Refusal::ForeignTask { issue: issue.clone() });
+    }
+    Ok(bdvr::group::add(&tasks, name, issues, |_| {})?)
+}
+
+fn merge(home: &Path, project: &Path, board: &Board, issues: &[String]) -> Result<()> {
+    let Some((keep, others)) = issues.split_first() else { return Err(other(words::MERGE_NOTHING.to_owned())) };
+    let tasks = tasks(home, project, board)?;
+    let plan = merge::plan(&Forest::new(tasks.list()?), keep, others, &merge::taken(board)?)?;
+    Ok(merge::apply(&tasks, &accept::root(home), &work::main_tree(project), &plan)?)
 }
 
 pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
@@ -202,11 +236,15 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
     match &act {
         Act::Chain { on } => return Ok(board.set_chain(*on)?),
         Act::New { title } => return add(home, project, title),
-        Act::Defer { issue } => return defer(home, project, &board, issue),
-        Act::Mode { issue, stop } => {
+        Act::Defer { issues } => return defer(home, project, &board, issues),
+        Act::Group { issues, name } => return group(home, project, &board, name.trim(), issues),
+        Act::Merge { issues } => return merge(home, project, &board, issues),
+        Act::Mode { issues, stop } => {
             // Метка без значения: «начало» — она вся.
             let (pin, value) = rate::STOP.split_at(rate::STOP.len() - "merge".len());
-            return mark(home, project, &board, issue, &[(pin, stop.then_some(value))]);
+            return issues
+                .iter()
+                .try_for_each(|issue| mark(home, project, &board, issue, &[(pin, stop.then_some(value))]));
         }
         Act::Model { issue, model, effort } => {
             ensure(MODELS.contains(&model.as_str()) && EFFORTS.contains(&effort.as_str()), || {
@@ -223,6 +261,14 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
     }
     let queue = board.queue()?.ok_or(Refusal::NoQueue)?;
     let resume = || words::at_project("bdvr resume", project);
+    let act = match act {
+        Act::First { mut issues } => {
+            let rest: Vec<String> = queue.order.iter().filter(|id| !issues.contains(id)).cloned().collect();
+            issues.extend(rest);
+            Act::Order { issues }
+        }
+        act => act,
+    };
     let demand = match act {
         Act::Order { issues } => {
             // Стоящая очередь поручений не читает, а окно должно показать новый порядок сразу: под её замком
@@ -283,7 +329,8 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             Demand::Retry { issue }
         }
         Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } | Act::Open { .. } => return Ok(()),
-        Act::Chain { .. } | Act::New { .. } => unreachable!(),
+        Act::Group { .. } | Act::Merge { .. } => return Ok(()),
+        Act::Chain { .. } | Act::New { .. } | Act::First { .. } => unreachable!(),
     };
     Ok(board.demand(&demand)?)
 }
@@ -450,6 +497,78 @@ mod tests {
         assert_eq!(demands(&board), [Demand::Order { issues: vec!["a".into(), "b".into()] }]);
     }
 
+    /// Своё хранилище с задачами по названиям; отдаёт их номера.
+    fn own(home: &Path, project: &Path, board: &Board, titles: &[&str]) -> Vec<String> {
+        board.clear().expect("очереди нет");
+        std::fs::create_dir_all(home.join(".config/bdvr")).expect("настройки");
+        std::fs::write(home.join(".config/bdvr/config.json"), r#"{"tasks":{"store":"own"}}"#).expect("настройки");
+        let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(project).status();
+        assert!(git.expect("git").success());
+        Store::create(&home.join(".config/bdvr"), project, "shop", "t").expect("хранилище");
+        for title in titles {
+            perform(home, project, Act::New { title: (*title).into() }).expect("запись");
+        }
+        let all = Door::of(home, project).expect("дверь").list().expect("задачи");
+        let id = |title: &&str| all.iter().find(|t| t.title == *title).expect("задача").id.clone();
+        titles.iter().map(id).collect()
+    }
+
+    #[test]
+    fn chosen_tasks_get_a_mode_a_group_and_a_deferral_together_or_not_at_all() {
+        let (home, project, board) = stand("bulk");
+        let ids = own(&home, &project, &board, &["Сжать картинки", "Ленивая загрузка", "Обновить Laravel"]);
+        let two = ids[..2].to_vec();
+        let task = |id: &str| {
+            let all = Door::of(&home, &project).expect("дверь").list().expect("задачи");
+            all.into_iter().find(|t| t.id == id).expect("задача")
+        };
+
+        perform(&home, &project, Act::Mode { issues: two.clone(), stop: true }).expect("режим");
+        perform(&home, &project, Act::Group { issues: two.clone(), name: " speed ".into() }).expect("группа");
+        assert!(two.iter().all(|id| task(id).labels.iter().any(|l| l == "group:speed") && rate::stops(&task(id))));
+        assert!(task(&ids[2]).labels.is_empty());
+
+        let said = refusal(&home, &project, Act::Group { issues: two.clone(), name: "a b".into() });
+        assert_eq!(said, other(words::group_name_bad("a b")));
+
+        let foreign = Refusal::ForeignTask { issue: "чужая".into() };
+        let issues = vec![ids[2].clone(), "чужая".into()];
+        assert_eq!(refusal(&home, &project, Act::Defer { issues: issues.clone() }), foreign);
+        assert_eq!(refusal(&home, &project, Act::Group { issues, name: "x".into() }), foreign);
+        assert_eq!(task(&ids[2]).status, Status::Open);
+        assert!(task(&ids[2]).labels.is_empty());
+        perform(&home, &project, Act::Defer { issues: two.clone() }).expect("отложить");
+        assert!(two.iter().all(|id| task(id).status == Status::Deferred));
+    }
+
+    #[test]
+    fn chosen_tasks_merge_into_the_first_one_as_the_command_does() {
+        let (home, project, board) = stand("merge");
+        let ids = own(&home, &project, &board, &["Сжать картинки", "Ленивая загрузка"]);
+        let task = |id: &str| {
+            let all = Door::of(&home, &project).expect("дверь").list().expect("задачи");
+            all.into_iter().find(|t| t.id == id).expect("задача")
+        };
+
+        let said = refusal(&home, &project, Act::Merge { issues: ids[..1].to_vec() });
+        assert_eq!(said, other(words::MERGE_NOTHING.to_owned()));
+        perform(&home, &project, Act::Merge { issues: ids.clone() }).expect("объединить");
+
+        assert!(task(&ids[0]).description.contains("Ленивая загрузка"));
+        assert!(task(&ids[1]).closed());
+    }
+
+    #[test]
+    fn start_with_these_puts_them_first_and_keeps_the_rest_of_the_order() {
+        let (home, project, board) = stand("first");
+        let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        perform(&home, &project, Act::Order { issues: ids(&["a", "b", "c"]) }).expect("порядок");
+
+        perform(&home, &project, Act::First { issues: ids(&["c", "d"]) }).expect("с этих");
+
+        assert_eq!(board.queue().expect("очередь").expect("есть").order, ["c", "d", "a", "b"]);
+    }
+
     #[test]
     fn the_session_opens_as_a_script_with_the_line_the_person_would_type() {
         let (home, _, _) = stand("script");
@@ -490,7 +609,7 @@ mod tests {
         let model =
             |issue: &str, model: &str| Act::Model { issue: issue.into(), model: model.into(), effort: "low".into() };
 
-        perform(&home, &project, Act::Mode { issue: one.clone(), stop: true }).expect("режим");
+        perform(&home, &project, Act::Mode { issues: vec![one.clone()], stop: true }).expect("режим");
         perform(&home, &project, model(&one, "opus")).expect("модель");
         perform(&home, &project, model(&one, "haiku")).expect("модель");
 
@@ -498,7 +617,7 @@ mod tests {
         said.sort();
         assert_eq!(said, ["effort:low", "model:haiku", "stop:merge"]);
         assert_eq!(labels(&two), Vec::<String>::new());
-        perform(&home, &project, Act::Mode { issue: one.clone(), stop: false }).expect("режим");
+        perform(&home, &project, Act::Mode { issues: vec![one.clone()], stop: false }).expect("режим");
         assert!(!labels(&one).contains(&"stop:merge".to_owned()));
         assert_eq!(refusal(&home, &project, model("a", "opus")), Refusal::Started { issue: "a".into() });
         assert!(matches!(refusal(&home, &project, model(&two, "gpt")), Refusal::Other { .. }));
@@ -520,7 +639,7 @@ mod tests {
         // Ждущую лимита очередь вернёт сама: откладывать её нечем.
         queue.parked[0].why = Why::Limit { until: Timestamp::UNIX_EPOCH };
         board.save(&queue).expect("очередь");
-        let defer = |issue: &str| Act::Defer { issue: issue.into() };
+        let defer = |issue: &str| Act::Defer { issues: vec![issue.into()] };
         let status = |id: &str| tasks.list().expect("задачи").into_iter().find(|is| is.id == id).expect(id).status;
 
         perform(&home, &project, defer(&free)).expect("отложить");

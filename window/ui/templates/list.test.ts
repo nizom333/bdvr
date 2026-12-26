@@ -118,7 +118,7 @@ test('правый щелчок даёт своё меню: сессия, ком
     await flushPromises()
     items = await menu('5')
   }
-  expect(asked).toEqual([{ do: 'open', session: 'ef56' }, { do: 'retry', issue: stopped.id, since: stopped.retry }, { do: 'defer', issue: stopped.id }])
+  expect(asked).toEqual([{ do: 'open', session: 'ef56' }, { do: 'retry', issue: stopped.id, since: stopped.retry }, { do: 'defer', issues: [stopped.id] }])
   expect(copied).toEqual(['ef56'])
 
   // Без сессии и не остановленная: открыть, скопировать и вернуть нечего.

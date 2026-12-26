@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
 use crate::forest::{Forest, GROUP_PREFIX, Hold, Target};
+use crate::tasks::Door;
 use crate::words;
 
 /// Метка группы с этим именем.
@@ -37,6 +38,17 @@ pub fn names(forest: &Forest) -> Vec<String> {
         .filter(|n| !n.is_empty())
         .collect();
     found.into_iter().map(str::to_owned).collect()
+}
+
+/// Пишет метку группы каждой из задач; `joined` зовётся после каждой записи.
+pub fn add(tasks: &Door, name: &str, ids: &[String], mut joined: impl FnMut(&str)) -> Result<()> {
+    check_name(name)?;
+    let label = label(name);
+    for id in ids {
+        tasks.label(id, &label)?;
+        joined(id);
+    }
+    Ok(())
 }
 
 /// Названные в `bdvr run <ID>…` задачи, собранные в группу; в bd ещё ничего не записано.

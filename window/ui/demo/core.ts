@@ -1,6 +1,7 @@
 /** Программа понарошку: страница открывается без Tauri на данных макета. В сборку окна не попадает. */
 import type { Core, View } from '../core'
 import { screens } from './shop'
+import { tty } from './tty'
 
 export function demo(name: string): Core {
   const screen = screens[name]
@@ -27,6 +28,13 @@ export function demo(name: string): Core {
       picture: async () => '/work/shot.png',
       dropped: async () => () => {},
     },
-    terminal: async () => ({ input: async () => {}, close: async () => {} }),
+    terminal: async (_, session, size, on) => {
+      const said = tty(session, size.cols)
+      on({ rows: said.length, cols: size.cols, lines: said.map((runs, row) => [row, runs]), cursor: null, ended: null })
+      return { input: async () => {}, close: async () => {} }
+    },
+    popout: async () => {},
+    popin: async () => {},
+    returned: async () => {},
   }
 }

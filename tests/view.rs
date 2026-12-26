@@ -948,6 +948,23 @@ fn the_table_gets_done_tasks_marks_epics_groups_and_the_card_of_an_untouched_tas
 }
 
 #[test]
+fn the_card_lists_when_the_task_is_ready() {
+    let mut s = shot();
+    let all = json!([
+        {"id": "a", "title": "Первая", "status": "open", "created_at": t(0),
+         "description": "Что сделать\n- [ ] Возврат из карточки\n- [x] Двойного возврата нет",
+         "acceptance_criteria": "- [ ] Есть тест"},
+        {"id": "b", "title": "Вторая", "status": "open", "created_at": t(0), "acceptance_criteria": "Скидка 5%\n\n- Копейки не теряются"},
+        {"id": "c", "title": "Третья", "status": "open", "created_at": t(0), "description": "Просто текст"},
+    ]);
+    s.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    let criteria = |id| View::of(&s, t(30)).about(&s, id, &[]).card.unwrap().criteria;
+    assert_eq!(criteria("a"), ["Возврат из карточки", "Двойного возврата нет", "Есть тест"]);
+    assert_eq!(criteria("b"), ["Скидка 5%", "Копейки не теряются"]);
+    assert!(criteria("c").is_empty());
+}
+
+#[test]
 fn inside_the_running_epic_numbers_lose_its_prefix_and_beside_other_epics_keep_it() {
     let mut epic = shot();
     let all = json!([

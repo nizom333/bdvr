@@ -1,8 +1,6 @@
 //! Поручения страницы очереди: те же и теми же значениями, что с экрана терминала.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use bdvr::board::{Board, Demand};
 use bdvr::engine::{Engine, Queue, Why};
@@ -87,10 +85,6 @@ pub enum Act {
     /// Убрать из готовых: очередь отложенную не берёт.
     Defer {
         issues: Vec<String>,
-    },
-    /// Открыть сессию в терминале; кнопка есть только на Mac.
-    Open {
-        session: String,
     },
 }
 
@@ -202,15 +196,6 @@ fn mark(home: &Path, project: &Path, board: &Board, issue: &str, set: &[(&str, O
     Ok(())
 }
 
-/// Файл `.command` открывает терминал по умолчанию: разрешения управлять чужой программой это не просит.
-fn script(dir: &Path, session: &str, line: &str) -> std::io::Result<PathBuf> {
-    let path = dir.join(format!("bdvr-session-{session}.command"));
-    fs::write(&path, format!("#!/bin/sh\n{line}\n"))?;
-    #[cfg(unix)]
-    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    Ok(path)
-}
-
 /// Отложить — статус задачи, а не поручение: пишется в хранилище задач сразу.
 fn defer(home: &Path, project: &Path, board: &Board, issues: &[String]) -> Result<()> {
     let queue = board.queue()?;
@@ -245,12 +230,6 @@ fn merge(home: &Path, project: &Path, board: &Board, issues: &[String]) -> Resul
 }
 
 pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
-    if let Act::Open { session } = &act {
-        let line = command(home, project, Some(session))?;
-        let path = script(&std::env::temp_dir(), session, &line).map_err(anyhow::Error::from)?;
-        let opened = Command::new("open").arg(&path).status().map_err(anyhow::Error::from)?;
-        return ensure(opened.success(), || other(opened.to_string()));
-    }
     let board = board(home, project)?;
     // Этим поручениям идущая очередь не нужна.
     match &act {
@@ -364,7 +343,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             exits::drop_criterion(&root, project, &board, &tasks, &issue, None)?;
             Demand::Retry { issue }
         }
-        Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } | Act::Open { .. } => return Ok(()),
+        Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } => return Ok(()),
         Act::Group { .. } | Act::Merge { .. } => return Ok(()),
         Act::Chain { .. } | Act::New { .. } | Act::Auto { .. } | Act::First { .. } => unreachable!(),
     };
@@ -417,6 +396,7 @@ pub fn command(home: &Path, project: &Path, session: Option<&str>) -> Result<Str
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::process::Command;
 
     use bdvr::engine::{Parked, Queue, Why, Words};
     use bdvr::forest::Target;
@@ -666,14 +646,6 @@ mod tests {
         perform(&home, &project, Act::First { issues: ids(&["c", "d"]) }).expect("с этих");
 
         assert_eq!(board.queue().expect("очередь").expect("есть").order, ["c", "d", "a", "b"]);
-    }
-
-    #[test]
-    fn the_session_opens_as_a_script_with_the_line_the_person_would_type() {
-        let (home, _, _) = stand("script");
-        let path = script(&home, "ab12", "cd /shop && claude attach ab12").expect("файл");
-        assert_eq!(std::fs::read_to_string(&path).expect("текст"), "#!/bin/sh\ncd /shop && claude attach ab12\n");
-        assert!(path.to_string_lossy().ends_with(".command"));
     }
 
     #[test]

@@ -1,21 +1,22 @@
 <script setup lang="ts">
-import type { Core, Demand } from '../../../core'
+import { inject } from 'vue'
 import type { Words } from '../../../words'
 import Command from '../Command.vue'
 import Icon from '../Icon.vue'
 import Button from '../parts/Button.vue'
+import { OpenSession } from '../session/inject'
 import { useTell } from './tell'
 
 /** Кнопки сессии; `resume` — очередь никто не ведёт: чем продолжить. */
 const props = defineProps<{
+  issue: string
   session: string | null
   resume: string | null
-  system: Core['system']
   words: Words
-  tell: (what: Demand) => Promise<void>
   copy: (session: string | null) => Promise<void>
 }>()
 const { busy, trouble, tell } = useTell(props.words)
+const open = inject(OpenSession, () => {}, true)
 </script>
 
 <template>
@@ -25,7 +26,7 @@ const { busy, trouble, tell } = useTell(props.words)
   </section>
   <section v-if="session">
     <p class="buttons">
-      <Button v-if="system === 'mac'" kind="black" :disabled="busy" @click="tell(() => props.tell({ do: 'open', session: session! }))">
+      <Button kind="black" @click="open(issue)">
         <Icon name="session" />{{ words.openSession }}
       </Button>
       <Button :disabled="busy" @click="tell(() => copy(session))">{{ words.copyCommand }}</Button>

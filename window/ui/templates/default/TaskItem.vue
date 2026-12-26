@@ -8,16 +8,15 @@ import Bar from './parts/Bar.vue'
 import Tile from './parts/Tile.vue'
 import { progress } from './progress'
 import { sign } from './sign'
-import Terminal from './Terminal.vue'
+import OpenSession from './OpenSession.vue'
 
-const { task, words, number, ahead, copy } = defineProps<{
+const { task, words, number, ahead } = defineProps<{
   task: Now
   words: Words
   number: string
   /** Шаг прогноза, в котором задача идёт сейчас. */
   ahead?: Ahead
   selected: boolean
-  copy: (session: string) => Promise<boolean>
 }>()
 defineEmits<{ select: [] }>()
 
@@ -39,7 +38,7 @@ const at = computed(() => progress(task, ahead, words, now.value))
         <Bar v-if="at.bar" :parts="at.bar" />
       </span>
     </button>
-    <Terminal v-if="task.session" :session="task.session" :words="words" :copy="copy" />
+    <OpenSession v-if="task.session" :issue="task.id" :words="words" />
   </li>
 </template>
 
@@ -130,7 +129,7 @@ b {
   height: 2px;
 }
 
-/* Полоска хода идёт и под кнопкой терминала. */
+/* Полоска хода идёт и под кнопкой сессии. */
 .withTerminal :deep(.text > svg) {
   width: calc(100% + 31px);
 }

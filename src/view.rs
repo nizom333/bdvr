@@ -197,8 +197,6 @@ pub struct Card {
     pub complexity: Option<Level>,
     /// Как [`Row::risky`].
     pub risky: bool,
-    /// Пункты «- [ ]» описания и критериев.
-    pub criteria: Vec<String>,
     /// Номера открытых задач, после которых эта может начаться, и тех, что ждут её.
     pub after: Vec<String>,
     pub before: Vec<String>,
@@ -232,6 +230,8 @@ pub struct Card {
     pub time: Option<Clock>,
     /// Последние события задачи, новые сверху.
     pub events: Vec<Event>,
+    /// Когда задача готова: критерии приёмки по одному.
+    pub criteria: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -295,6 +295,20 @@ fn text(of: &str) -> String {
     plain(&of.replace('\t', "    ")).trim().to_owned()
 }
 
+/// Отмеченные пункты описания и поля критериев; нет ни одного — строки поля.
+fn criteria(is: &Issue) -> Vec<String> {
+    let item = |l: &str| {
+        let rest = l.trim_start().strip_prefix("- [")?;
+        rest.strip_prefix(" ]").or_else(|| rest.strip_prefix("x]")).map(line)
+    };
+    let lines = is.description.lines().chain(is.acceptance_criteria.lines());
+    let mut all: Vec<String> = lines.filter_map(item).collect();
+    if all.is_empty() {
+        all = is.acceptance_criteria.lines().map(|l| line(l.trim_start().trim_start_matches("- "))).collect();
+    }
+    all.iter().map(|one| one.trim().to_owned()).filter(|one| !one.is_empty()).collect()
+}
+
 fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
     let parked = shot.queue.as_ref().and_then(|q| q.parked(id));
     let (title, details) = match parked.map(|p| &p.why) {
@@ -330,17 +344,6 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
         criterion: shot.unmet.get(id).map(|what| text(what)),
         auto: (kind == AskKind::Check).then(|| shot.setting("queue.stronger").on()),
     }
-}
-
-/// Пункты чек-листа задачи, отмеченные тоже.
-fn criteria(is: &Issue) -> Vec<String> {
-    let lines = is.description.lines().chain(is.acceptance_criteria.lines());
-    lines
-        .filter_map(|l| l.trim_start().strip_prefix("- [ ]").or_else(|| l.trim_start().strip_prefix("- [x]")))
-        .map(str::trim)
-        .filter(|said| !said.is_empty())
-        .map(line)
-        .collect()
 }
 
 /// Номер задачи так, как его показывают строки.
@@ -689,7 +692,6 @@ impl View {
                 program: row.program,
                 complexity: row.complexity,
                 risky: row.risky,
-                criteria: is.map(criteria).unwrap_or_default(),
                 after: row.waits_for.iter().map(|w| short(shot, w)).collect(),
                 before: listed
                     .clone()
@@ -711,6 +713,7 @@ impl View {
                 changes: None,
                 time,
                 events: events.map(|e| event(shot, e)).collect(),
+                criteria: is.map(criteria).unwrap_or_default(),
             }
         });
         self

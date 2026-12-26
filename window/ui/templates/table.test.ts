@@ -32,6 +32,9 @@ const core: Core = {
     asked.push(what)
   },
   copy: async () => {},
+  popout: async () => {},
+  popin: async () => {},
+  returned: async () => {},
   terminal: async () => ({ input: async () => {}, close: async () => {} }),
 }
 

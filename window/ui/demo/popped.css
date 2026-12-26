@@ -1,0 +1,39 @@
+/* Только для образца: окно системы поверх страницы, по размерам макета. */
+#popped {
+  position: fixed;
+  z-index: 100;
+  top: 190px;
+  left: 374px;
+  width: 820px;
+  height: 560px;
+  overflow: hidden;
+  border-radius: 16px;
+  box-shadow: 0 24px 80px rgb(0 0 0 / 0.35), 0 0 0 0.5px rgb(0 0 0 / 0.3);
+}
+
+#popped > div,
+#popped .frame {
+  height: 100%;
+}
+
+#popped i {
+  position: absolute;
+  top: 16px;
+  left: 15px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--track);
+}
+
+#popped i:nth-of-type(1) {
+  background: #ff5f57;
+}
+
+#popped i:nth-of-type(2) {
+  left: 35px;
+}
+
+#popped i:nth-of-type(3) {
+  left: 55px;
+}

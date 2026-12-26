@@ -28,7 +28,6 @@ const draggable = (column: Column, row: Row) => column === 'wait' && row.mark !=
         :row="row"
         :view="view"
         :words="words"
-        :mac="mac"
         :selected="row.id === selected"
         @select="$emit('select', row.id)"
         @session="$emit('session', row)"

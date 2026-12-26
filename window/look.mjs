@@ -119,7 +119,8 @@ async function shoot(browser, url, { width, height, dark }) {
   browser.errors.length = 0
   await page.ask('Page.navigate', { url })
   // Готово, когда нарисована карточка выбранной задачи и шрифты на месте; где инспектор спрятан образцом — без неё.
-  const ready = `!!document.querySelector('#app aside.card section') || (!!document.querySelector('#app main h1') && !!JSON.parse(localStorage.getItem('inspector') ?? '{}').hidden) || !!document.querySelector('#app .create .facts b')`
+  // Экран с сессией готов, когда терминал нарисовал строки.
+  const ready = `new URLSearchParams(location.search).get('screen')?.startsWith('Session') ? !!document.querySelector('section.agent [data-row]') : (!!document.querySelector('#app aside.card section') || (!!document.querySelector('#app main h1') && !!JSON.parse(localStorage.getItem('inspector') ?? '{}').hidden) || !!document.querySelector('#app .create .facts b'))`
   while (!(await page.run(ready).catch(() => false))) {
     if (browser.errors.length) throw new Error(`страница упала: ${browser.errors[0]}`)
     await sleep(50)
@@ -131,7 +132,7 @@ async function shoot(browser, url, { width, height, dark }) {
 }
 
 /** Считается в странице: у Node нет своего разбора PNG. */
-async function compare(sample, ours, noise) {
+async function compare(sample, ours, noise, bare) {
   const load = async (data) => {
     const image = new Image()
     image.src = 'data:image/png;base64,' + data
@@ -140,7 +141,8 @@ async function compare(sample, ours, noise) {
   }
   const [theirs, mine] = [await load(sample), await load(ours)]
   // Окно на образце: вокруг него полоса меню (28) и рабочий стол (6), это система.
-  const [w, h] = [theirs.width - 12, theirs.height - 34]
+  const [dx, dy] = bare ? [0, 0] : [6, 28]
+  const [w, h] = bare ? [theirs.width, theirs.height] : [theirs.width - 12, theirs.height - 34]
   const canvas = (width, height) => {
     const c = document.createElement('canvas')
     c.width = width
@@ -152,7 +154,7 @@ async function compare(sample, ours, noise) {
     c.drawImage(image, -x, -y)
     return c.getImageData(0, 0, w, h)
   }
-  const a = pixels(theirs, 6, 28)
+  const a = pixels(theirs, dx, dy)
   const b = pixels(mine, 0, 0)
   const marks = new ImageData(w, h)
   const differs = new Uint8Array(w * h)
@@ -226,7 +228,8 @@ async function main() {
     deadline(name)
     const sample = readFileSync(join(SHOTS, `${name}.png`))
     // Ширина и высота в заголовке PNG; из них вычитаются меню и рабочий стол вокруг окна.
-    const size = { width: sample.readUInt32BE(16) - 12, height: sample.readUInt32BE(20) - 34 }
+    const bare = !!screens[name].bare
+    const size = { width: sample.readUInt32BE(16) - (bare ? 0 : 12), height: sample.readUInt32BE(20) - (bare ? 0 : 34) }
     const asked = { width: width ?? size.width, height: size.height, dark: !!values.dark }
     const ours = await shoot(browser, `${address}/demo/index.html?screen=${name}`, asked)
     // Образец снят в одном виде: с другой темой или шириной сравнивать нечего.
@@ -238,7 +241,7 @@ async function main() {
       continue
     }
     const page = await tab(browser)
-    const { shares, png } = await page.run(`(${compare})(${JSON.stringify(sample.toString('base64'))}, ${JSON.stringify(ours)}, ${NOISE})`)
+    const { shares, png } = await page.run(`(${compare})(${JSON.stringify(sample.toString('base64'))}, ${JSON.stringify(ours)}, ${NOISE}, ${bare})`)
     await page.close()
     const file = join(out, `${name}.png`)
     writeFileSync(file, Buffer.from(png, 'base64'))

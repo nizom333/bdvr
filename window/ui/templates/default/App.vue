@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import Access from './Access.vue'
-import type { Core, Demand, Project, View } from '../../core'
+import type { Core, Demand, Popped, Project, View } from '../../core'
 import type { Words } from '../../words'
 import { useAttempt } from './attempt'
 import Caption from './Caption.vue'
@@ -24,6 +24,10 @@ import Kanban from './queue/Kanban.vue'
 import Timeline from './queue/Timeline.vue'
 import Side from './Side.vue'
 import StatusLine from './StatusLine.vue'
+import Criteria from './session/Criteria.vue'
+import Session from './session/Session.vue'
+import Tasks from './session/Tasks.vue'
+import { useSession, type Mode } from './session/useSession'
 import type { By } from './tasks/arrange'
 import Chosen from './tasks/Chosen.vue'
 import Table from './tasks/Table.vue'
@@ -33,8 +37,8 @@ import './base.css'
 
 /** Разделы в том порядке, в каком стоят слева. */
 const TABS: Tab[] = ['queue', 'tasks']
-/** `start`, `first`, `kind` и `chosen` — с какого вида, задачи, формы и набора открыть: так снимают образцы. */
-const { core, words, start, first: opens, kind, chosen: preset } = defineProps<{ core: Core; words: Words; start?: Show; first?: string; kind?: Kind; chosen?: string[] }>()
+/** `start`, `first`, `session`, `kind` и `chosen` — с чего открыть: так снимают образцы. `popped` — это отдельное окно сессии. */
+const { core, words, start, first: opens, session, popped, kind, chosen: preset } = defineProps<{ core: Core; words: Words; start?: Show; first?: string; session?: Mode; popped?: Popped; kind?: Kind; chosen?: string[] }>()
 const projects = shallowRef<Project[]>()
 const path = ref('')
 const view = shallowRef<View>()
@@ -69,7 +73,7 @@ function receive(fresh: View) {
   seen = true
   // Пока человек не выбрал сам: первая ждущая его, а без неё идущая. Дальше выбор не прыгает.
   const first = fresh.now.find((t) => t.mark === 'yours') ?? fresh.now[0]
-  if (!selected.value && first) look(opens ?? first.id)
+  if (!selected.value && (popped || first)) look(popped?.issue ?? opens ?? first!.id)
 }
 
 const open = (next: string) =>
@@ -86,7 +90,6 @@ const act = (what: Demand) => attempt(() => core.act(path.value, what))
 // Отказ поручению и копированию показывает сам инспектор.
 const tell = (what: Demand) => core.act(path.value, what)
 const copy = (session: string | null) => core.copy(path.value, session)
-const take = (session: string) => attempt(() => copy(session))
 const card = computed(() => (view.value?.card?.id === selected.value ? view.value.card : null))
 const { hidden, width, arrive, toggle } = useInspector(card)
 const reveal = (id: string) => (select(id), hidden.value && toggle()) // Enter открывает карточку, даже у спрятанного инспектора.
@@ -94,8 +97,35 @@ const reveal = (id: string) => (select(id), hidden.value && toggle()) // Enter �
 const creating = shallowRef<DOMRect>()
 const openTask = (id: string) => ((creating.value = undefined), history.visit(() => (chosen.value = 'tasks')), reveal(id))
 
+const popout = () =>
+  attempt(async () => {
+    const at = card.value
+    if (!at?.session) return
+    await core.popout({ path: path.value, issue: at.id }, words.session.title(at.number, at.title))
+    close()
+  })
+const { mode, open: openSession, close, full } = useSession(session, selected, select, popout)
+// Переход в другой раздел или вид закрывает сессию: на её месте должно быть то, что выбрали.
+watch([chosen, show], () => close())
+// Форма новой задачи и сессия занимают одно место: открытая последней убирает другую.
+watch(creating, (from) => from && close())
+watch(mode, (now) => now && (creating.value = undefined))
+const changes = ref(false)
+const seeChanges = () => {
+  close()
+  changes.value = true
+  if (hidden.value) toggle()
+}
+watch(selected, () => (changes.value = false))
+
 onMounted(() =>
   attempt(async () => {
+    if (popped) return void (await open(popped.path))
+    // Отдельное окно вернуло сессию: она открывается здесь, в своём проекте.
+    await core.returned(async (back) => {
+      if (back.path !== path.value) await open(back.path)
+      openSession(back.issue)
+    })
     const all = await core.projects()
     projects.value = all
     const first = all.find((p) => p.chosen) ?? all.find((p) => p.running) ?? all[0]
@@ -105,11 +135,16 @@ onMounted(() =>
 </script>
 
 <template>
-  <div class="frame">
+  <div v-if="popped" class="frame popped">
+    <p v-if="core.system === 'mac'" class="titlebar" data-tauri-drag-region>{{ card ? words.session.title(card.number, card.title) : '' }}</p>
+    <p v-if="trouble" class="trouble">{{ trouble }}</p>
+    <Session v-if="view" v-bind="{ card, view, words, core, path }" mode="window" @popin="attempt(() => core.popin({ path, issue: popped!.issue }))" />
+  </div>
+  <div v-else class="frame">
     <Caption v-if="core.system === 'windows'" :words="words" :act="core.window" />
     <Empty v-if="projects && !projects.length" :words="words" />
     <div v-else class="window" data-tauri-drag-region>
-      <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="creating ? ('' as typeof tab) : tab" :mac="core.system === 'mac'" :selected="creating ? '' : selected" :act="act" :copy="take" @pick="open" @show="(to) => ((creating = undefined), history.visit(() => (chosen = to)))" @select="(id) => ((creating = undefined), select(id))" @create="creating ??= $event" />
+      <Side v-if="projects" v-show="mode !== 'full'" :projects="projects" :path="path" :view="view" :words="words" :tab="creating ? ('' as typeof tab) : tab" :mac="core.system === 'mac'" :selected="creating ? '' : selected" :act="act" @pick="open" @show="(to) => ((creating = undefined), history.visit(() => (chosen = to)))" @select="(id) => ((creating = undefined), select(id))" @create="creating ??= $event" />
       <Create v-if="view && creating" :key="path" v-bind="{ core, words, view, path }" :from="creating" :start="kind" @act="act" @open="openTask" @search="((creating = undefined), find())" @close="creating = undefined" />
       <main v-show="!creating" data-tauri-drag-region>
         <Header
@@ -117,19 +152,27 @@ onMounted(() =>
           ref="header"
           v-model:query="query"
           v-model:by="by"
+          v-show="mode !== 'full'"
           :view="view"
           :words="words"
           :tab="tab"
           :back="history.canBack.value"
           :forward="history.canForward.value"
-          :inspector="!hidden"
+          :inspector="mode ? null : !hidden"
           @act="act"
           @back="history.back"
           @forward="history.forward"
           @search="find"
           @inspect="toggle"
         />
-        <Foreseen :at="at">
+        <div v-if="view && mode" class="agent-view" :class="mode">
+          <div v-show="mode === 'split'" class="column">
+            <Tasks :rows="view.queue" :words="words" :selected="selected" @select="select" />
+            <Criteria v-if="card" :card="card" :words="words" @changes="seeChanges" />
+          </div>
+          <Session v-bind="{ card, view, words, core, path, mode }" @popout="popout" @full="full" @close="close" />
+        </div>
+        <Foreseen v-else :at="at">
           <template v-if="view && tab === 'queue'">
             <Views :show="show" :words="words" @pick="history.visit(() => (show = $event))" />
             <Path :view="shown!" :words="words" :selected="selected" />
@@ -138,21 +181,21 @@ onMounted(() =>
           <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
           <Access v-if="!view && !trouble" :words="words" :mac="core.system === 'mac'" />
           <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
-            <Kanban v-if="board" :view="shown!" :words="words" :selected="selected" :system="core.system" :tell="tell" :copy="copy" @select="select" />
+            <Kanban v-if="board" :view="shown!" :words="words" :selected="selected" :system="core.system" :tell="tell" @select="select" />
             <Scheme v-else-if="tab === 'queue' && show === 'scheme'" v-bind="{ words, selected, floor }" :view="shown!" @select="select" @floor="(key) => ((floor = key), hidden && toggle())" />
-            <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ words, selected }" :view="shown!" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
+            <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ words, selected }" :view="shown!" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
             <Table v-else v-model:query="query" :barred="many && (hidden || narrow)" v-model:picked="picked" v-bind="{ view, words, by, selected, check, tell }" @select="select" @open="reveal" />
             <Timeline v-if="tab === 'queue' && (view.places.length || view.forecast)" :view="view" :words="words" :now="clock" :at="at" @select="select" @play="play" @stop="stop" />
           </Page>
         </Foreseen>
       </main>
-      <Chosen v-if="view && many && !creating" v-model:width="width" v-bind="{ words, tell }" :key="`${hidden || narrow}`" :rows="chosenRows" :bar="hidden || narrow" @done="picked = []" />
-      <Branch v-else-if="view && floor && !hidden && !creating" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
+      <Chosen v-if="view && many && !mode && !creating" v-model:width="width" v-bind="{ words, tell }" :key="`${hidden || narrow}`" :rows="chosenRows" :bar="hidden || narrow" @done="picked = []" />
+      <Branch v-else-if="view && floor && !hidden && !mode && !creating" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
       <Inspector
-        v-else-if="view && card && !hidden && !creating"
+        v-else-if="view && card && !hidden && !mode && !creating"
         :key="`${path} ${selected}`"
         v-model:width="width"
-        v-bind="{ card, view, words, arrive, tell, copy }"
+        v-bind="{ card, view, words, arrive, tell, copy, changes }"
         :system="core.system"
         @hide="toggle"
       />
@@ -178,6 +221,49 @@ main {
   flex-direction: column;
   flex: 1;
   min-width: 0;
+}
+
+.agent-view {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-height: 0;
+  margin: 11px 8px 8px 0;
+  padding-left: 8px;
+}
+
+.agent-view.full {
+  margin: 0;
+  padding: 0;
+}
+
+.column {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 272px;
+  min-height: 0;
+  padding-bottom: 8px;
+}
+
+@media (max-width: 1100px) {
+  .column {
+    width: 220px;
+  }
+}
+
+.popped {
+  background: var(--page);
+}
+
+.titlebar {
+  flex: none;
+  padding: 0 12px 0 79px;
+  overflow: hidden;
+  font-weight: 600;
+  line-height: 40px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .trouble {

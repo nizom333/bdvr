@@ -4,8 +4,10 @@
 mod act;
 mod create;
 mod feed;
+mod popout;
 mod session;
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -44,23 +46,35 @@ struct Watch {
     shot: Option<watch::Shared>,
 }
 
+/// Слежка своя у каждого окна, по его имени.
 #[derive(Default)]
-struct Watching(Mutex<Watch>);
+struct Watching(Mutex<HashMap<String, Watch>>);
 
 impl Watching {
-    fn shot(&self) -> Result<watch::Shared, Refusal> {
-        self.lock().shot.clone().ok_or(Refusal::NoBoard)
+    fn shot(&self, window: &str) -> Result<watch::Shared, Refusal> {
+        self.lock().get(window).and_then(|now| now.shot.clone()).ok_or(Refusal::NoBoard)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Watch> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Watch>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn wake(&self, why: feed::Wake) {
-        if let Some(wake) = &self.lock().wake {
+    fn wake(&self, window: &str, why: feed::Wake) {
+        if let Some(wake) = self.lock().get(window).and_then(|w| w.wake.as_ref()) {
             // Поток кончился — будить некого.
             let _ = wake.send(why);
         }
+    }
+
+    /// Поручение меняет доску для всех окон.
+    fn reread(&self) {
+        for wake in self.lock().values().filter_map(|w| w.wake.as_ref()) {
+            let _ = wake.send(feed::Wake::Reread);
+        }
+    }
+
+    fn forget(&self, window: &str) {
+        self.lock().remove(window);
     }
 }
 
@@ -126,7 +140,8 @@ fn watch(
     channel: Channel<View>,
 ) -> Result<(), Refusal> {
     let alive = Arc::new(());
-    *watching.lock() = Watch { alive: Arc::clone(&alive), wake: None, shot: None };
+    let label = window.label().to_owned();
+    watching.lock().insert(label.clone(), Watch { alive: Arc::clone(&alive), wake: None, shot: None });
     let memory = memory(&app)?;
     let kept = memory.parent().map_or(Ok(()), std::fs::create_dir_all);
     if let Err(e) = kept.and_then(|()| std::fs::write(&memory, path.display().to_string())) {
@@ -140,9 +155,9 @@ fn watch(
         }
     };
     let (wake, shot) = feed::follow(&home()?, &path, &alive, visible, send).map_err(other)?;
-    let mut now = watching.lock();
+    let mut all = watching.lock();
     // Пока начинали, могли выбрать другой проект.
-    if Arc::ptr_eq(&now.alive, &alive) {
+    if let Some(now) = all.get_mut(&label).filter(|now| Arc::ptr_eq(&now.alive, &alive)) {
         now.wake = Some(wake);
         now.shot = Some(shot);
     }
@@ -151,27 +166,27 @@ fn watch(
 
 /// Следующие снимки — с карточкой задачи `id`.
 #[tauri::command]
-fn look(watching: State<'_, Watching>, id: String) {
-    watching.wake(feed::Wake::Look(id));
+fn look(window: WebviewWindow, watching: State<'_, Watching>, id: String) {
+    watching.wake(window.label(), feed::Wake::Look(id));
 }
 
 #[tauri::command]
 fn act(watching: State<'_, Watching>, path: PathBuf, what: act::Act) -> Result<(), Refusal> {
     act::perform(&home()?, &path, what)?;
-    watching.wake(feed::Wake::Reread);
+    watching.reread();
     Ok(())
 }
 
 /// Что форма новой задачи знает до того, как в ней набрали хоть слово.
 #[tauri::command(async)]
-fn new_form(watching: State<'_, Watching>, path: PathBuf) -> Result<create::Form, Refusal> {
-    Ok(create::form(&path, &watching.shot()?))
+fn new_form(window: WebviewWindow, watching: State<'_, Watching>, path: PathBuf) -> Result<create::Form, Refusal> {
+    Ok(create::form(&path, &watching.shot(window.label())?))
 }
 
 /// Похожая задача и время по прогнозу для набранного.
 #[tauri::command(async)]
-fn new_check(watching: State<'_, Watching>, draft: Draft) -> Result<create::Check, Refusal> {
-    Ok(create::check(&watching.shot()?, &draft))
+fn new_check(window: WebviewWindow, watching: State<'_, Watching>, draft: Draft) -> Result<create::Check, Refusal> {
+    Ok(create::check(&watching.shot(window.label())?, &draft))
 }
 
 #[tauri::command(async)]
@@ -193,7 +208,7 @@ fn new_write(
     keep: create::Keep,
 ) -> Result<String, Refusal> {
     let id = create::write(&home()?, &path, &draft, &parts, keep)?;
-    watching.wake(feed::Wake::Reread);
+    watching.reread();
     Ok(id)
 }
 
@@ -277,7 +292,9 @@ fn main() {
             terminal_open,
             terminal_input,
             terminal_drawn,
-            terminal_close
+            terminal_close,
+            popout::popout,
+            popout::popin
         ])
         // Перезагруженная страница о своих терминалах уже не знает.
         .on_page_load(|webview, page| {
@@ -288,6 +305,7 @@ fn main() {
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
                 window.state::<session::Terminals>().close_of(window.label());
+                window.state::<Watching>().forget(window.label());
             }
         })
         .build(tauri::generate_context!());
@@ -317,6 +335,7 @@ mod tests {
             include_str!("act.rs"),
             include_str!("create.rs"),
             include_str!("feed.rs"),
+            include_str!("popout.rs"),
             include_str!("session.rs"),
         ];
         let russian = |line: &str| {

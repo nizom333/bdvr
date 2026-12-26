@@ -38,6 +38,31 @@
   --you-text: light-dark(#a63c00, #ffac80);
 
   /* Схема: фон, этаж, его торец и тень. Нижний этаж — то, что у покупателей, — цвета программы. */
+  /* Терминал тёмный в обеих темах: программа в нём рисует цветами для тёмного. */
+  --tty: #14161c;
+  --tty-text: #e8eaee;
+  --tty-dim: #9ea6b4;
+  --tty-agent: #8ca2ff;
+  --tty-you: #ff9a5c;
+  --tty-field: rgb(255 255 255 / 0.08);
+  --tty-edge: rgb(255 255 255 / 0.13);
+  --ansi-0: #3a414e;
+  --ansi-1: #ff7b72;
+  --ansi-2: #7ee787;
+  --ansi-3: #e3b341;
+  --ansi-4: #8ca2ff;
+  --ansi-5: #d2a8ff;
+  --ansi-6: #76e3ea;
+  --ansi-7: #c9ced8;
+  --ansi-8: #6e7687;
+  --ansi-9: #ffa198;
+  --ansi-10: #a8f0ae;
+  --ansi-11: #f2cc60;
+  --ansi-12: #aebcff;
+  --ansi-13: #e2c5ff;
+  --ansi-14: #b3f0ff;
+  --ansi-15: #ffffff;
+
   --stage: light-dark(#eceef3, #1b1f26);
   --floor: light-dark(#ffffff, #2c323d);
   --edge: light-dark(#d3d7df, #0c0e12);

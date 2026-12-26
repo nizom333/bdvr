@@ -21,7 +21,6 @@ const { projects, path, view, words } = defineProps<{
   mac: boolean
   selected: string
   act: (what: Demand) => Promise<boolean>
-  copy: (session: string) => Promise<boolean>
 }>()
 defineEmits<{ pick: [path: string]; show: [tab: Tab]; select: [id: string]; create: [from: DOMRect] }>()
 
@@ -45,7 +44,7 @@ const tone = computed(() => {
     <NewTask v-if="view" :words="words" :mac="mac" @open="compact && toggle()" @create="$emit('create', $event)" />
     <div class="middle">
       <Nav v-if="view" :view="view" :words="words" :tab="tab" @show="$emit('show', $event)" />
-      <NowSection v-if="view" :view="view" :words="words" :selected="selected" :copy="copy" @select="$emit('select', $event)" />
+      <NowSection v-if="view" :view="view" :words="words" :selected="selected" @select="$emit('select', $event)" />
       <NextSection v-if="view" :view="view" :words="words" @chain="act({ do: 'chain', on: $event })" />
     </div>
     <Limits v-if="view && (view.five_hours || view.week)" :five-hours="view.five_hours" :week="view.week" :words="words" />

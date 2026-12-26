@@ -1,5 +1,6 @@
 /** Всё, что страница умеет просить у программы. О Tauri знает только этот файл. */
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
@@ -206,8 +207,6 @@ export interface Card {
   program: boolean
   complexity: 'simple' | 'medium' | 'hard' | null
   risky: boolean
-  /** Пункты чек-листа задачи. */
-  criteria: string[]
   /** Номера открытых задач, после которых эта может начаться, и тех, что ждут её. */
   after: string[]
   before: string[]
@@ -232,6 +231,8 @@ export interface Card {
   changes: Changes | null
   time: Clock | null
   events: { at: string; text: string; by: 'agent' | 'program' | 'you' }[]
+  /** Когда задача готова: по пункту. */
+  criteria: string[]
 }
 
 export interface Changes {
@@ -278,7 +279,6 @@ export type Demand =
   | { do: 'first'; issues: string[] }
   | { do: 'group'; issues: string[]; name: string }
   | { do: 'merge'; issues: string[] }
-  | { do: 'open'; session: string }
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */
 export type Refusal =
@@ -328,6 +328,12 @@ export type Input =
 export interface Terminal {
   input(what: Input): Promise<void>
   close(): Promise<void>
+}
+
+/** Чью сессию показывает отдельное окно — `Popped` в `src/popout.rs`. */
+export interface Popped {
+  path: string
+  issue: string
 }
 
 export type Level = 'simple' | 'medium' | 'hard'
@@ -409,6 +415,11 @@ export interface Core {
   copy(path: string, session: string | null): Promise<void>
   /** Кадры идут, пока окно видно и страница успевает их рисовать. */
   terminal(path: string, session: string, size: { rows: number; cols: number }, on: (frame: Frame) => void): Promise<Terminal>
+  /** Сессия отдельным окном с этим названием; открытое выходит вперёд. */
+  popout(what: Popped, title: string): Promise<void>
+  /** Из отдельного окна: вернуть сессию в главное и закрыть это. */
+  popin(what: Popped): Promise<void>
+  returned(on: (what: Popped) => void): Promise<void>
 }
 
 let latest: Channel<View> | undefined
@@ -429,6 +440,9 @@ export const core: Core = {
   look: (id) => invoke('look', { id }),
   act: (path, what) => invoke('act', { path, what }),
   copy: (path, session) => invoke('copy', { path, session }),
+  popout: (what, title) => invoke('popout', { what, title }),
+  popin: (what) => invoke('popin', { what }),
+  returned: async (on) => void (await listen<Popped>('session-return', (e) => on(e.payload))),
   compose: {
     form: (path) => invoke('new_form', { path }),
     check: (draft) => invoke('new_check', { draft }),

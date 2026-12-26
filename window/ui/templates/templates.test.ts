@@ -39,6 +39,9 @@ const core: Core = {
   act: async () => {},
   copy: async () => {},
   terminal: async () => ({ input: async () => {}, close: async () => {} }),
+  popout: async () => {},
+  popin: async () => {},
+  returned: async () => {},
 }
 
 const open = async (template: (typeof templates)[keyof typeof templates], program: Core) => {
@@ -159,7 +162,6 @@ const card: Card = {
   id: 'a',
   number: '3',
   risky: false,
-  criteria: [],
   after: [],
   before: [],
   title: 'Возврат денег',
@@ -180,6 +182,7 @@ const card: Card = {
   report: null,
   changes: null,
   time: { secs: 1200, since: null },
+  criteria: [],
   events: [{ at: '2026-12-25T11:07:00Z', text: 'спрашивает', by: 'you' }],
 }
 

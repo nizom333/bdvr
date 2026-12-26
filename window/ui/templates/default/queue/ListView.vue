@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
-import type { Core, Demand, View } from '../../../core'
+import type { Demand, View } from '../../../core'
 import { matching, visible } from '../../../visible'
 import type { Words } from '../../../words'
 import Menu from '../parts/Menu.vue'
@@ -14,7 +14,7 @@ import { useRowMenu } from './menu'
 /** Высота строки с промежутком — как в стилях ListRow. */
 const PITCH = 53
 
-const { view, words, selected, system } = defineProps<{ view: View; words: Words; selected: string; system: Core['system'] }>()
+const { view, words, selected } = defineProps<{ view: View; words: Words; selected: string }>()
 const emit = defineEmits<{ select: [id: string]; open: [id: string]; act: [what: Demand]; copy: [session: string] }>()
 
 const scroller = useTemplateRef('scroller')
@@ -40,7 +40,6 @@ const empty = computed(() => {
 
 const { target, items, pick, session } = useRowMenu(
   () => words,
-  () => system,
   (what) => emit('act', what),
   (id) => emit('copy', id),
 )

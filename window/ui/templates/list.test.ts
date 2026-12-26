@@ -26,6 +26,9 @@ async function list(view: View = shot) {
     act: async (_, what) => void asked.push(what),
     copy: async (_, session) => void copied.push(session),
     terminal: async () => ({ input: async () => {}, close: async () => {} }),
+    popout: async () => {},
+    popin: async () => {},
+    returned: async () => {},
   }
   const page = mount(templates.default, { props: { core, words: ru, start: 'list' }, attachTo: document.body })
   await flushPromises()
@@ -108,17 +111,25 @@ test('стрелки выбирают задачу, а Enter открывает 
 
 test('правый щелчок даёт своё меню: сессия, команда, вернуть, отложить', async () => {
   const stopped: Row = { ...by('5'), retry: '2026-12-24T14:00:00+05:00', defer: true }
-  const { menu, asked, copied } = await opened({ ...shot, queue: [stopped, by('6')] })
+  const { page, menu, asked, copied } = await opened({ ...shot, queue: [stopped, by('6')] })
   const labels = [ru.list.open, ru.copyCommand, ru.list.retry, ru.list.defer]
 
   let items = await menu('5')
   expect(items.map((i) => i.text())).toEqual(labels)
-  for (const at of [0, 1, 2, 3]) {
+  // «Открыть» занимает список сессией; Esc возвращает его.
+  await items[0]!.trigger('click')
+  await flushPromises()
+  expect(page.find('section.agent').exists()).toBe(true)
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await flushPromises()
+  expect(page.find('section.agent').exists()).toBe(false)
+  items = await menu('5')
+  for (const at of [1, 2, 3]) {
     await items[at]!.trigger('click')
     await flushPromises()
     items = await menu('5')
   }
-  expect(asked).toEqual([{ do: 'open', session: 'ef56' }, { do: 'retry', issue: stopped.id, since: stopped.retry }, { do: 'defer', issues: [stopped.id] }])
+  expect(asked).toEqual([{ do: 'retry', issue: stopped.id, since: stopped.retry }, { do: 'defer', issues: [stopped.id] }])
   expect(copied).toEqual(['ef56'])
 
   // Без сессии и не остановленная: открыть, скопировать и вернуть нечего.

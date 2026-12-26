@@ -8,7 +8,7 @@ import Buttons, { type Button } from './parts/Buttons.vue'
 import Segments from './parts/Segments.vue'
 import type { By } from './tasks/arrange'
 
-const { view, words, tab, back, forward, inspector } = defineProps<{ view: View; words: Words; tab: Tab; back: boolean; forward: boolean; inspector: boolean }>()
+const { view, words, tab, back, forward, inspector } = defineProps<{ view: View; words: Words; tab: Tab; back: boolean; forward: boolean; inspector: boolean | null }>()
 const emit = defineEmits<{ act: [what: Demand]; back: []; forward: []; search: []; inspect: [] }>()
 const query = defineModel<string>('query', { required: true })
 const by = defineModel<By>('by', { required: true })
@@ -50,7 +50,8 @@ const tools = computed(() => {
   const pause: Button = { label: view.paused ? words.resume : words.pause, icon: view.paused ? 'play' : 'pause', run: () => emit('act', { do: view.paused ? 'resume' : 'pause' }) }
   const rest: Button[] = [
     { label: words.find, icon: 'search', run: () => emit('search') },
-    { label: words.inspector, icon: 'panel', pressed: inspector, run: () => emit('inspect') },
+    // Пока открыта сессия, инспектора нет и кнопки к нему тоже.
+    ...(inspector === null ? [] : [{ label: words.inspector, icon: 'panel' as const, pressed: inspector, run: () => emit('inspect') }]),
   ]
   // Паузу ставят только идущей очереди.
   return view.running ? [pause, ...rest] : rest

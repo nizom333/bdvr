@@ -1,31 +1,35 @@
-//! Два списка в файлах проекта, которые пополняют и чистят из окна: что принести в копию задачи
-//! (`.worktreeinclude`) и какие переменные окружения отдать сессии (`.bdvr/env`). Комментарии и порядок
-//! остального в файле не меняются.
+//! Списки в файлах проекта, которые пополняют и чистят из окна: что принести в копию задачи
+//! (`.worktreeinclude`), какие переменные окружения отдать сессии (`.bdvr/env`) и правку каких файлов
+//! вливает только человек (`.bdvr/guard`). Комментарии и порядок остального в файле не меняются.
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
 
-use crate::{dotdir, environ, words, work};
+use crate::{dotdir, environ, scripts, words, work};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum List {
     Worktree,
     Env,
+    Guard,
 }
 
 impl List {
-    /// Путь в проекте: у `.bdvr/env` — того из двух имён папки, где файл уже есть.
+    /// Путь в проекте: в папке `.bdvr` — того из двух имён, где файл уже есть.
     fn name(self, root: &Path) -> String {
         match self {
             List::Worktree => ".worktreeinclude".to_owned(),
-            List::Env => {
-                let [new, old] = dotdir::names(environ::FILE);
-                if !root.join(&new).exists() && root.join(&old).exists() { old } else { new }
-            }
+            List::Env => in_dot(root, environ::FILE),
+            List::Guard => in_dot(root, scripts::GUARD),
         }
     }
+}
+
+pub(crate) fn in_dot(root: &Path, file: &str) -> String {
+    let [new, old] = dotdir::names(file);
+    if !root.join(&new).exists() && root.join(&old).exists() { old } else { new }
 }
 
 /// Файл списка. Ссылка наружу — отказ: чужой репозиторий перенаправил бы запись на файл человека.
@@ -76,7 +80,7 @@ pub fn add(project: &Path, list: List, new: &str) -> Result<()> {
                 && new.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             ensure!(name, words::NOT_A_NAME);
         }
-        List::Worktree => {
+        List::Worktree | List::Guard => {
             ensure!(entry(new).is_some() && !new.chars().any(char::is_control), words::NOT_A_PATH);
         }
     }
@@ -128,6 +132,23 @@ mod tests {
         remove(project, List::Worktree, ".env.testing").unwrap();
         assert_eq!(fs::read_to_string(project.join(".worktreeinclude")).unwrap(), "# для тестов\ncerts/*.pem\n");
         assert_eq!(read(project, List::Worktree).unwrap(), ["certs/*.pem"]);
+    }
+
+    #[test]
+    fn the_guarded_files_are_listed_in_the_old_folder_when_it_is_the_one_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        add(project, List::Guard, "package.json").unwrap();
+        assert_eq!(fs::read_to_string(project.join(".bdvr/guard")).unwrap(), "package.json\n");
+        remove(project, List::Guard, "package.json").unwrap();
+        assert!(read(project, List::Guard).unwrap().is_empty());
+
+        let old = tempfile::tempdir().unwrap();
+        fs::create_dir(old.path().join(".bdv")).unwrap();
+        fs::write(old.path().join(".bdv/guard"), "a\n").unwrap();
+        add(old.path(), List::Guard, "b").unwrap();
+        assert_eq!(read(old.path(), List::Guard).unwrap(), ["a", "b"]);
+        assert!(!old.path().join(".bdvr").exists());
     }
 
     #[test]

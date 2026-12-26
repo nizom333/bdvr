@@ -797,14 +797,7 @@ impl Finish {
     }
 
     fn check_cmd(&self, work: &Work, file: &Path, at: &Path) -> Cmd {
-        Cmd {
-            program: "sh".into(),
-            args: vec![file.display().to_string()],
-            only: Some(environ::added(&self.project)),
-            env: self.env(Some(&work.into)).into_iter().map(|(k, v)| (k, Some(v.into()))).collect(),
-            dir: at.to_owned(),
-            timeout: self.times.check,
-        }
+        check_cmd(&self.project, file, at, self.env(Some(&work.into)), self.times.check)
     }
 
     fn check_once(
@@ -939,6 +932,18 @@ impl Finish {
     fn env(&self, into: Option<&str>) -> Vec<(String, String)> {
         let into = into.map(|b| ("BDV_INTO".to_owned(), b.to_owned()));
         into.into_iter().chain([("BDV_TASK".to_owned(), rules::task_branch(&self.issue))]).collect()
+    }
+}
+
+/// Как запускается проверка проекта: у очереди и по нажатию в окне одинаково.
+pub(crate) fn check_cmd(project: &Path, file: &Path, at: &Path, env: Vec<(String, String)>, limit: Duration) -> Cmd {
+    Cmd {
+        program: "sh".into(),
+        args: vec![file.display().to_string()],
+        only: Some(environ::added(project)),
+        env: env.into_iter().map(|(k, v)| (k, Some(v.into()))).collect(),
+        dir: at.to_owned(),
+        timeout: limit,
     }
 }
 

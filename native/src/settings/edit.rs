@@ -7,7 +7,7 @@ use bdvr_desk::settings::{self as files, Files, No};
 use gpui::prelude::*;
 use gpui::{Context, Entity, Focusable, Subscription, Task, Window};
 
-use super::seen::{Seen, seen};
+use super::seen::{Seen, acts, seen};
 use super::{Control, Row, Settings, words};
 use crate::parts::{Input, Typed};
 use crate::state::{Place, State};
@@ -42,6 +42,11 @@ pub(super) fn entry(row: &Row) -> &'static Entry {
     settings::find(row.key).expect("строка раздела названа ключом настройки")
 }
 
+fn project_cannot(entry: &Entry, files: Option<&Files>, project: bool, value: Option<&Value>) -> bool {
+    let (Some(files), Some(value)) = (files, value) else { return false };
+    project && entry.only_stronger && !acts(entry, &files.layers, value)
+}
+
 fn text_of(value: &Value) -> String {
     match value {
         Value::Unset => String::new(),
@@ -57,6 +62,7 @@ impl Settings {
             while this
                 .update(cx, |this, cx| {
                     this.reread(cx);
+                    this.recheck(cx);
                     // Замер мог начать и прежнее окно: конец его виден отсюда.
                     let now = files::measuring();
                     if std::mem::replace(&mut measuring, now) && !now {
@@ -126,6 +132,8 @@ impl Settings {
         self.hopes.clear();
         self.fields.clear();
         (self.facts, self.measure_said, self.adding, self.list_said) = Default::default();
+        self.checking = None;
+        self.recheck(cx);
         self.reread(cx);
         self.reread_facts(cx);
         cx.notify();
@@ -168,6 +176,10 @@ impl Settings {
             return;
         }
         self.turn_of_write += 1;
+        // Записать слабее в файл проекта можно, но действовать это не будет: не пишем и говорим почему.
+        if project_cannot(entry(row), self.files.as_ref(), self.project, value.as_ref()) {
+            return self.refuse(key, words::STRONGER, cx);
+        }
         let (turn, project, place) = (self.turn_of_write, self.project, self.place.clone());
         self.hopes.push(Hope { turn, key, project, value: value.clone() });
         let before = self.writing.take();

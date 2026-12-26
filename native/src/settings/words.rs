@@ -68,6 +68,11 @@ pub fn own_there(project: &str, value: &str) -> String {
     format!("В {project} действует своё: {value}.")
 }
 
+/// То же под самой строкой.
+pub fn own_here(project: &str, value: &str) -> String {
+    format!("В {project} действует {value}")
+}
+
 pub fn skipped(what: &str) -> String {
     format!("В файле настроек не понято и пропущено: {what}")
 }

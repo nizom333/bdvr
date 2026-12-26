@@ -1,4 +1,4 @@
-//! Два списка в файлах проекта: что принести в копию задачи и какие переменные отдать сессии.
+//! Списки в файлах проекта: что принести в копию задачи, какие переменные отдать сессии и что под присмотром.
 use bdvr_desk::settings::{self as files, List};
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, FontWeight, Role, Subscription, div, px};
@@ -15,7 +15,7 @@ struct About {
     empty: &'static str,
 }
 
-const LISTS: [About; 2] = [
+const LISTS: [About; 3] = [
     About {
         list: List::Worktree,
         title: "Файлы не из git",
@@ -30,6 +30,13 @@ const LISTS: [About; 2] = [
         hint: "Из вашего окружения сессия получает только список. Нужное проекту допишите сюда, значения здесь не \
                хранятся. Очередь возьмёт список после коммита.",
         empty: "ИМЯ_ПЕРЕМЕННОЙ",
+    },
+    About {
+        list: List::Guard,
+        title: "Файлы под присмотром",
+        file: ".bdvr/guard",
+        hint: "Правку этих файлов вливаете только вы. Настройки тестов, хуки и CI под присмотром и так.",
+        empty: "Путь от папки проекта",
     },
 ];
 
@@ -94,13 +101,14 @@ impl Settings {
         cx.notify();
     }
 
-    pub(super) fn lists(&mut self, c: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(super) fn lists(&mut self, shown: &[List], c: &Theme, cx: &mut Context<Self>) -> Div {
         let mut block = div().flex().flex_col().flex_none().px(px(10.)).pb(px(10.));
-        for about in &LISTS {
+        for about in LISTS.iter().filter(|about| shown.contains(&about.list)) {
             let input = self.adding(about, cx);
             let all = self.files.as_ref().map(|f| match about.list {
                 List::Worktree => f.included.clone(),
                 List::Env => f.env.clone(),
+                List::Guard => f.guard.clone(),
             });
             let chips: Vec<_> = all
                 .unwrap_or_default()
@@ -143,7 +151,15 @@ impl Settings {
             });
             block = block
                 .child(div().pt(px(12.)).child(title))
-                .child(div().pt(px(3.)).text_size(px(12.)).text_color(c.dim).child(about.hint))
+                .child(
+                    div()
+                        .pt(px(3.))
+                        .text_size(px(12.))
+                        .text_color(c.dim)
+                        // Под присмотром пояснение в образце переносится раньше края.
+                        .when(about.list == List::Guard, |d| d.max_w(px(540.)))
+                        .child(about.hint),
+                )
                 .child(div().flex().flex_wrap().items_center().gap(px(5.)).pt(px(9.)).children(chips).child(field))
                 .children(why);
         }

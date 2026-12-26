@@ -809,7 +809,6 @@ export const en: Words = {
   list: {
     label: 'Tasks of the queue',
     mode: 'Mode',
-    auto: 'On its own',
     tile: { code: 'writing', check: 'tests', accept: 'checking', merge: 'merging', land: 'merge?', ask: 'question', stuck: 'stuck', plan: 'plan', pause: 'paused' },
     until: (time: string) => `until ${time}`,
     merged: (at: string, took: string) => `merged at ${at}, took ${took}`,

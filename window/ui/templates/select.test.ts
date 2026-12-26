@@ -101,7 +101,7 @@ test('выбор другой задачи: инспектор на месте �
 })
 
 test('открытая раньше карточка видна целиком сразу, свежая заменяет её на месте', async () => {
-  const { core, cards, push } = slow()
+  const { core, act, cards, push } = slow()
   const page = await opened(core)
   await later()
   await pick(page, other)
@@ -112,6 +112,14 @@ test('открытая раньше карточка видна целиком �
   for (const said of own) expect(panel.textContent).toContain(said)
   const heading = panel.querySelector('h2')
   const card = panel.querySelector('.you')
+  // Вопрос мог смениться, пока задачу не смотрели: по виденному не отвечают.
+  const press = async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '1' }))
+    await flushPromises()
+  }
+  await press()
+  expect(act).not.toHaveBeenCalled()
+  await later()
 
   cards[asked] = { ...cards[asked]!, events: [{ at: '2026-12-24T14:20:00+05:00', text: 'свежее событие', by: 'agent' }] }
   push()
@@ -119,6 +127,8 @@ test('открытая раньше карточка видна целиком �
   expect(panel.textContent).toContain('свежее событие')
   expect(panel.querySelector('h2')).toBe(heading)
   expect(panel.querySelector('.you')).toBe(card)
+  await press()
+  expect(act).toHaveBeenCalledOnce()
 })
 
 test('вид «Сессия»: сразу про новую задачу, без чужого вопроса', async () => {

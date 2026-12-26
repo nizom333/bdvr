@@ -27,7 +27,7 @@ const copy = () => tell(() => props.core.copy(props.path, props.card!.session))
 /** Ответ на вопрос — то же поручение, что из карточки. */
 async function answer(text: string) {
   const asked = key.value
-  if (sent.value || busy.value) return
+  if (sent.value || busy.value || props.card?.cached) return
   if (await tell(() => props.core.act(props.path, { do: 'answer', issue: props.card!.id, text }))) told.add(asked)
 }
 const option = (text: string) => (/^[1-9]$/.test(text) ? ask.value?.options[Number(text) - 1] : undefined)
@@ -65,7 +65,7 @@ watch(
     <div class="dark">
       <template v-if="card?.session">
         <Terminal :key="card.session" ref="terminal" :core="core" :path="path" :session="card.session" :words="words" />
-        <Line :key="card.id" :label="ask ? words.session.answer : words.session.write" :disabled="sent || busy || !!card.pending" @say="say" />
+        <Line :key="card.id" :label="ask ? words.session.answer : words.session.write" :disabled="sent || busy || !!card.pending || (!!ask && !!card.cached)" @say="say" />
       </template>
       <p v-else-if="card && !card.pending" class="none">{{ words.session.none }}</p>
     </div>

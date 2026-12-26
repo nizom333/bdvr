@@ -32,7 +32,7 @@ const told = inject(Answered, () => new Set<string>(), true)
 
 async function send(what: Demand) {
   const asked = key()
-  if (told.has(asked) || !(await tell(() => props.tell(what)))) return
+  if (props.card.cached || told.has(asked) || !(await tell(() => props.tell(what)))) return
   told.add(asked)
   emit('sent')
 }

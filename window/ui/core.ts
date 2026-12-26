@@ -235,6 +235,8 @@ export interface Row {
 export interface Card {
   /** Только у страницы: карточку программа ещё не прислала, есть лишь строка снимка. */
   pending?: true
+  /** Виденная раньше, пока не пришла свежая: вопрос мог смениться, по ней не отвечают. */
+  cached?: true
   id: string
   number: string
   title: string

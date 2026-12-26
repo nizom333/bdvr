@@ -25,7 +25,7 @@ export function useCard(view: Readonly<Ref<View | undefined>>, selected: Readonl
     if (!row) return null
     const old = seen.get(id)
     // Строка снимка свежее виденной карточки; вопрос задачи, что больше не ждёт, уже закрыт.
-    return old ? { ...old, ...said(row, old), ask: row.mark === 'yours' ? old.ask : null } : stub(row, now)
+    return old ? { ...old, ...said(row, old), cached: true as const, ask: row.mark === 'yours' ? old.ask : null } : stub(row, now)
   })
 }
 

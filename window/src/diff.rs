@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use bdvr::board::Board;
 use bdvr::how::{self, How};
 use bdvr::review::Place;
-use bdvr::{digest, places, rate, rules, work};
+use bdvr::{digest, ending, places, rate, rules, work};
 use serde::Serialize;
 
 use crate::act::{self, Refusal, Result};
@@ -156,14 +156,30 @@ fn files(project: &Path, scope: &Scope, read: &BTreeSet<String>) -> Vec<File> {
     files
 }
 
-fn mark(path: &str, advised: &[Place]) -> Option<Mark> {
-    let named = advised.iter().find_map(|p| {
-        let (file, lines) = p.place.split_once(':').map_or((p.place.as_str(), None), |(f, l)| (f, Some(l)));
-        (file.trim() == path).then(|| (p, lines.map(str::to_owned)))
-    });
-    match named {
-        Some((p, lines)) => Some(Mark { rule: Rule::Advised, why: Some(p.why.clone()), lines }),
+/// Файл места так, как его называет git: ревью пишет и `./путь`, и путь целиком.
+fn named<'a>(place: &'a str, project: &Path) -> &'a str {
+    let file = ending::file(place.trim());
+    let inside = project.to_str().and_then(|root| file.strip_prefix(root)?.strip_prefix('/'));
+    inside.unwrap_or(file).trim_start_matches("./")
+}
+
+fn mark(project: &Path, path: &str, advised: &[Place]) -> Option<Mark> {
+    match advised.iter().find(|p| named(&p.place, project) == path) {
+        Some(p) => {
+            let lines = p.place.trim().strip_prefix(ending::file(p.place.trim())).and_then(|l| l.strip_prefix(':'));
+            Some(Mark { rule: Rule::Advised, why: Some(p.why.clone()), lines: lines.map(str::to_owned) })
+        }
         None => work::is_risky(path).then_some(Mark { rule: Rule::Risky, why: None, lines: None }),
+    }
+}
+
+/// Совет о месте, которого в разнице нет, не теряется: тогда читать всё, с этим советом.
+fn unmatched(project: &Path, files: &mut [File], advised: &[Place]) {
+    let lost = advised.iter().find(|p| files.iter().all(|f| f.path != named(&p.place, project)));
+    let Some(lost) = lost else { return };
+    for file in files.iter_mut().filter(|f| f.place.is_none()) {
+        let why = format!("{}: {}", lost.place, lost.why);
+        file.place = Some(Mark { rule: Rule::Advised, why: Some(why), lines: None });
     }
 }
 
@@ -172,8 +188,9 @@ pub fn review(home: &Path, project: &Path, issue: &str) -> Result<Review> {
     let scope = scope(home, project, &board, issue)?;
     let mut files = files(project, &scope, &read(&board)?);
     for file in &mut files {
-        file.place = mark(&file.path, &scope.advised);
+        file.place = mark(project, &file.path, &scope.advised);
     }
+    unmatched(project, &mut files, &scope.advised);
     // Задача помечена рискованной, а мест никто не назвал: читать всё.
     if scope.high && files.iter().all(|f| f.place.is_none()) {
         for file in &mut files {
@@ -203,7 +220,8 @@ pub fn lines(home: &Path, project: &Path, issue: &str, path: &str) -> Result<Lin
     if !known {
         return Err(Refusal::NoFile);
     }
-    Ok(parse(diff(project, &scope, &["-U3"], Some(path))))
+    // Ни `.gitattributes`, ни настройки git не прячут и не красят содержимое.
+    Ok(parse(diff(project, &scope, &["-U3", "--text", "--no-color"], Some(path))))
 }
 
 fn parse(out: Vec<String>) -> Lines {
@@ -474,6 +492,21 @@ pub(crate) mod tests {
         for foreign in ["../shop/src/total.rs", "src/*.rs", "нет"] {
             assert!(matches!(lines(&home, &project, "a", foreign), Err(Refusal::NoFile)), "{foreign}");
         }
+    }
+
+    #[test]
+    fn advice_the_diff_has_no_file_for_and_git_settings_hide_nothing() {
+        let (home, project, board) = repo("hidden");
+        whole(&project, &board, &[("./src/total.rs:2", "сумма"), ("app/gone.rs:1", "проверь вход")]);
+        let epic = review(&home, &project, "shop-e").expect("разница");
+        assert!(epic.files.iter().all(|f| f.place.is_some()), "{:?}", names(&epic));
+        let total = epic.files.iter().find(|f| f.path == "src/total.rs").expect("файл");
+        assert_eq!(total.place.as_ref().and_then(|p| p.lines.as_deref()), Some("2"));
+
+        write(&project, ".git/info/attributes", "*.rs -diff\n");
+        git(&project, &["config", "color.diff", "always"]);
+        let got = lines(&home, &project, "shop-e", "src/total.rs").expect("строки");
+        assert!(got.lines.iter().any(|l| (l.sign, l.text.as_str()) == ('+', "2")), "{:?}", got.lines);
     }
 
     #[test]

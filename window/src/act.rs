@@ -654,13 +654,18 @@ mod tests {
 
     #[test]
     fn start_with_these_puts_them_first_and_keeps_the_rest_of_the_order() {
-        let (home, project, board) = stand("first");
         let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
-        perform(&home, &project, Act::Order { issues: ids(&["a", "b", "c"]) }).expect("порядок");
+        // Соседний тест, запуская программу, ещё миг держит только что отпущенный замок (см. `lead`): тогда порядок
+        // уходит поручением, будто очередь идёт. Проверяется попытка, где этого не случилось.
+        let board = (0..50).find_map(|_| {
+            let (home, project, board) = stand("first");
+            perform(&home, &project, Act::Order { issues: ids(&["a", "b", "c"]) }).expect("порядок");
+            perform(&home, &project, Act::First { issues: ids(&["c", "d"]) }).expect("с этих");
+            demands(&board).is_empty().then_some(board)
+        });
 
-        perform(&home, &project, Act::First { issues: ids(&["c", "d"]) }).expect("с этих");
-
-        assert_eq!(board.queue().expect("очередь").expect("есть").order, ["c", "d", "a", "b"]);
+        let queue = board.expect("замок так и не освободился").queue().expect("очередь").expect("есть");
+        assert_eq!(queue.order, ["c", "d", "a", "b"]);
     }
 
     #[test]

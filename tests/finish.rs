@@ -5339,3 +5339,38 @@ fn saved_work_is_tried_as_it_lies_and_stays_as_it_was() {
     assert_eq!(tried().0, Some(false));
     assert_eq!(p.work().saved("нет такой").unwrap(), None);
 }
+
+#[test]
+fn a_conflict_without_marks_waits_for_the_word_of_the_person() {
+    let p = Project::new();
+    p.shared(&[("схема.bin", "a\0\n"), ("убран.txt", "1\n"), (".gitattributes", "*.lock -merge\n"), ("x.lock", "1\n")]);
+    let at = p.task(&[("схема.bin", "b\0\n"), ("убран.txt", "2\n"), ("x.lock", "2\n"), ("имя.txt", "2\n")]);
+    p.shared(&[("схема.bin", "c\0\n"), ("x.lock", "3\n"), ("имя.txt", "3\n")]);
+    let side = p.dir.path().join("side");
+    git(&p.main(), &["worktree", "add", "-q", "--detach", &side.display().to_string(), "rel"]);
+    git(&side, &["rm", "-q", "убран.txt"]);
+    git(&side, &["commit", "-qm", "убран"]);
+    git(&p.main(), &["update-ref", "refs/heads/rel", &git(&side, &["rev-parse", "HEAD"])]);
+    let left = |files: &str| Err(Flaw::Conflict { files: files.into() });
+    assert!(matches!(hand_in(&p), Err(Flaw::Conflict { .. })));
+    assert_eq!(hand_in(&p), left("x.lock\nимя.txt\nсхема.bin\nубран.txt"), "русское имя тоже видно");
+
+    fs::write(at.join("имя.txt"), "2 и 3\n").unwrap();
+
+    assert_eq!(hand_in(&p), left("x.lock\nсхема.bin\nубран.txt"));
+    git(&at, &["add", "x.lock", "схема.bin", "убран.txt"]);
+    assert_eq!(hand_in(&p), Ok(()));
+    assert_eq!(p.rel("имя.txt"), "2 и 3");
+}
+
+#[test]
+fn work_on_another_branch_in_the_copy_is_not_committed() {
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    git(&at, &["switch", "-qc", "проба"]);
+    fs::write(at.join("a.txt"), "3\n").unwrap();
+
+    assert!(matches!(hand_in(&p), Err(Flaw::Failed { .. })));
+
+    assert_eq!(git(&at, &["status", "--porcelain"]), "M a.txt");
+}

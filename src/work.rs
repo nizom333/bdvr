@@ -360,11 +360,7 @@ impl Work {
     /// тех же файлов — их имена отданы вместе с вершинами, и хватит проверок очереди: возврат стоит
     /// дороже, чем находит.
     pub fn settle(&self, issue: &str) -> Result<(Tips, Vec<String>), Flaw> {
-        let (branch, at) = (rules::task_branch(issue), self.dir(issue));
-        let open = self.trees()?.iter().any(|t| t.path.exists() && t.branch.as_ref() == Some(&branch) && t.path == at);
-        if !open {
-            return Err(Flaw::Failed { error: format!("нет рабочей копии {}", at.display()) });
-        }
+        let (branch, at) = (rules::task_branch(issue), self.copy(issue)?);
         if self.merging(&at)? {
             return Err(Flaw::Conflict { files: self.unmerged(&at)? });
         }
@@ -446,19 +442,26 @@ impl Work {
         Ok(true)
     }
 
+    /// Рабочая копия задачи, если она есть и открыта на её ветке.
+    fn copy(&self, issue: &str) -> Result<PathBuf, Flaw> {
+        let (branch, at) = (rules::task_branch(issue), self.dir(issue));
+        let open = self.trees()?.iter().any(|t| t.path.exists() && t.branch.as_ref() == Some(&branch) && t.path == at);
+        if open {
+            Ok(at)
+        } else {
+            Err(Flaw::Failed { error: format!("нет рабочей копии {}", at.display()) })
+        }
+    }
+
     /// Коммитит всё, что человек оставил в копии задачи, с её названием; начатое слияние доводит, если он
     /// разобрал конфликты.
     pub fn commit_all(&self, issue: &str, title: &str) -> Result<(), Flaw> {
-        let at = self.dir(issue);
-        // Папки нет — об этом скажет `settle`.
-        if !at.exists() {
-            return Ok(());
-        }
+        let at = self.copy(issue)?;
         let merging = self.merging(&at)?;
         if merging {
-            let files = self.unmerged(&at)?;
-            if files.lines().any(|file| conflicted(&at.join(file))) {
-                return Err(Flaw::Conflict { files });
+            let files = self.unresolved(&at)?;
+            if !files.is_empty() {
+                return Err(Flaw::Conflict { files: files.join("\n") });
             }
         }
         if merging || !self.dirty(&at)?.is_empty() {
@@ -482,16 +485,17 @@ impl Work {
         own.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
         let done = self.exec(&at, &[&INERT[..], &args].concat(), own)?;
         ensure!(done.code == Some(0), "git status: {}", reason(&done));
+        // Обе стороны конфликта помечены `U`, `AA` или `DD`.
+        let sides =
+            |line: &str| line.starts_with("AA") || line.starts_with("DD") || line.chars().take(2).any(|c| c == 'U');
+        if done.out.split('\0').any(sides) && !self.unresolved(&at)?.is_empty() {
+            return Ok(None);
+        }
         let mut hash = DefaultHasher::new();
         head.hash(&mut hash);
         for line in done.out.split('\0').filter(|line| line.len() > 3) {
             line.hash(&mut hash);
             let file = at.join(&line[3..]);
-            // Обе стороны конфликта помечены `U`, `AA` или `DD`.
-            let sides = &line[..2];
-            if (sides.contains('U') || sides == "AA" || sides == "DD") && conflicted(&file) {
-                return Ok(None);
-            }
             let Ok(about) = fs::symlink_metadata(&file) else { continue };
             // По содержимому: проверка могла переписать файл тем же, и время изменения гоняло бы её по кругу.
             if about.is_file() && about.len() <= READ_WHOLE {
@@ -1445,6 +1449,26 @@ impl Work {
         Ok(self.git(at, &["diff", "--name-only", "--diff-filter=U"])?.trim_end().to_owned())
     }
 
+    /// Файлы конфликта, о которых не видно, что его разобрали. Отметки git оставляет только в тексте, который
+    /// сливал сам и который есть с обеих сторон: об остальных человек говорит через `git add` или `git rm`.
+    fn unresolved(&self, at: &Path) -> Result<Vec<String>> {
+        let out = self.git(at, &["ls-files", "-u", "-z"])?;
+        let mut files: BTreeMap<&str, String> = BTreeMap::new();
+        for (about, file) in out.split('\0').filter_map(|entry| entry.split_once('\t')) {
+            files.entry(file).or_default().extend(about.chars().last());
+        }
+        let mut left = Vec::new();
+        for (file, stages) in files {
+            let both = stages.contains('2') && stages.contains('3');
+            let attr = self.git(at, &["check-attr", "-z", "merge", "--", file])?;
+            let merged = matches!(attr.split('\0').nth(2), Some("unspecified" | "set" | "text"));
+            if !both || !merged || conflicted(&at.join(file)) {
+                left.push(file.to_owned());
+            }
+        }
+        Ok(left)
+    }
+
     fn merging(&self, at: &Path) -> Result<bool> {
         self.ask(at, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
     }
@@ -1783,10 +1807,11 @@ pub(crate) const INERT: [&str; 8] = [
 /// Файл больше этого узнают по размеру и времени изменения: читать его каждые две секунды дорого.
 const READ_WHOLE: u64 = 1 << 20;
 
-/// Остались ли в файле отметки конфликта.
+/// Остались ли в файле отметки конфликта; о двоичном и нечитаемом не узнать, и ответ — «да».
 fn conflicted(file: &Path) -> bool {
-    let text = fs::read(file).unwrap_or_default();
-    text.split(|b| *b == b'\n').any(|line| line.starts_with(b"<<<<<<< ") || line.starts_with(b">>>>>>> "))
+    let Ok(text) = fs::read(file) else { return true };
+    text.contains(&0)
+        || text.split(|b| *b == b'\n').any(|line| line.starts_with(b"<<<<<<< ") || line.starts_with(b">>>>>>> "))
 }
 
 /// Команды, которые только читают репозиторий: ни хуков, ни фильтров они не запускают, и узнавать

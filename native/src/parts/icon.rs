@@ -110,6 +110,7 @@ icons! {
     Finder => "finder",
     Trash => "trash",
     Minus => "minus",
+    Less => "less",
     Help => "help",
     Guide => "guide",
     Keys => "keys",

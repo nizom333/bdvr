@@ -256,6 +256,7 @@ impl Render for Side {
         let fold = self.fold(compact, window, cx);
         let picker = self.picker(compact, window, cx);
         let new_task = self.new_task(compact, cx);
+        let settings = self.settings(compact, window, cx);
         let nav = self.nav(compact, window, cx);
         let current = now::section(&self.shared, compact, window, cx);
         let next = if compact { None } else { self.next(window, cx) };
@@ -277,6 +278,7 @@ impl Render for Side {
             .child(new_task)
             .child(div().flex_1().min_h_0().child(self.scroll.area("side", &c, middle.children(why))))
             .children(limit)
+            .child(settings)
             .child(self.edge(cx));
         div().size_full().pl(px(MARGIN)).py(px(MARGIN)).child(panel)
     }

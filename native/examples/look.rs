@@ -99,6 +99,27 @@ fn popped_look(screen: Screen, sample: &RgbaImage, dark: bool, file: &Path) -> R
     shares.last().map(|s| s.1).context("нечего сравнивать")
 }
 
+const SETTINGS: &str = "Settings";
+
+/// Окно настроек со своим размером и своими файлами.
+fn settings_look(shots: &Path, out: &Path, dark: bool, asked: (Option<u32>, Option<u32>)) -> Result<()> {
+    let sample = image::open(shots.join("Settings.png")).context("нет образца Settings")?.to_rgba8();
+    let own = sample.dimensions();
+    let extent = (asked.0.unwrap_or(own.0), asked.1.unwrap_or(own.1));
+    let ours = common::settings::picture(dark, extent)?;
+    if dark || extent != own {
+        let file = out.join(format!("Settings-{}x{}{}.png", extent.0, extent.1, if dark { "-dark" } else { "" }));
+        ours.save(&file)?;
+        println!("Settings: образца для такого вида нет, только наш снимок: {}", file.display());
+        return Ok(());
+    }
+    let file = out.join("Settings.png");
+    println!("Settings: {}", file.display());
+    let shares = compare(&sample, &ours, &file)?;
+    println!("  {:<14} {:>5.1}%", "всё окно", shares.last().context("нечего сравнивать")?.1);
+    Ok(())
+}
+
 /// Образец, наше и разница рядом, одной картинкой.
 fn compare(theirs: &RgbaImage, ours: &RgbaImage, file: &Path) -> Result<Vec<(&'static str, f32)>> {
     let (w, h) = theirs.dimensions();
@@ -130,9 +151,15 @@ fn main() -> Result<()> {
     if names.is_empty() {
         let files = std::fs::read_dir(&demo)?.collect::<std::io::Result<Vec<_>>>()?;
         names = files.iter().filter_map(|f| f.path().file_stem()?.to_str().map(str::to_owned)).collect();
+        // Данные этого экрана — файлы настроек, а не доска.
+        names.push(SETTINGS.into());
         names.sort();
     }
     for name in names {
+        if name == SETTINGS {
+            settings_look(&shots, &out, args.dark, (args.width, args.height))?;
+            continue;
+        }
         let screen = Screen::read(&name)?;
         let sample =
             image::open(shots.join(format!("{name}.png"))).with_context(|| format!("нет образца {name}"))?.to_rgba8();

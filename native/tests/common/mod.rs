@@ -244,6 +244,7 @@ fn root(screen: Screen, dark: bool, live: Option<Live>, memory: Option<PathBuf>,
 }
 
 pub mod reader;
+pub mod settings;
 pub mod tty;
 
 /// Открытое окно, которого на экране нет.

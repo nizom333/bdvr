@@ -97,7 +97,15 @@ pub struct Segmented {
 
 impl Segmented {
     pub fn new(id: impl Into<ElementId>, shared: &Shared, chosen: usize) -> Self {
-        Self { id: id.into(), shared: shared.clone(), choices: Vec::new(), chosen, tight: false, roomy: false, pick: None }
+        Self {
+            id: id.into(),
+            shared: shared.clone(),
+            choices: Vec::new(),
+            chosen,
+            tight: false,
+            roomy: false,
+            pick: None,
+        }
     }
 
     pub fn choice(mut self, words: impl Into<SharedString>, glyph: Option<Icon>) -> Self {

@@ -194,6 +194,11 @@ impl Root {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shared.motion.keyed(cx);
+        // Настройки — другое окно: открываются и из поля, и из-под листа.
+        if crate::settings::asked(&event.keystroke, cx) {
+            crate::settings::open(&self.shared.state, self.shared.dark, cx);
+            return cx.stop_propagation();
+        }
         // Пока поверх окна открыты лист или меню, клавиши их: ни команд окна, ни смены экрана.
         let popups = self.shared.popups.clone();
         if popups.read(cx).is_open() {

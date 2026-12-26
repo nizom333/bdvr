@@ -54,7 +54,7 @@ impl Pane {
 }
 
 /// Чья очередь слушает поручения; на снимках макета такой нет.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Place {
     pub home: PathBuf,
     pub project: PathBuf,

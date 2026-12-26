@@ -13,6 +13,7 @@ pub mod popped;
 mod read;
 pub mod scheme;
 pub mod session;
+pub mod settings;
 pub mod side;
 pub mod start;
 pub mod state;

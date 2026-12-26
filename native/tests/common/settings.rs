@@ -1,0 +1,251 @@
+//! Окно настроек глазами человека: щелчки по названному, клавиши и файлы во временном доме.
+//! Свой контекст, не `Desk`: имена и места на экране даёт только чтение с экрана.
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, ensure};
+use bdvr_native::app::Root;
+use bdvr_native::settings::{self, Section, Settings};
+use bdvr_native::state::Place;
+use gpui::{
+    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, PlatformInput, TestAppContext, TestDispatcher,
+    VisualTestContext, WindowHandle, px, size,
+};
+
+use super::reader::Node;
+use super::{Desk, Screen, root};
+
+/// Дом с настройками человека и проект `shop` в нём.
+pub struct Home(pub PathBuf);
+
+impl Home {
+    pub fn new(name: &str, person: &str) -> Result<Self> {
+        let home = std::env::temp_dir().join(format!("bdvr-native-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("shop/.bdvr"))?;
+        let home = Self(home);
+        std::fs::create_dir_all(home.person().parent().context("папка настроек")?)?;
+        std::fs::write(home.person(), person)?;
+        Ok(home)
+    }
+
+    pub fn person(&self) -> PathBuf {
+        self.0.join(".config/bdvr/config.json")
+    }
+
+    pub fn project(&self) -> PathBuf {
+        self.0.join("shop/.bdvr/config.json")
+    }
+
+    pub fn place(&self) -> Place {
+        Place { home: self.0.clone(), project: self.0.join("shop") }
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Значение ключа `queue.parallel` в файле; нет файла или ключа — `null`.
+pub fn written(file: &Path, key: &str) -> Result<serde_json::Value> {
+    if !file.exists() {
+        return Ok(serde_json::Value::Null);
+    }
+    let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
+    Ok(all.pointer(&format!("/{}", key.replace('.', "/"))).cloned().unwrap_or_default())
+}
+
+/// Одно из двух окон: своё у каждого дерево имён и свои клавиши.
+pub struct Pane(VisualTestContext);
+
+impl Pane {
+    pub fn settle(&mut self) -> Result<()> {
+        for _ in 0..4 {
+            self.0.run_until_parked();
+            self.0.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        Ok(())
+    }
+
+    /// Проходит время часов окна.
+    pub fn wait(&mut self, millis: u64) -> Result<()> {
+        self.0.executor().advance_clock(Duration::from_millis(millis));
+        self.settle()
+    }
+
+    pub fn nodes(&mut self) -> Result<Vec<Node>> {
+        let json = self.0.update(|window, _| window.debug_a11y_tree_json()).context("чтение с экрана не включено")?;
+        let tree: serde_json::Value = serde_json::from_str(&json)?;
+        let mut all = Vec::new();
+        for node in tree["nodes"].as_object().context("нет узлов")?.values() {
+            let aria = &node["aria"];
+            let (Some(name), Some(role)) = (aria["label"].as_str(), aria["role"].as_str()) else { continue };
+            let bounds = self.0.debug_bounds(name.to_owned().leak());
+            all.push(Node { role: role.into(), name: name.into(), selected: aria["selected"].as_bool(), bounds });
+        }
+        Ok(all)
+    }
+
+    pub fn names(&mut self) -> Result<Vec<String>> {
+        Ok(self.nodes()?.into_iter().map(|n| n.name).collect())
+    }
+
+    pub fn has(&mut self, name: &str) -> Result<bool> {
+        Ok(self.names()?.iter().any(|n| n == name))
+    }
+
+    /// Щелчок по середине названного.
+    pub fn click(&mut self, name: &str) -> Result<()> {
+        let bounds = self.0.debug_bounds(name.to_owned().leak());
+        let Some(bounds) = bounds else { anyhow::bail!("нет «{name}»: {:?}", self.names()?) };
+        let at = bounds.center();
+        self.0.simulate_mouse_move(at, None, Modifiers::default());
+        self.0.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        self.0.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        self.settle()
+    }
+
+    pub fn key(&mut self, stroke: &'static str) -> Result<()> {
+        let stroke = Keystroke::parse(stroke)?;
+        self.0.update(|window, cx| {
+            let down = KeyDownEvent { keystroke: stroke.clone(), is_held: false, prefer_character_input: false };
+            window.dispatch_event(PlatformInput::KeyDown(down), cx);
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: stroke }), cx);
+        });
+        // Окна могло не стать.
+        self.0.run_until_parked();
+        Ok(())
+    }
+
+    pub fn resize(&mut self, wide: f32, tall: f32) -> Result<()> {
+        self.0.simulate_resize(size(px(wide), px(tall)));
+        self.settle()
+    }
+
+    pub fn type_text(&mut self, text: &str) -> Result<()> {
+        self.0.simulate_input(text);
+        self.settle()
+    }
+
+    pub fn update<R>(&mut self, change: impl FnOnce(&mut gpui::App) -> R) -> R {
+        self.0.update(|_, cx| change(cx))
+    }
+
+    /// Имя того, что под клавиатурой.
+    pub fn focused(&mut self) -> Result<Option<String>> {
+        let json = self.0.update(|window, _| window.debug_a11y_tree_json()).context("чтение с экрана не включено")?;
+        let tree: serde_json::Value = serde_json::from_str(&json)?;
+        let id = tree["gpui_focus"].as_str().unwrap_or_default();
+        Ok(tree["nodes"][id]["aria"]["label"].as_str().map(str::to_owned))
+    }
+}
+
+/// Главное окно, дом и — когда открыли — окно настроек.
+pub struct App {
+    pub home: Home,
+    pub main: Pane,
+    root: Entity<Root>,
+}
+
+impl App {
+    pub fn new(name: &str, person: &str) -> Result<Self> {
+        let home = Home::new(name, person)?;
+        let mut cx = TestAppContext::build_with_text_system(
+            TestDispatcher::new(0),
+            None,
+            Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+        );
+        let screen = Screen::read("Main")?;
+        let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let root = root(screen, false, None, None, cx);
+            window.focus(root.focus(), cx);
+            root
+        });
+        let root = window.root(&mut cx)?;
+        let mut main = VisualTestContext::from_window(window.into(), &cx);
+        main.simulate_accessibility_activation();
+        let mut app = Self { home, main: Pane(main), root };
+        app.stand(app.home.place())?;
+        Ok(app)
+    }
+
+    /// Главное окно смотрит на этот проект.
+    pub fn stand(&mut self, place: Place) -> Result<()> {
+        let root = self.root.clone();
+        self.main.update(|cx| {
+            root.read(cx).shared().state.clone().update(cx, |state, cx| {
+                state.moved(std::sync::mpsc::channel().0, place);
+                cx.notify();
+            });
+        });
+        self.main.settle()
+    }
+
+    pub fn window(&mut self) -> Option<WindowHandle<Settings>> {
+        self.main.update(settings::window)
+    }
+
+    /// Уже открытое окно настроек.
+    pub fn settings(&mut self) -> Result<Pane> {
+        self.main.0.run_until_parked();
+        let window = self.window().context("окно настроек не открылось")?;
+        let mut cx = VisualTestContext::from_window(window.into(), &self.main.0.cx);
+        cx.simulate_accessibility_activation();
+        // Уход из поля окно замечает, только пока оно впереди.
+        cx.update(|window, _| window.activate_window());
+        let mut pane = Pane(cx);
+        pane.settle()?;
+        Ok(pane)
+    }
+
+    /// Открывает окно со своими разделами.
+    pub fn open_with(&mut self, sections: &'static [Section]) -> Result<Pane> {
+        let state = self.root.clone();
+        self.main.update(|cx| {
+            let state = state.read(cx).shared().state.clone();
+            settings::open_with(&state, Some(false), sections, cx);
+        });
+        self.settings()
+    }
+
+    pub fn person(&self, key: &str) -> Result<serde_json::Value> {
+        written(&self.home.person(), key)
+    }
+
+    pub fn project(&self, key: &str) -> Result<serde_json::Value> {
+        written(&self.home.project(), key)
+    }
+}
+
+/// Снимок окна настроек: в доме две задачи сразу, как на образце.
+pub fn picture(dark: bool, extent: (u32, u32)) -> Result<image::RgbaImage> {
+    let home = Home::new(&format!("look-{dark}-{}", extent.1), r#"{"queue": {"parallel": 2}}"#)?;
+    let mut desk = Desk::open(Screen::read("Main")?, dark, (1440, 900))?;
+    let state = desk.shared()?.state;
+    let place = home.place();
+    desk.update(|cx| {
+        state.update(cx, |state, _| state.moved(std::sync::mpsc::channel().0, place));
+        settings::open(&state, Some(dark), cx);
+    });
+    desk.settle()?;
+    let window = desk.update(settings::window).context("окно настроек не открылось")?;
+    desk.cx
+        .update_window(window.into(), |_, window, _| window.resize(size(px(extent.0 as f32), px(extent.1 as f32))))?;
+    for _ in 0..3 {
+        desk.cx.simulate_window_scale_factor_change(window.into(), 1.);
+        desk.cx.run_until_parked();
+        desk.cx.update_window(window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+    }
+    let picture = desk.cx.capture_screenshot(window.into())?;
+    ensure!(picture.dimensions() == extent, "снимок {:?}, а не {extent:?}", picture.dimensions());
+    Ok(picture)
+}

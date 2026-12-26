@@ -109,6 +109,10 @@ impl Popped {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shared.motion.keyed(cx);
+        if crate::settings::asked(&event.keystroke, cx) {
+            crate::settings::open(&self.shared.state, self.shared.dark, cx);
+            return cx.stop_propagation();
+        }
         // Клавиши поля ввода и терминала — не клавиши окна.
         if let Body::Session(session) = &self.body
             && self.focus.is_focused(window)

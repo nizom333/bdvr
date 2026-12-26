@@ -146,6 +146,8 @@ pub mod radius {
     pub const WINDOW: f32 = 18.;
     pub const PANEL: f32 = 13.;
     pub const BLOCK: f32 = 12.;
+    /// Пояснение внизу настроек.
+    pub const FOOT: f32 = 11.;
     pub const CARD: f32 = 10.;
     pub const GROUP: f32 = 9.;
     pub const BUTTON: f32 = 8.;

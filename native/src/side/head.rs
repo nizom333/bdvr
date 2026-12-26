@@ -14,6 +14,7 @@ use crate::parts::{Button, Icon, Item, Place, icon, menu, tip};
 use crate::state::{Room, Switch};
 use crate::theme::{Theme, radius, size};
 
+const SETTINGS_HINT: &str = if cfg!(target_os = "macos") { "⌘," } else { "Ctrl ," };
 const NEW_HINT: &str = if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl N" };
 
 fn folder(path: &Path) -> String {
@@ -143,6 +144,32 @@ impl Side {
         let tasks =
             tasks.map(|count| self.section("tasks", Room::Tasks, Icon::Tasks, words::TASKS, count, compact, c, cx));
         div().flex().flex_col().mb(px(12.)).child(queue).children(tasks)
+    }
+
+    /// Внизу панели, под лимитом: настройки — отдельное окно, а не экран этого.
+    pub(super) fn settings(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let c = self.shared.theme(window);
+        let hint = div().ml_auto().font_weight(FontWeight::NORMAL).text_size(px(size::SMALL)).text_color(c.dim);
+        let row = reach(div().id("settings"), Role::Button, words::SETTINGS, c.blue.opacity(0.7))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .h(px(28.))
+            .rounded(px(radius::BUTTON_SMALL))
+            .hover(move |d| d.bg(c.hl))
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(size::FONT))
+            .child(icon(Icon::Settings, 16., c.ink))
+            .when(compact, |d| d.justify_center())
+            .when(!compact, |d| d.px(px(9.)).child(words::SETTINGS).child(hint.child(SETTINGS_HINT)))
+            .on_click(cx.listener(|side, _, _, cx| {
+                crate::settings::open(&side.shared.state, side.shared.dark, cx);
+            }));
+        let row = match compact {
+            true => tip::hint(row, &self.shared.tip, vec![words::SETTINGS.into()]),
+            false => row,
+        };
+        div().flex_none().px(px(8.)).pb(px(8.)).child(row)
     }
 
     /// Строка раздела: значок, название и сколько в нём.

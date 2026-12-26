@@ -28,7 +28,7 @@ pub use words::LAND;
 
 use self::panel::{MARGIN, Panel};
 use crate::parts::{Input, Part, Scroll, Shared, Typed};
-use crate::state::Writing;
+use crate::state::{State, Writing};
 use crate::theme::{radius, size};
 
 /// Как часто смотреть, не сменились ли минуты: в снимке они сами не идут.
@@ -174,26 +174,31 @@ impl Side {
         if title.is_empty() || self.adding.waits(project.as_ref()) {
             return;
         }
-        let mark = Rc::new(());
-        let kept = mark.clone();
-        if self.ask(Act::New { title }, cx, move |side, refused, cx| {
-            drop(kept);
-            // Не записано — набранное остаётся.
-            if !refused {
-                side.stop_writing(cx);
-            }
-        }) {
-            self.adding.sent(project, &mark);
-        }
+        let Some(project) = project else { return };
+        let (side, act) = (cx.entity(), Act::New { title: title.clone() });
+        let sent = self.adding.sent(project, title);
+        let heard = move |written, cx: &mut Context<State>| {
+            side.update(cx, |side, cx| {
+                if side.adding.answered(&sent, written, side.title.read(cx).text()) {
+                    side.stop_writing(cx);
+                }
+            });
+        };
+        self.ask(act, cx, heard, |_, _, _| {});
     }
 
     fn chain(&mut self, on: bool, cx: &mut Context<Self>) {
-        let sent = self.ask(Act::Chain { on }, cx, |side, refused, cx| {
-            if refused {
-                side.asked_chain = None;
-                cx.notify();
-            }
-        });
+        let sent = self.ask(
+            Act::Chain { on },
+            cx,
+            |_, _| {},
+            |side, refused, cx| {
+                if refused {
+                    side.asked_chain = None;
+                    cx.notify();
+                }
+            },
+        );
         // Без очереди (снимки макета) переключатель всё равно отвечает на нажатие.
         if sent || self.shared.state.read(cx).place().is_none() {
             self.asked_chain = Some(on);
@@ -206,11 +211,12 @@ impl Side {
         &mut self,
         act: Act,
         cx: &mut Context<Self>,
+        heard: impl FnOnce(bool, &mut Context<State>) + 'static,
         then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
     ) -> bool {
         let (side, project) = (cx.entity(), self.project(cx));
         let sent = self.shared.state.update(cx, |state, cx| {
-            state.perform(act, cx, move |_, refusal, cx| {
+            state.perform_heard(act, cx, heard, move |_, refusal, cx| {
                 side.update(cx, |side, cx| {
                     let refused = refusal.is_some();
                     side.refused = project.zip(refusal);

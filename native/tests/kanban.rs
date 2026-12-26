@@ -11,7 +11,7 @@ use bdvr::view::View;
 use bdvr::{config, settings};
 use bdvr_native::state::Place;
 use common::{Desk, Screen};
-use gpui::Keystroke;
+use gpui::{AppContext as _, Keystroke};
 use gpui::{ClipboardItem, MouseButton};
 use jiff::Timestamp;
 
@@ -299,5 +299,60 @@ fn a_new_task_of_the_board_is_sent_again_after_an_answer_lost_to_another_project
     stand.desk.key("enter")?;
 
     assert!(stand.refused()?.is_some());
+    Ok(())
+}
+
+/// Задачи доски, в которые можно записать.
+fn stored(stand: &Stand) -> Result<()> {
+    let shop = stand.home.join("shop");
+    anyhow::ensure!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&shop).status()?.success());
+    bdvr::store::Store::create(&stand.home.join(".config/bdvr"), &shop, "shop", "t")?;
+    Ok(())
+}
+
+fn titles(stand: &Stand) -> Result<Vec<String>> {
+    let door = bdvr::tasks::Door::of(&stand.home, &stand.home.join("shop"))?;
+    Ok(door.list()?.into_iter().map(|i| i.title).collect())
+}
+
+#[test]
+fn an_accepted_title_of_the_board_leaves_the_field_and_a_newer_text_stays() -> Result<()> {
+    let cases =
+        [("sent-here", false, ""), ("sent-away", true, ""), ("more-here", false, " 2"), ("more-away", true, " 2")];
+    for (name, away, more) in cases {
+        let mut stand = Stand::open(name, (1428, 866), |_| {})?;
+        stored(&stand)?;
+        stand.desk.click(314., 389.)?;
+        stand.desk.type_text("Чек")?;
+
+        let window = stand.desk.window();
+        let key = |key: Keystroke| {
+            move |cx: &mut gpui::App| {
+                cx.update_window(window.into(), |_, window, cx| window.dispatch_keystroke(key, cx))
+            }
+        };
+        stand.desk.update(key(Keystroke::parse("enter")?))?;
+        for letter in more.chars() {
+            let letter = Keystroke { key: letter.into(), key_char: Some(letter.into()), ..Default::default() };
+            stand.desk.update(key(letter))?;
+        }
+        let state = stand.desk.shared()?.state;
+        let go = |desk: &mut Desk, project: &str| {
+            let place = Place { home: stand.home.clone(), project: stand.home.join(project) };
+            desk.update(|cx| state.update(cx, |state, _| state.moved(std::sync::mpsc::channel().0, place)));
+        };
+        if away {
+            go(&mut stand.desk, "blog");
+        }
+        stand.desk.settle()?;
+        go(&mut stand.desk, "shop");
+        stand.desk.show(stand.view.clone())?;
+
+        stand.desk.key("enter")?;
+
+        let newer = format!("Чек{more}");
+        let written = if more.is_empty() { vec!["Чек"] } else { vec!["Чек", newer.as_str()] };
+        assert_eq!(titles(&stand)?, written, "{name}");
+    }
     Ok(())
 }

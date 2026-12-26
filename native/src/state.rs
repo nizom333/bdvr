@@ -162,6 +162,17 @@ impl State {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<String>, &mut Context<Self>) + 'static,
     ) -> bool {
+        self.perform_heard(act, cx, |_, _| {}, then)
+    }
+
+    /// То же, но `heard` узнаёт, принято ли, и тогда, когда пока ждали выбрали другой проект: его зовут перед `then`.
+    pub(crate) fn perform_heard(
+        &mut self,
+        act: Act,
+        cx: &mut Context<Self>,
+        heard: impl FnOnce(bool, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Option<String>, &mut Context<Self>) + 'static,
+    ) -> bool {
         // Под пущенным временем на экране не настоящее: поручать по нему нечего.
         let Some(Place { home, project }) = self.place.clone().filter(|_| self.seen.is_none()) else { return false };
         cx.notify();
@@ -172,6 +183,7 @@ impl State {
             let done = done.await;
             // Окно уже закрыто — ответ показывать некому.
             let _ = state.update(cx, |state, cx| {
+                heard(done.is_ok(), cx);
                 // Пока ждали, выбрали другой проект: ответ не о нём.
                 if state.place.as_ref().is_none_or(|p| p.project != asked) {
                     return;

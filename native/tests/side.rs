@@ -16,7 +16,7 @@ use bdvr_native::app::Live;
 use bdvr_native::side::{BarPart, MAX, MIN, WIDTH, bar, elapsed, names, said, when};
 use bdvr_native::state::{Place, Switch};
 use common::{Desk, Screen};
-use gpui::{Keystroke, MouseButton};
+use gpui::{AppContext as _, Keystroke, MouseButton};
 use jiff::Timestamp;
 
 const SIZE: (u32, u32) = (1440, 900);
@@ -123,18 +123,29 @@ fn the_button_and_a_narrow_window_fold_the_panel_to_icons() -> Result<()> {
     Ok(())
 }
 
+/// Свои задачи и очередь соседнего проекта: с этого момента поручения ему доходят.
+fn own(home: &std::path::Path, name: &str) -> Result<()> {
+    let project = home.join(name);
+    std::fs::create_dir_all(&project)?;
+    // Свои задачи узнают проект по папке git.
+    anyhow::ensure!(Command::new("git").args(["init", "-q"]).current_dir(&project).status()?.success());
+    Store::create(&home.join(".config/bdvr"), &project, name, "t")?;
+    // Очередь без доски поручений не берёт.
+    Board::open(&home.join(".config/bdvr"), &project)?;
+    Ok(())
+}
+
+fn titles(home: &std::path::Path, name: &str) -> Result<Vec<String>> {
+    Ok(Door::of(home, &home.join(name))?.list()?.into_iter().map(|i| i.title).collect())
+}
+
 /// Проект со своими задачами: настоящий `bd` тест не зовёт.
 fn project(name: &str) -> Result<(std::path::PathBuf, Live)> {
     let home = folder(name);
     let project = home.join("shop");
-    std::fs::create_dir_all(&project)?;
-    // Свои задачи узнают проект по папке git.
-    anyhow::ensure!(Command::new("git").args(["init", "-q"]).current_dir(&project).status()?.success());
     std::fs::create_dir_all(home.join(".config/bdvr"))?;
     std::fs::write(home.join(".config/bdvr/config.json"), r#"{"tasks": {"store": "own"}}"#)?;
-    Store::create(&home.join(".config/bdvr"), &project, "shop", "t")?;
-    // Очередь без доски поручений не берёт.
-    Board::open(&home.join(".config/bdvr"), &project)?;
+    own(&home, "shop")?;
     // Получателя нет: перечитывать доску в тесте некому.
     let (wake, _) = mpsc::channel();
     let place = Place { home: home.clone(), project };
@@ -207,11 +218,105 @@ fn an_answer_that_came_to_another_project_does_not_lock_the_field() -> Result<()
 
     go_to(&mut desk, &home, "shop")?;
     desk.settle()?;
-    desk.key("cmd-a")?;
+    // Записанное из поля убрано: `Enter` не заводит ту же задачу снова.
+    desk.key("enter")?;
+    assert_eq!(titles()?, ["Чек"]);
+    desk.key("cmd-n")?;
     desk.type_text("Касса")?;
     desk.key("enter")?;
     assert_eq!(titles()?, ["Чек", "Касса"]);
     std::fs::remove_dir_all(&home)?;
+    Ok(())
+}
+
+/// Набирает, не дожидаясь ответа очереди.
+fn type_unanswered(desk: &mut Desk, text: &str) -> Result<()> {
+    let window = desk.window();
+    for letter in text.chars() {
+        let key = Keystroke { key: letter.into(), key_char: Some(letter.into()), ..Default::default() };
+        desk.update(|cx| cx.update_window(window.into(), |_, window, cx| window.dispatch_keystroke(key, cx)))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn what_was_typed_while_the_answer_was_awaited_stays_in_the_field() -> Result<()> {
+    for (name, away) in [("typed-here", false), ("typed-away", true)] {
+        let (home, live) = project(name)?;
+        let mut desk = Desk::open_with(main_screen()?, false, SIZE, Some(live), None)?;
+        desk.key("cmd-n")?;
+        desk.type_text("Чек")?;
+        enter_unanswered(&mut desk)?;
+        type_unanswered(&mut desk, " и касса")?;
+        if away {
+            go_to(&mut desk, &home, "blog")?;
+        }
+        desk.settle()?;
+        go_to(&mut desk, &home, "shop")?;
+        desk.settle()?;
+        desk.key("enter")?;
+        assert_eq!(titles(&home, "shop")?, ["Чек", "Чек и касса"], "{name}");
+        std::fs::remove_dir_all(&home)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_title_stays_and_the_refusal_of_another_project_is_not_said() -> Result<()> {
+    for (name, away) in [("refused-here", false), ("refused-away", true)] {
+        let (home, live) = project(name)?;
+        let open = |live: Live| Desk::open_with(main_screen()?, false, SIZE, Some(live), None);
+        let again = Live { wake: live.wake.clone(), alive: live.alive.clone(), place: live.place.clone() };
+        let (mut desk, mut clean) = (open(live)?, open(again)?);
+        // Задач проекта `blog` нет: записывать некуда.
+        for desk in [&mut desk, &mut clean] {
+            go_to(desk, &home, "blog")?;
+            desk.key("cmd-n")?;
+            desk.type_text("Чек")?;
+        }
+        enter_unanswered(&mut desk)?;
+        if away {
+            go_to(&mut desk, &home, "shop")?;
+            go_to(&mut clean, &home, "shop")?;
+        }
+        desk.settle()?;
+        clean.settle()?;
+        assert_eq!(desk.picture()? == clean.picture()?, away, "{name}: отказ говорят только своему проекту");
+
+        own(&home, "blog")?;
+        go_to(&mut desk, &home, "blog")?;
+        desk.settle()?;
+        desk.key("enter")?;
+        assert_eq!(titles(&home, "blog")?, ["Чек"], "{name}");
+        std::fs::remove_dir_all(&home)?;
+    }
+    Ok(())
+}
+
+/// Поле одно на все проекты: пока прежний не ответил, то же название отправлено уже в соседний.
+#[test]
+fn the_title_sent_to_the_next_project_is_left_to_its_own_answer() -> Result<()> {
+    for (name, accepted) in [("twice-accepted", true), ("twice-refused", false)] {
+        let (home, live) = project(name)?;
+        if accepted {
+            own(&home, "blog")?;
+        }
+        let mut desk = Desk::open_with(main_screen()?, false, SIZE, Some(live), None)?;
+        desk.key("cmd-n")?;
+        desk.type_text("Чек")?;
+        enter_unanswered(&mut desk)?;
+        go_to(&mut desk, &home, "blog")?;
+        enter_unanswered(&mut desk)?;
+        desk.settle()?;
+        if !accepted {
+            own(&home, "blog")?;
+        }
+        desk.key("enter")?;
+        // Записано — поле пусто; отказано — название ждёт следующего `Enter`.
+        assert_eq!(titles(&home, "blog")?, ["Чек"], "{name}");
+        assert_eq!(titles(&home, "shop")?, ["Чек"], "{name}");
+        std::fs::remove_dir_all(&home)?;
+    }
     Ok(())
 }
 

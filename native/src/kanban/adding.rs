@@ -1,12 +1,11 @@
 //! «+ Задача» под ждущими: кнопка, а после нажатия — строка для названия.
-use std::rc::Rc;
-
 use bdvr_desk::act::Act;
 use gpui::prelude::*;
 use gpui::{Context, Div, Focusable, FontWeight, KeyDownEvent, Window, div, px};
 
 use super::{Kanban, words};
 use crate::parts::{Icon, icon};
+use crate::state::State;
 use crate::theme::Theme;
 
 impl Kanban {
@@ -17,25 +16,20 @@ impl Kanban {
         if title.is_empty() || self.adding.waits(project.as_ref()) {
             return;
         }
-        let board = cx.entity();
-        let mark = Rc::new(());
-        let kept = mark.clone();
-        let sent = self.shared.state.update(cx, |state, cx| {
-            state.perform(Act::New { title }, cx, move |state, refusal, cx| {
-                let written = refusal.is_none();
-                state.refuse(refusal, cx);
-                drop(kept);
-                board.update(cx, |board, cx| {
-                    // Не записано — набранное остаётся.
-                    if written {
-                        board.stop_writing(cx);
-                    }
-                });
-            })
+        let Some(project) = project else { return };
+        let (board, act) = (cx.entity(), Act::New { title: title.clone() });
+        let sent = self.adding.sent(project, title);
+        let heard = move |written, cx: &mut Context<State>| {
+            board.update(cx, |board, cx| {
+                // Не записано — набранное остаётся.
+                if board.adding.answered(&sent, written, board.title.read(cx).text()) {
+                    board.stop_writing(cx);
+                }
+            });
+        };
+        self.shared.state.update(cx, |state, cx| {
+            state.perform_heard(act, cx, heard, |state, refusal, cx| state.refuse(refusal, cx));
         });
-        if sent {
-            self.adding.sent(project, &mark);
-        }
     }
 
     pub(super) fn stop_writing(&mut self, cx: &mut Context<Self>) {

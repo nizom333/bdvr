@@ -1,22 +1,36 @@
-//! Куда отправлено название новой задачи и ответа ещё нет.
-use std::collections::HashMap;
+//! Куда отправлено название новой задачи, ждём ли ответа и убирать ли название из поля.
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::rc::{Rc, Weak};
 
-/// Метка жива, пока ждут ответа: `perform` держит `then` до него и роняет, даже когда не зовёт, — после смены
-/// проекта. Снимать её в самом `then` нельзя: она останется навсегда.
+/// Одно отправленное название.
+pub(crate) struct Sent {
+    project: PathBuf,
+    title: String,
+    number: u64,
+}
+
+/// Учёт отправок одного поля; поле одно на все проекты.
 #[derive(Default)]
-pub(crate) struct Writing(HashMap<PathBuf, Weak<()>>);
+pub(crate) struct Writing {
+    waiting: HashSet<PathBuf>,
+    sends: u64,
+}
 
 impl Writing {
     pub(crate) fn waits(&self, project: Option<&PathBuf>) -> bool {
-        project.and_then(|p| self.0.get(p)).is_some_and(|mark| mark.strong_count() > 0)
+        project.is_some_and(|p| self.waiting.contains(p))
     }
 
-    /// `mark` отдают в `then`.
-    pub(crate) fn sent(&mut self, project: Option<PathBuf>, mark: &Rc<()>) {
-        if let Some(project) = project {
-            self.0.insert(project, Rc::downgrade(mark));
-        }
+    pub(crate) fn sent(&mut self, project: PathBuf, title: String) -> Sent {
+        self.waiting.insert(project.clone());
+        self.sends += 1;
+        Sent { project, title, number: self.sends }
+    }
+
+    /// Пришёл ответ; `true` — отправленное название пора убрать из поля, где сейчас `field`.
+    /// Набранное после отправки остаётся, и название, отправленное позже, ждёт своего ответа.
+    pub(crate) fn answered(&mut self, sent: &Sent, written: bool, field: &str) -> bool {
+        self.waiting.remove(&sent.project);
+        written && sent.number == self.sends && field.trim() == sent.title
     }
 }

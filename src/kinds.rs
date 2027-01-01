@@ -362,14 +362,14 @@ impl Rules {
         }
         let (known, own) = self.fitting(is, begun, touched);
         let known = known.into_iter().filter_map(|kind| self.get(kind));
-        known.chain(own).fold(Rule::default(), Rule::join)
+        known.chain(own.into_iter().map(|o| o.rule)).fold(Rule::default(), Rule::join)
     }
 
-    /// Виды задачи и правила своих видов, что к ней подошли.
-    fn fitting(&self, is: &Issue, begun: Option<Level>, touched: &Touched) -> (Vec<Kind>, Vec<Rule>) {
+    /// Виды задачи и свои виды, что к ней подошли.
+    pub(crate) fn fitting(&self, is: &Issue, begun: Option<Level>, touched: &Touched) -> (Vec<Kind>, Vec<&Own>) {
         let mut paths = forest::changing(&is.description);
         paths.extend(touched.paths.iter().cloned());
-        let own = self.own.iter().filter(|o| o.sign.fits(is, &paths)).map(|o| o.rule);
+        let own = self.own.iter().filter(|o| o.sign.fits(is, &paths));
         (kinds(is, begun, &paths, touched.checks), own.collect())
     }
 
@@ -442,7 +442,7 @@ pub fn decides(is: &Issue, always: bool, rules: &Rules, past: &Past, asked: &str
         let answer = rules.get(*kind).and_then(|rule| rule.answer);
         answer.or(Kind::RISKY.contains(kind).then_some(Answer::Wait))
     };
-    match kinds.iter().map(said).chain(own.iter().map(|rule| rule.answer)).max()?? {
+    match kinds.iter().map(said).chain(own.iter().map(|o| o.rule.answer)).max()?? {
         Answer::After(minutes) => Some(minutes),
         Answer::Wait => None,
     }

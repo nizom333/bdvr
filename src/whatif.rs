@@ -222,7 +222,7 @@ pub fn what_if(history: &History, rules: &Rules, always: bool, now: &ZonedDateTi
 }
 
 /// Правил ли человек эту задачу; `events` — её записи.
-fn fixed<'a>(task: &Past, events: impl Iterator<Item = &'a Event>) -> Option<Fix> {
+pub(crate) fn fixed<'a>(task: &Past, events: impl Iterator<Item = &'a Event>) -> Option<Fix> {
     // Ответ правит остановленное, только пока после остановки не было ничего другого, о чём спрашивали.
     let (mut held, mut remarked) = (None, None);
     for e in events {

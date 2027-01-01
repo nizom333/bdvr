@@ -1,3 +1,4 @@
+use crate::advice::{Advice, Turn};
 use crate::claude::Without;
 use std::path::Path;
 
@@ -172,6 +173,31 @@ pub fn answer_kept(name: &str, left: Answer) -> String {
         ),
         Answer::Wait => format!(
             "файл проекта не разрешает агенту решать вопросы за вас для вида «{name}». Разрешить это можете только вы"
+        ),
+    }
+}
+
+/// Предложение изменить правило вида: что увидено в прошлом и что поменять.
+pub fn advice(one: &Advice) -> String {
+    let name = kind_name(&one.subject.name);
+    let changed = match one.turn {
+        Turn::Loosen => one.from.beyond(one.to),
+        Turn::Tighten => one.to.beyond(one.from),
+    };
+    let stops = [
+        (changed.code, "на плане до кода"),
+        (changed.check, "перед проверкой"),
+        (changed.accept, "перед приёмкой"),
+        (changed.merge, "перед слиянием"),
+    ];
+    let stops = stops.into_iter().filter_map(|(on, stop)| on.then_some(stop)).collect::<Vec<_>>().join(", ");
+    match one.turn {
+        Turn::Loosen => {
+            format!("«{name}»: подряд принято без правок задач: {}. Можно отпустить: не ждать вас {stops}.", one.count)
+        }
+        Turn::Tighten => format!(
+            "«{name}»: из последних {} задач вы потом правили {}. Лучше звать раньше: ждать вас {stops}.",
+            one.of, one.count
         ),
     }
 }

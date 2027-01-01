@@ -905,7 +905,10 @@ fn a_task_labelled_to_stop_shows_it_in_its_row() {
 fn stops_of_the_kind_are_seen_ahead_in_the_row() {
     let mut s = shot();
     let mut how = How::default();
-    how.rules.set(bdvr::kinds::Kind::Medium, bdvr::kinds::Rule { code: true, check: true, accept: true, merge: true });
+    how.rules.set(
+        bdvr::kinds::Kind::Medium,
+        bdvr::kinds::Rule { code: true, check: true, accept: true, merge: true, answer: None },
+    );
     s.how = Some(how);
     let view = View::of(&s, t(30));
     let row = view.queue.iter().find(|r| r.id == "c").unwrap();

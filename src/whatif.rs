@@ -8,7 +8,7 @@ use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
 use crate::board::{Board, Event};
-use crate::kinds::{self, Rules, Touched};
+use crate::kinds::{self, Before, Rules, Touched};
 use crate::lesson::{self, Lesson};
 use crate::model::Issue;
 use crate::rate::{self, Level};
@@ -61,8 +61,8 @@ pub struct Night {
 pub enum Fix {
     /// Вернул план с замечанием.
     Plan,
-    /// Остановленную перед слиянием вернул с замечанием.
-    Merge,
+    /// Сданную и остановленную перед этим шагом вернул с замечанием.
+    Held(Before),
     Reverted,
     /// Внесённое ею чинил баг.
     Bug,
@@ -173,8 +173,7 @@ pub fn what_if(history: &History, rules: &Rules, always: bool, now: &ZonedDateTi
 
         let Some(is) = &task.is else { continue };
         let at = |wanted: fn(&str) -> bool| own().filter(|e| wanted(&e.text)).map(|e| e.at).collect::<Vec<_>>();
-        let (plans, held, merged) =
-            (at(words::plan_shown), at(words::held_shown), at(|text| text.starts_with(words::DONE)));
+        let (plans, merged) = (at(words::plan_shown), at(|text| text.starts_with(words::DONE)));
 
         let mut rated = is.clone();
         if Level::of(is).is_none() {
@@ -182,20 +181,26 @@ pub fn what_if(history: &History, rules: &Rules, always: bool, now: &ZonedDateTi
         }
         let plan = kinds::before_code(&rated, always, rules, false);
         let touched = Touched { paths: task.paths.clone(), checks: false };
-        let merge = kinds::before_merge(is, always, rules, task.begun, &touched);
         match (plan, plans.is_empty()) {
             (false, _) => removed.extend(&plans),
             (true, true) => added.extend(task.started),
             (true, false) => {}
         }
-        match (merge, held.is_empty()) {
-            (false, _) => removed.extend(&held),
-            (true, true) => added.extend(&merged),
-            (true, false) => {}
+        let mut ran = plans.iter().chain(&merged).any(|at| seen(*at, &nights).is_some());
+        let mut stops = plan;
+        for step in Before::ALL {
+            let held: Vec<Timestamp> =
+                own().filter(|e| words::held_shown(&e.text) == Some(step)).map(|e| e.at).collect();
+            ran |= held.iter().any(|at| seen(*at, &nights).is_some());
+            let wanted = kinds::before(step, is, always, rules, task.begun, &touched);
+            stops |= wanted;
+            match (wanted, held.is_empty()) {
+                (false, _) => removed.extend(held),
+                (true, true) => added.extend(&merged),
+                (true, false) => {}
+            }
         }
-
-        let ran = plans.iter().chain(&held).chain(&merged).any(|at| seen(*at, &nights).is_some());
-        if !ran || plan || merge {
+        if !ran || stops {
             continue;
         }
         if let Some(fix) = fixed(task, own()) {
@@ -219,20 +224,22 @@ pub fn what_if(history: &History, rules: &Rules, always: bool, now: &ZonedDateTi
 /// Правил ли человек эту задачу; `events` — её записи.
 fn fixed<'a>(task: &Past, events: impl Iterator<Item = &'a Event>) -> Option<Fix> {
     // Ответ правит остановленное, только пока после остановки не было ничего другого, о чём спрашивали.
-    let (mut held, mut merge) = (false, false);
+    let (mut held, mut remarked) = (None, None);
     for e in events {
         if e.text == words::REPLAN {
             return Some(Fix::Plan);
         }
-        merge |= held && e.text == words::ANSWERED;
-        if words::held_shown(&e.text) {
-            held = true;
+        if e.text == words::ANSWERED {
+            remarked = remarked.or(held);
+        }
+        if let Some(step) = words::held_shown(&e.text) {
+            held = Some(step);
         } else if words::asked(&e.text) || e.text.starts_with(words::DONE) {
-            held = false;
+            held = None;
         }
     }
-    if merge {
-        Some(Fix::Merge)
+    if let Some(step) = remarked {
+        Some(Fix::Held(step))
     } else if task.reverted {
         Some(Fix::Reverted)
     } else {

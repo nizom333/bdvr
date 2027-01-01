@@ -444,14 +444,15 @@ pub fn plan_shown(event: &str) -> bool {
     event.starts_with(SHOWS_PLAN)
 }
 
-/// Готовая работа встала перед слиянием по режиму или виду задачи.
-pub fn held_shown(event: &str) -> bool {
-    event.strip_prefix(NOT_MERGED).is_some_and(|why| why.starts_with(&flaw(&Flaw::Held { mark: String::new() })))
+/// Перед каким шагом сданная работа встала по режиму или виду задачи.
+pub fn held_shown(event: &str) -> Option<Before> {
+    let why = event.strip_prefix(NOT_MERGED)?;
+    Before::ALL.into_iter().find(|before| why.starts_with(&flaw(&Flaw::Held { mark: String::new(), before: *before })))
 }
 
 /// Задача спросила о другом: следующий ответ — на это.
 pub fn asked(event: &str) -> bool {
-    event.starts_with(ASKS) || plan_shown(event) || event.starts_with(NOT_MERGED) && !held_shown(event)
+    event.starts_with(ASKS) || plan_shown(event) || event.starts_with(NOT_MERGED) && held_shown(event).is_none()
 }
 
 /// Режим задачи по его метке; `None` — без остановок.

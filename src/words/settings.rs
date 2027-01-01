@@ -3,7 +3,7 @@ use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::kinds::{Kind, Own, Rule, Sign};
+use crate::kinds::{Before, Kind, Own, Rule, Sign};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
 use crate::whatif::{Fix, NIGHTS};
 
@@ -668,7 +668,9 @@ pub fn whatif_missed(tasks: usize) -> String {
 pub fn whatif_fix(fix: Fix) -> &'static str {
     match fix {
         Fix::Plan => "план",
-        Fix::Merge => "слияние",
+        Fix::Held(Before::Check) => "проверка",
+        Fix::Held(Before::Accept) => "приёмка",
+        Fix::Held(Before::Merge) => "слияние",
         Fix::Reverted => "откат",
         Fix::Bug => "баг",
     }

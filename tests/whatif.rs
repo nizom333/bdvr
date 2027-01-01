@@ -5,7 +5,7 @@ use std::path::Path;
 use bdvr::board::Board;
 use bdvr::engine::{Parked, Pause, Why, Words};
 use bdvr::finish::Flaw;
-use bdvr::kinds::{Kind, Rule, Rules};
+use bdvr::kinds::{Before, Kind, Rule, Rules};
 use bdvr::model::Issue;
 use bdvr::revert::{self, Span};
 use bdvr::spans::{self, Mark, Phase};
@@ -37,8 +37,9 @@ fn rules(named: &[(Kind, Rule)]) -> Rules {
     rules
 }
 
-const CODE: Rule = Rule { code: true, merge: false };
-const MERGE: Rule = Rule { code: false, merge: true };
+const CODE: Rule = Rule { code: true, check: false, accept: false, merge: false };
+const CHECK: Rule = Rule { code: false, check: true, accept: false, merge: false };
+const MERGE: Rule = Rule { code: false, check: false, accept: false, merge: true };
 
 fn waited(board: &Board, issue: &str, at: &[&str]) {
     let key = spans::note(issue);
@@ -62,8 +63,12 @@ fn parked(why: Why) -> String {
 
 /// Задача встала перед слиянием и ждала человека.
 fn held(board: &Board, issue: &str, at: &str) {
+    held_before(board, issue, at, Before::Merge);
+}
+
+fn held_before(board: &Board, issue: &str, at: &str, before: Before) {
     waited(board, issue, &[at]);
-    said(board, issue, at, &parked(Why::Check { flaw: Flaw::Held { mark: "c".into() }, repeated: false }));
+    said(board, issue, at, &parked(Why::Check { flaw: Flaw::Held { mark: "c".into(), before }, repeated: false }));
 }
 
 fn ran(board: &Board, issue: &str, from: &str, to: &str) {
@@ -193,10 +198,27 @@ fn tasks_that_would_pass_and_were_fixed_later_are_named() {
     let named = |id: &str, fix| (id.to_owned(), format!("Задача {id}"), fix);
     assert_eq!(
         missed(&Rules::default()),
-        [named("merge", Fix::Merge), named("plan", Fix::Plan), named("reverted", Fix::Reverted)]
+        [named("merge", Fix::Held(Before::Merge)), named("plan", Fix::Plan), named("reverted", Fix::Reverted)]
     );
     // Задача с остановкой мимо человека не проходит.
     assert!(missed(&rules(&[(Kind::Medium, MERGE)])).is_empty());
+}
+
+#[test]
+fn stops_before_check_are_counted_by_their_own_rule() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let issues = [issue("a", &[])];
+    held_before(&board, "a", "2026-12-23T11:00:00Z", Before::Check);
+    said(&board, "a", "2026-12-23T11:05:00Z", words::ANSWERED);
+    let on = |rule| count(&board, &issues, &rules(&[(Kind::Medium, rule)]));
+    assert_eq!(nights(&on(CHECK))[0], (23, 1, 1));
+    assert!(on(CHECK).missed.is_empty());
+    let merge = on(MERGE);
+    assert_eq!((merge.would(), merge.actual()), (0, 1));
+    let all = count(&board, &issues, &Rules::default());
+    assert_eq!(all.missed[0].fix, Fix::Held(Before::Check));
+    assert_eq!(words::whatif_fix(all.missed[0].fix), "проверка");
 }
 
 #[test]

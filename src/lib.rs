@@ -93,5 +93,6 @@ pub mod theme;
 pub mod tidy;
 pub mod view;
 pub mod watch;
+pub mod whatif;
 pub mod words;
 pub mod work;

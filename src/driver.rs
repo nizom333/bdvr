@@ -873,7 +873,7 @@ impl Eyes {
                     if engine.answered(&issue, Words::Answer(text.clone())) {
                         let written = world.answer(&issue, &text);
                         self.heard(world, "ответ", written);
-                        world.say(Some(&issue), if plan { words::REPLAN } else { "ответ принят" });
+                        world.say(Some(&issue), if plan { words::REPLAN } else { words::ANSWERED });
                     } else {
                         world.say(Some(&issue), "сейчас ни о чём не спрашивает: ответ не передан");
                     }
@@ -1332,7 +1332,7 @@ impl Eyes {
         {
             let said = match why {
                 Pause::Budget { .. } => words::pause(why),
-                _ => format!("очередь стоит: {}", words::pause(why)),
+                _ => format!("{}{}", words::QUEUE_STANDS, words::pause(why)),
             };
             world.say(None, &said);
         }

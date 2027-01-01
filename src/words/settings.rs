@@ -5,6 +5,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::kinds::{Kind, Own, Rule, Sign};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
+use crate::whatif::{Fix, NIGHTS};
 
 use super::*;
 
@@ -619,5 +620,45 @@ pub fn called(accept: bool, always: bool) -> &'static str {
         "«Звать меня»: только в беде"
     } else {
         "«Звать меня»: на важном"
+    }
+}
+
+/// «Если бы так было последние 7 ночей».
+pub fn whatif_would(calls: usize) -> String {
+    format!("Позвала бы {}", times(calls))
+}
+
+pub fn whatif_actual(nights: usize, calls: usize) -> String {
+    let span = match (nights % 10, nights % 100) {
+        (1, n) if n != 11 => format!("эту {nights} ночь"),
+        _ => format!("эти {nights} {}", many(nights as u64, ["ночь", "ночи", "ночей"])),
+    };
+    format!("На самом деле за {span} звала {}.", times(calls))
+}
+
+fn times(n: usize) -> String {
+    format!("{n} {}", many(n as u64, ["раз", "раза", "раз"]))
+}
+
+/// Сколько ночей видно, когда не все; `None` — видны все.
+pub fn whatif_seen(seen: usize) -> Option<String> {
+    match seen {
+        0 => Some("Истории ещё нет: считать не по чему.".into()),
+        n if n < NIGHTS => Some(format!("Данные есть только за {n} из {NIGHTS} ночей.")),
+        _ => None,
+    }
+}
+
+pub fn whatif_missed(tasks: usize) -> String {
+    let what = many(tasks as u64, ["задачу, которую", "задачи, которые", "задач, которые"]);
+    format!("Пропустила бы {tasks} {what} вы потом правили:")
+}
+
+pub fn whatif_fix(fix: Fix) -> &'static str {
+    match fix {
+        Fix::Plan => "план",
+        Fix::Merge => "слияние",
+        Fix::Reverted => "откат",
+        Fix::Bug => "баг",
     }
 }

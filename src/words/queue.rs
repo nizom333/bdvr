@@ -420,6 +420,39 @@ pub const SHOWS_PLAN: &str = "показывает план";
 /// Что скажет очередь, получив замечание к плану.
 pub const REPLAN: &str = "замечание принято: составлю план заново";
 
+/// Лента: ответ человека дошёл до задачи.
+pub const ANSWERED: &str = "ответ принят";
+
+/// Начало записи ленты о вставшей очереди.
+pub const QUEUE_STANDS: &str = "очередь стоит: ";
+
+/// О чём эта запись ленты — для счёта прошлых зовов. Очередь встала, и не по слову человека.
+pub fn queue_called(event: &str) -> bool {
+    let own = |why: &str| [Pause::User, Pause::Stopped].iter().any(|p| why.starts_with(&stands(p)));
+    // Предел расходов пишется без общего начала.
+    event.strip_prefix(QUEUE_STANDS).is_some_and(|why| !own(why)) || event.starts_with("предел расходов: ")
+}
+
+/// Агента остановил человек.
+pub fn agent_stopped(event: &str) -> bool {
+    event.strip_prefix(QUEUE_STANDS).is_some_and(|why| why.starts_with(&stands(&Pause::Stopped)))
+}
+
+/// Задача показала план.
+pub fn plan_shown(event: &str) -> bool {
+    event.starts_with(SHOWS_PLAN)
+}
+
+/// Готовая работа встала перед слиянием по режиму или виду задачи.
+pub fn held_shown(event: &str) -> bool {
+    event.strip_prefix(NOT_MERGED).is_some_and(|why| why.starts_with(&flaw(&Flaw::Held { mark: String::new() })))
+}
+
+/// Задача спросила о другом: следующий ответ — на это.
+pub fn asked(event: &str) -> bool {
+    event.starts_with(ASKS) || plan_shown(event) || event.starts_with(NOT_MERGED) && !held_shown(event)
+}
+
 /// Режим задачи по его метке; `None` — без остановок.
 pub fn mode(label: Option<&str>) -> &'static str {
     match label {

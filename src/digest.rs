@@ -42,7 +42,7 @@ const PAST: &str = "past";
 const KEPT: usize = 100;
 
 /// С какого часа начинается «прошлый вечер».
-const EVENING: Time = Time::constant(18, 0, 0, 0);
+pub(crate) const EVENING: Time = Time::constant(18, 0, 0, 0);
 
 /// Работа целиком дошла до основной ветки.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

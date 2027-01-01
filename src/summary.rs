@@ -241,7 +241,14 @@ fn merged(board: &Board) -> Result<Vec<Task>> {
 
 /// Сколько из этих задач влиты без единого возврата от очереди.
 pub fn first_try(board: &Board, issues: &[String]) -> Result<usize> {
-    Ok(merged(board)?.iter().filter(|t| t.first_try() && issues.contains(&t.issue)).count())
+    Ok(tries(board, issues)?.0)
+}
+
+/// То же и рядом — о скольких из них это известно: без записей о сессиях судить не по чему.
+pub fn tries(board: &Board, issues: &[String]) -> Result<(usize, usize)> {
+    let all = merged(board)?;
+    let known = || all.iter().filter(|t| issues.contains(&t.issue));
+    Ok((known().filter(|t| t.first_try()).count(), known().count()))
 }
 
 /// Сколько обычно стоят задачи одной сложности: от четверти до трёх четвертей по времени и медиана токенов.

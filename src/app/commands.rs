@@ -1653,9 +1653,9 @@ pub(crate) fn spend(
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn digest(root: &Path, project: &Path, since: Option<String>, json: bool) -> Result<()> {
+pub(crate) fn digest(root: &Path, project: &Path, since: Option<String>, week: bool, json: bool) -> Result<()> {
     let now = ZonedDateTime::now();
-    let from = digest::since(since.as_deref(), &now)?;
+    let from = if week { digest::week_ago(&now)? } else { digest::since(since.as_deref(), &now)? };
     let board = Board::open(root, project)?;
     let mut all = digest::collect(&board, from, now.timestamp(), board.running())?;
     let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None, build: vec![] };
@@ -1666,6 +1666,7 @@ pub(crate) fn digest(root: &Path, project: &Path, since: Option<String>, json: b
     let agreed = board.note::<Prints>(GIT)?.unwrap_or_default();
     let work = Work { agreed: Some(Arc::new(agreed)), ..work };
     decided::possible(&board, &work, &mut all.decided)?;
+    digest::lines(&board, &work, &mut all.merged)?;
     println!("{}", if json { all.json()? } else { words::digest(&all) });
 
     Ok(())

@@ -2706,6 +2706,7 @@ impl World for Real {
         let (at, limits) = config::reading(&self.claude.home, &self.claude.account_dir())?;
         // `status` показывает то, по чему очередь решает; не записалось — ей это не мешает.
         let _ = self.board.put(LIMITS, &(at, &limits));
+        let _ = digest::week_read(&self.board, at, &self.claude.account_dir().to_string_lossy(), &limits);
         Some(limits)
     }
 
@@ -2723,6 +2724,7 @@ impl World for Real {
         let Ok((at, answer)) = reading.join() else { return Some(Err(anyhow!("чтение упало само"))) };
         Some(answer.and_then(|limits| {
             self.board.put(LIMITS, &(at, &limits))?;
+            digest::week_read(&self.board, at, &self.claude.account_dir().to_string_lossy(), &limits)?;
             // Только для `bdvr config`: не записалось — очереди это не мешает.
             let _ = config::remember_reading(&self.claude.home, &self.claude.account_dir(), at, &limits);
             Ok(limits)

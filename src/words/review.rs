@@ -79,9 +79,18 @@ pub fn reviewed(round: u32, found: usize, cost: f64, secs: u64) -> String {
 /// Круги ревью кончились, а замечания остались.
 pub fn review_stuck(findings: &[Finding], rounds: u32) -> String {
     format!(
-        "замечания остались, а кругов ревью уже {rounds}:\n{}\nПоручить исправить ещё раз — bdvr resume, влить как есть — bdvr resume --no-review",
+        "замечания остались, а кругов ревью уже {rounds}:\n{}\nДать ещё круг: исправить их или посмотреть сделанное после — bdvr resume --rounds 1, влить как есть — bdvr resume --no-review",
         points(findings)
     )
+}
+
+/// В ветке есть сделанное после последнего круга.
+pub const ROUNDS_SPENT: &str =
+    "после последнего круга ревью в работе есть новое: его ревью не видело, а круги кончились";
+
+/// Человек дал ещё `more` кругов: всего их может быть `until`.
+pub fn rounds_given(more: u32, until: u32) -> String {
+    format!("вы дали ревью ещё {more} {}: всего не больше {until}", many(more.into(), ["круг", "круга", "кругов"]))
 }
 
 fn points(findings: &[Finding]) -> String {

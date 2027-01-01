@@ -999,6 +999,59 @@ fn review_defects_of_a_landing_group_are_repaired_before_develop() {
 }
 
 #[test]
+fn resume_gives_more_review_rounds_only_when_told() {
+    let s = landing_group("more_rounds", "true", false);
+    land_groups(&s);
+    assert!(s.run(&["config", "set", "review.rounds", "1"]).status.success());
+    let looks = || fs::read_to_string(s.root.join("looks")).unwrap().matches("rel-final\n").count();
+    let before = s.git(&["rev-parse", "develop"]);
+    for args in [&["run", "--group", "rel"][..], &["resume"]] {
+        let out = s.run(args);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(3), "{said}");
+        assert!(said.contains("shop-2.txt:1: --минус") && said.contains("bdvr resume --rounds 1"), "{said}");
+        assert!(!said.contains("заведена shop-7") && looks() == 1, "{said}");
+    }
+    assert_eq!(s.git(&["rev-parse", "develop"]), before);
+    assert!(!s.run(&["resume", "--rounds", "1", "--no-review"]).status.success());
+    let out = s.run(&["resume", "--rounds", "1"]);
+    let said = text(&out);
+    assert!(out.status.success() && said.contains("заведена shop-7: Исправить замечания"), "{said}");
+    assert_eq!(looks(), 2, "{said}");
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains("вы дали ревью ещё 1 круг: всего не больше 2"), "{log}");
+    assert!(log.contains("ревью, круг 2: замечаний нет"), "{log}");
+    assert!(s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-7.txt"));
+}
+
+/// Фоновая очередь на паузе жива: круги ей дают через ту же команду.
+#[test]
+fn a_waiting_background_queue_hears_about_more_rounds() {
+    let s = landing_group("rounds_detached", "true", false);
+    land_groups(&s);
+    assert!(s.run(&["config", "set", "review.rounds", "1"]).status.success());
+    s.run(&["run", "--group", "rel", "--detach"]);
+    assert_eq!(s.run(&["wait", "--timeout", "1"]).status.code(), Some(3), "{}", text(&s.run(&["log"])));
+    let said = text(&s.run(&["resume", "--rounds", "1"]));
+    assert!(said.contains("всего не больше 2") && said.contains("передано очереди"), "{said}");
+    let out = s.run(&["wait", "--timeout", "1"]);
+    let log = text(&s.run(&["log"]));
+    assert_eq!(out.status.code(), Some(0), "{log}");
+    assert_eq!(log.matches("вы дали ревью ещё").count(), 1, "{log}");
+    assert!(log.contains("ревью, круг 2: замечаний нет") && log.contains("влито в develop: "), "{log}");
+}
+
+#[test]
+fn asking_for_review_rounds_takes_back_no_review() {
+    let s = landing_group("rounds_after_no_review", "exit 7", true);
+    land_groups(&s);
+    let said = text(&s.run(&["run", "--group", "rel", "--no-review"]));
+    assert!(said.contains("и после исправлений не выходит") && !said.contains("ревью, круг"), "{said}");
+    let said = text(&s.run(&["resume", "--rounds", "1"]));
+    assert!(said.contains("ревью, круг 1: замечаний нет"), "{said}");
+}
+
+#[test]
 fn without_the_word_of_the_person_a_group_stays_in_its_branch() {
     let s = landing_group("land_group_off", "true", true);
     // Файл проекта включить слияние не вправе.

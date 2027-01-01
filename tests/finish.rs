@@ -2618,6 +2618,84 @@ fn the_third_round_calls_a_person() {
     assert_eq!(unseen.run(&p).unwrap(), Whole::Passed, "человек велел влить как есть");
 }
 
+/// Продолжение очереди — тот же вызов `run`: счёт оно не обнуляет, и без слова человека круга больше нет.
+#[test]
+fn after_the_last_round_only_the_person_gives_more() {
+    let p = Project::counted("true", "true");
+    let logs = p.dir.path().join("logs");
+    let rules = Rules { rounds: 1, ..Rules::default() };
+    let run = |tasks: &[&str]| Ending { review: rules.clone(), ..p.landing(tasks) }.run(&p).unwrap();
+    let minus = |last| Whole::Defects { findings: vec![finding("минус", true)], last };
+    p.shared(&[("a.txt", "2\n")]);
+    p.answers(vec![finding("минус", true)]);
+    for _ in 0..3 {
+        assert_eq!(run(&["t-1"]), minus(true));
+    }
+    assert!(!p.said.borrow().iter().any(|s| s == words::ROUNDS_SPENT), "нового в ветке нет");
+    // Поправил сам или только закрыл новую задачу с доводами: непросмотренное не вливается.
+    assert_eq!(run(&["t-1", "t-2"]), minus(true));
+    p.shared(&[("a.txt", "3\n")]);
+    assert_eq!(run(&["t-1", "t-2"]), minus(true));
+    assert_eq!(p.said.borrow().iter().filter(|s| *s == words::ROUNDS_SPENT).count(), 2);
+    assert_eq!((p.shown.borrow().len(), p.runs()), (1, 0), "ни ревью, ни прогона");
+    assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "1");
+
+    assert_eq!(ending::give_rounds(&logs, &rules, 2).unwrap(), 3);
+    for (n, last) in [(4, false), (5, true)] {
+        p.shared(&[("a.txt", &format!("{n}\n"))]);
+        p.answers(vec![finding("минус", true)]);
+        assert_eq!(run(&["t-1", "t-2"]), minus(last));
+    }
+    assert_eq!(run(&["t-1", "t-2"]), minus(true), "данное кончилось");
+    assert_eq!(p.shown.borrow().len(), 3);
+
+    // Код прежний — сначала исправление, потом круг.
+    assert_eq!(ending::give_rounds(&logs, &rules, 1).unwrap(), 4);
+    assert_eq!(run(&["t-1", "t-2"]), minus(false));
+    p.shared(&[("a.txt", "6\n")]);
+    let end = Ending { review: rules.clone(), ..p.landing(&["t-1", "t-2", "t-3"]) };
+    assert_eq!(end.run(&p).unwrap(), Whole::Passed);
+    end.tidy().unwrap();
+    assert_eq!(ending::give_rounds(&logs, &rules, 1).unwrap(), 2, "следующей работе прежние круги не достаются");
+}
+
+/// Круг без замечаний человека не зовёт, даже последний: упал прогон — исправление посмотрят.
+#[test]
+fn a_fix_after_a_clean_last_round_is_still_reviewed() {
+    let p = Project::counted("true", "grep -q 3 a.txt");
+    let run = |tasks: &[&str]| {
+        let review = Rules { rounds: 1, ..Rules::default() };
+        Ending { review, ..p.landing(tasks) }.run(&p).unwrap()
+    };
+    p.shared(&[("a.txt", "2\n")]);
+    assert_eq!(run(&["t-1"]), Whole::Failed { code: 1 });
+    p.shared(&[("a.txt", "3\n")]);
+    p.answers(vec![finding("минус", true)]);
+    for _ in 0..2 {
+        let found = Whole::Defects { findings: vec![finding("минус", true)], last: true };
+        assert_eq!(run(&["t-1", "t-2"]), found);
+    }
+    assert_eq!(p.shown.borrow().len(), 2);
+}
+
+/// Прежняя версия после последнего круга писала ноль: круги кончились, а замечания ждут человека.
+#[test]
+fn a_zero_from_an_older_version_means_the_rounds_are_over() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    p.answers(vec![finding("минус", true)]);
+    assert!(matches!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Defects { last: false, .. }));
+    let file = p.dir.path().join("logs/review.json");
+    let mut memory: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    memory["rounds"] = 0.into();
+    fs::write(&file, memory.to_string()).unwrap();
+    let ending = p.landing(&["t-1"]);
+    let minus = |last| Whole::Defects { findings: vec![finding("минус", true)], last };
+    assert_eq!((ending.run(&p).unwrap(), ending.rounds()), (minus(true), 3));
+    ending::give_rounds(&p.dir.path().join("logs"), &Rules::default(), 1).unwrap();
+    assert_eq!(ending.run(&p).unwrap(), minus(false));
+}
+
 /// Замечание показывает один случай: без просьбы искать остальные их находил следующий круг.
 #[test]
 fn a_task_about_defects_asks_for_every_place_with_the_same_rule() {
@@ -2658,6 +2736,7 @@ fn a_fix_and_the_next_round_see_what_earlier_rounds_said_about_the_file() {
     assert!(text.contains("Ревью называет `a.txt` в 3-й раз") && text.contains("- [ ] Таблица случаев"), "{text}");
     // Последний круг ревьюеру показывают и так, прежние — если менялся их файл.
     assert_eq!(*p.recalled.borrow(), [vec![], vec![], vec![one.clone()]]);
+    ending::give_rounds(&p.dir.path().join("logs"), &Rules::default(), 1).unwrap();
     // Ревью без замечаний прежних не стирает: упал прогон после него, и код меняется снова.
     for n in [4, 5] {
         p.shared(&[("a.txt", &format!("круг {n}\n")), (".bdv/final", "exit 1\n")]);

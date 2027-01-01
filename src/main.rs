@@ -389,6 +389,9 @@ enum Command {
         /// Влить готовое без ревью
         #[arg(long)]
         no_review: bool,
+        /// Дать ещё столько кругов «ревью — исправление»
+        #[arg(long, value_name = "N", conflicts_with = "no_review", value_parser = clap::value_parser!(u32).range(1..=3))]
+        rounds: Option<u32>,
         /// Вести очередь в фоне: терминал можно закрыть
         #[arg(short, long)]
         detach: bool,
@@ -919,9 +922,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             here_only("bdvr run")?;
             return queue::start(&root, &home, &project, issues, target, *how, budget, dry_run, detach);
         }
-        Command::Resume { parallel, budget, no_review, detach, stay } => {
+        Command::Resume { parallel, budget, no_review, rounds, detach, stay } => {
             here_only("bdvr resume")?;
-            return queue::resume(&root, &home, &project, parallel, budget, no_review, detach, stay);
+            return queue::resume(&root, &home, &project, parallel, budget, no_review, rounds, detach, stay);
         }
         Command::Pause => queue::pause(&root, &main)?,
         Command::Answer { issue, text } => queue::answer(&root, &main, &tasks()?, &issue, text)?,

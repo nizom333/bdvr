@@ -43,6 +43,12 @@ const AGAIN: [i64; 4] = [1, 5, 15, 30];
 /// Начало отметки о приёмочных проверках: по нему `settled` отличает её от отметки настроек git.
 const LATER_MARK: &str = "отложенные ";
 
+/// Память о ревью в папке журналов.
+const MEMORY: &str = "review.json";
+
+/// До какого круга человек продлил ревью. Отдельно от памяти: ту в это время может переписывать идущее ревью.
+const GIVEN: &str = "review-rounds";
+
 /// Чем кончилось.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Whole {
@@ -163,7 +169,7 @@ pub struct Ending {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Past {
-    /// Который это круг.
+    /// Сколько кругов было за всю работу: продолжение очереди счёт не обнуляет.
     rounds: u32,
     /// Последний просмотренный коммит.
     commit: Option<String>,
@@ -248,6 +254,8 @@ enum Due {
     Nothing,
     /// Замечания прежние: с тех пор ничего не сделано, и платить за тот же ответ незачем.
     Same(Vec<Finding>),
+    /// Кругов больше нет, а замечания остались: дальше решает человек.
+    Spent(Vec<Finding>),
     Look(String),
 }
 
@@ -854,7 +862,11 @@ impl Ending {
         };
         let proof = proof.filter(|p| left(p, "полный прогон"));
         let accept = accept.filter(|p| left(p, "приёмка эпика"));
-        let due = self.due(tips)?;
+        let due = self.due(tips, out)?;
+        // До прогона, даже когда ревью идёт после него: ответ уже известен, а прогон бывает долгим.
+        if let Due::Spent(findings) = due {
+            return Ok(Some(Whole::Defects { findings, last: true }));
+        }
         if proof.is_none() && accept.is_none() && matches!(due, Due::Nothing) {
             return Ok(None);
         }
@@ -913,6 +925,7 @@ impl Ending {
         match due {
             Due::Nothing => Ok(None),
             Due::Same(findings) => Ok(Some(Whole::Defects { findings, last: false })),
+            Due::Spent(findings) => Ok(Some(Whole::Defects { findings, last: true })),
             Due::Look(diff) => {
                 ensure!(!self.stop.load(Ordering::SeqCst), "остановлено до ревью");
                 self.review(at, tips, diff, out)
@@ -1096,7 +1109,7 @@ impl Ending {
     }
 
     /// Всё сразу смотрят один раз, а потом — только то, что сделано после.
-    fn due(&self, tips: &Tips) -> Result<Due> {
+    fn due(&self, tips: &Tips, out: &dyn Outside) -> Result<Due> {
         // После показа код меняет только сам человек: платить за ревью его правок незачем.
         if self.unseen || !self.review.enabled || self.seen() {
             return Ok(Due::Nothing);
@@ -1104,11 +1117,19 @@ impl Ending {
         let past = self.past();
         // Решает код, а не список задач: задачу могли открыть заново и сделать иначе.
         let diff = self.work.diff(tips, past.commit.as_deref(), &self.accepted_ranges(&past))?;
+        let same = diff.is_empty() && self.tasks.iter().all(|t| past.tasks.contains(&t.id));
+        // Круг без замечаний ничего не тратит: сделанное после него (упал прогон) ещё раз посмотрят.
+        if !past.findings.is_empty() && past.rounds >= self.limit() {
+            if !same {
+                out.say(words::ROUNDS_SPENT);
+            }
+            return Ok(Due::Spent(past.findings));
+        }
         Ok(if !diff.is_empty() {
             Due::Look(diff)
         } else if past.findings.is_empty() {
             Due::Nothing
-        } else if self.tasks.iter().all(|t| past.tasks.contains(&t.id)) {
+        } else if same {
             Due::Same(past.findings)
         } else {
             // Замечание отклонили, ничего не меняя: доводы — в комментариях новой задачи.
@@ -1168,11 +1189,7 @@ impl Ending {
         }
         past.rounds += 1;
         let round = past.rounds;
-        let last = past.rounds >= self.review.rounds && !ours.is_empty();
-        if last {
-            // Человек вернёт очередь, когда разберётся: счёт начинается заново.
-            past.rounds = 0;
-        }
+        let last = past.rounds >= self.limit() && !ours.is_empty();
         past.read.extend(seen.found.read);
         self.remember(&past)?;
         let secs = since.elapsed().as_secs();
@@ -1366,6 +1383,7 @@ impl Ending {
     /// Всё закончено: следующая работа под этим именем будет другой. Влитая ветка больше не нужна.
     pub fn tidy(&self) -> Result<()> {
         let _ = fs::remove_file(self.memory());
+        let _ = fs::remove_file(self.logs.join(GIVEN));
         self.work.drop_shared()
     }
 
@@ -1383,24 +1401,55 @@ impl Ending {
     }
 
     fn memory(&self) -> PathBuf {
-        self.logs.join("review.json")
+        self.logs.join(MEMORY)
     }
 
-    /// Не прочиталось — как будто не смотрели.
     fn past(&self) -> Past {
-        let past: Option<Past> = fs::read(self.memory()).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        let mut past = past.unwrap_or_default();
-        // До bdvr-8ew помнили только последний круг.
-        if past.all.is_empty() && !past.findings.is_empty() {
-            past.all.push(past.findings.clone());
-        }
-        past
+        past(&self.logs, &self.review)
+    }
+
+    /// Сколько кругов ревью уже было.
+    pub fn rounds(&self) -> u32 {
+        self.past().rounds
+    }
+
+    /// До какого круга дойдёт ревью без нового слова человека.
+    fn limit(&self) -> u32 {
+        limit(&self.logs, &self.review)
     }
 
     fn remember(&self, past: &Past) -> Result<()> {
         fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
         fs::write(self.memory(), serde_json::to_vec(past)?).context("не записать, что видело ревью")
     }
+}
+
+/// Что ревью помнит о работе с журналами в `logs`. Не прочиталось — как будто не смотрели.
+fn past(logs: &Path, rules: &Rules) -> Past {
+    let past: Option<Past> = fs::read(logs.join(MEMORY)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let mut past = past.unwrap_or_default();
+    // До bdvr-8ew помнили только последний круг.
+    if past.all.is_empty() && !past.findings.is_empty() {
+        past.all.push(past.findings.clone());
+    }
+    // До bdvr-rounds последний круг с замечаниями обнулял счёт: ноль рядом с ними и значит, что круги кончились.
+    if past.rounds == 0 && !past.findings.is_empty() {
+        past.rounds = rules.rounds.max(u32::try_from(past.all.len()).unwrap_or(u32::MAX));
+    }
+    past
+}
+
+fn limit(logs: &Path, rules: &Rules) -> u32 {
+    let given: Option<u32> = fs::read_to_string(logs.join(GIVEN)).ok().and_then(|text| text.trim().parse().ok());
+    given.unwrap_or_default().max(rules.rounds)
+}
+
+/// Человек даёт ещё `more` кругов ревью работе с журналами в `logs`; отдаёт, до какого круга оно теперь дойдёт.
+pub fn give_rounds(logs: &Path, rules: &Rules, more: u32) -> Result<u32> {
+    let until = past(logs, rules).rounds.max(limit(logs, rules)).saturating_add(more);
+    fs::create_dir_all(logs).with_context(|| format!("не создать {}", logs.display()))?;
+    fs::write(logs.join(GIVEN), until.to_string()).context("не записать, сколько дано кругов ревью")?;
+    Ok(until)
 }
 
 /// То же, что `stopped`, для шага, который двигал ветку: её могли держать открытой с незакоммиченным.

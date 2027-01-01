@@ -1739,7 +1739,7 @@ impl Real {
                 return Ok(End::Running);
             }
             Whole::Defects { findings, last: true } => {
-                return Ok(End::Stuck(words::review_stuck(&findings, ending.review.rounds)));
+                return Ok(End::Stuck(words::review_stuck(&findings, ending.rounds())));
             }
             // У ревью свой счёт кругов.
             Whole::Defects { findings, last: false } => {
@@ -3095,6 +3095,21 @@ fn go_on(root: &Path, project: &Path, ended: Ended) -> Result<ExitCode> {
     Ok(ended.code)
 }
 
+/// `resume --rounds`: ещё `more` кругов ревью работе этой очереди, с записью в ленту.
+fn give_rounds(board: &Board, more: u32) -> Result<()> {
+    let queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
+    let mut how = board.note::<How>(how::KEY)?.unwrap_or_default();
+    let until = ending::give_rounds(&board.checks(queue.target.name()), &how.review, more)?;
+    // Просьба о кругах отменяет прежнее `--no-review`: иначе работу влили бы без них.
+    if how.no_review {
+        how.no_review = false;
+        board.put(how::KEY, &how)?;
+    }
+    let said = words::rounds_given(more, until);
+    println!("{said}");
+    board.tell(Timestamp::now(), None, &said)
+}
+
 #[expect(clippy::too_many_arguments, reason = "поля команды, как их разобрал clap")]
 pub(crate) fn resume(
     root: &Path,
@@ -3103,6 +3118,7 @@ pub(crate) fn resume(
     parallel: Option<u8>,
     budget: Budget,
     no_review: bool,
+    mut rounds: Option<u32>,
     detach: bool,
     stay: bool,
 ) -> Result<ExitCode> {
@@ -3112,6 +3128,9 @@ pub(crate) fn resume(
         board.put(how::KEY, &how)?;
     }
     if board.running() {
+        if let Some(more) = rounds.take() {
+            give_rounds(&board, more)?;
+        }
         pass_resume(&board, home, project, parallel, budget)?;
         if heard(&board)? {
             println!("передано очереди: она идёт дальше");
@@ -3127,6 +3146,9 @@ pub(crate) fn resume(
     let queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
     // Раньше первого слова в ленту: без записи о ведущем простой меряют по последнему событию.
     summary::left(&board, &queue)?;
+    if let Some(more) = rounds {
+        give_rounds(&board, more)?;
+    }
     let (how, _) =
         revise(&board, home, project, parallel)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
     // Задачу могли закрыть и открыть снова, пока очередь никто не вёл.

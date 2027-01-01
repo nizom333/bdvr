@@ -803,3 +803,5 @@
 
 - [x] Предложения ослабить или усилить правило (bdvr-auto.7, `src/advice.rs`, `src/words/settings.rs`): по принятому без правок предлагают отпустить вид, по частым правкам — звать раньше, рискованные не отпускают, отказ помнят.
       Проверено `tests/advice.rs`; экрана и команды ещё нет.
+- [x] Вкладка «Решила сама» в окне на GPUI (bdvr-auto.8, `native/src/auto/log.rs`, `suggest.rs`, `desk/src/decided.rs`, `src/undo.rs`): решения ночи с причиной и возвратом, предложения принять или отклонить.
+      Проверено `native/tests/auto.rs`, `tests/decided.rs`, `tests/advice.rs`, тестом в `desk/src/decided.rs` и `scripts/native-look.sh AutoLog`.

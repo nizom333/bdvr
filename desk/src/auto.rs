@@ -40,16 +40,16 @@ pub struct Seen {
     pub history: Option<Arc<History>>,
 }
 
-fn words(why: anyhow::Error) -> String {
+pub(crate) fn words(why: anyhow::Error) -> String {
     format!("{why:#}")
 }
 
 /// Доска, если она уже есть: чтение экрана её не заводит.
-fn existing(home: &Path, project: &Path) -> Option<Board> {
+pub(crate) fn existing(home: &Path, project: &Path) -> Option<Board> {
     act::board(home, &work::main_folder(project)).ok()
 }
 
-fn made(home: &Path, project: &Path) -> Result<Board> {
+pub(crate) fn made(home: &Path, project: &Path) -> Result<Board> {
     Board::open(&home.join(".config/bdvr"), &work::main_folder(project))
 }
 

@@ -62,13 +62,7 @@ pub(crate) fn needs<'a>(queue: &'a Queue, led: bool, demands: &[Demand]) -> Need
     needs
 }
 
-pub(crate) use bdvr::accept::sealed_note;
-
-/// Запись доски: отпечатки приёмочных проверок задачи, отложенных до конца эпика. `sealed_note`
-/// стирается с закрытием задачи, а эта живёт, пока эпик не пройдёт целиком.
-pub(crate) fn later_note(issue: &str) -> String {
-    format!("later {issue}")
-}
+pub(crate) use bdvr::accept::{later_note, sealed_note};
 
 /// Запись доски: запрещено ли последней сессии задачи запускать тесты. Настройку могли сменить, пока
 /// сессия шла, а правило у неё прежнее.

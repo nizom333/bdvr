@@ -191,12 +191,17 @@ pub fn advice(one: &Advice) -> String {
         (changed.merge, "перед слиянием"),
     ];
     let stops = stops.into_iter().filter_map(|(on, stop)| on.then_some(stop)).collect::<Vec<_>>().join(", ");
+    // Без единой остановки меняется только ожидание ответа на вопрос агента.
+    let (free, wait) = match stops.is_empty() {
+        true => ("не ждать ответа на вопросы".to_owned(), "ждать ответа на вопросы".to_owned()),
+        false => (format!("не ждать вас {stops}"), format!("ждать вас {stops}")),
+    };
     match one.turn {
         Turn::Loosen => {
-            format!("«{name}»: подряд принято без правок задач: {}. Можно отпустить: не ждать вас {stops}.", one.count)
+            format!("«{name}»: подряд принято без правок задач: {}. Можно отпустить: {free}.", one.count)
         }
         Turn::Tighten => format!(
-            "«{name}»: из последних {} задач вы потом правили {}. Лучше звать раньше: ждать вас {stops}.",
+            "«{name}»: из последних {} задач вы потом правили {}. Лучше звать раньше: {wait}.",
             one.of, one.count
         ),
     }

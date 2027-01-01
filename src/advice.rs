@@ -46,7 +46,7 @@ pub struct Subject {
     pub sign: Option<Sign>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Advice {
     pub subject: Subject,
     pub turn: Turn,
@@ -57,6 +57,7 @@ pub struct Advice {
     pub count: usize,
     pub of: usize,
     /// Задачи, на которых предложение держится: по ним видно, сколько нового набралось после отказа.
+    #[serde(default)]
     tasks: BTreeSet<String>,
 }
 

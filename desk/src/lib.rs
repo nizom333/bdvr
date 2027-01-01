@@ -5,6 +5,7 @@ pub mod auto;
 pub mod briefs;
 pub mod clean;
 pub mod create;
+pub mod decided;
 pub mod diff;
 pub mod feed;
 pub mod fixes;

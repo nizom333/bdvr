@@ -12,8 +12,8 @@ use std::sync::Arc;
 use crate::app::queue::Past;
 use crate::app::write;
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
-    quoted, retro_evidence, retro_up, reviews, show_queue, spent, told,
+    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, needs, plain, put_off, queue_claude, queue_line, quoted,
+    retro_evidence, retro_up, reviews, show_queue, spent,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, Mode, TargetArgs, TaskOp};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -34,7 +34,6 @@ use bdvr::engine::{Engine, Parked, Queue, Why};
 use bdvr::environ;
 use bdvr::finish;
 use bdvr::flaky;
-use bdvr::flow::{Flow, Push};
 use bdvr::forest::{self, Forest, Hold, Target};
 use bdvr::found;
 use bdvr::how::{self, How};
@@ -42,16 +41,16 @@ use bdvr::journal::{Journal, Spend};
 use bdvr::measure::{self, Measured};
 use bdvr::merge;
 use bdvr::migrate;
-use bdvr::model::{HUMAN_LABEL, Issue, Status, URGENT_LABEL};
+use bdvr::model::{Issue, Status, URGENT_LABEL};
 use bdvr::output;
 use bdvr::pace::{Limits, STALE};
 use bdvr::places;
 use bdvr::prefs;
 use bdvr::rate;
-use bdvr::remote::{self, Sent};
+use bdvr::remote;
 use bdvr::report::{self};
 use bdvr::retro;
-use bdvr::revert::{self, Revert, Span, Undo};
+use bdvr::revert::{self, Span};
 use bdvr::security::Reviews;
 use bdvr::sessions;
 use bdvr::settings::{self, Origin, Section, Session, Value};
@@ -62,10 +61,11 @@ use bdvr::store::{Keep, Store};
 use bdvr::task;
 use bdvr::tasks::{self, Door};
 use bdvr::tidy;
+use bdvr::undo;
 use bdvr::words;
 use bdvr::words::{Project, Standing};
 use bdvr::work::{self, Work};
-use bdvr::{accept, check, dock, exits};
+use bdvr::{accept, check, exits};
 use bdvr::{group, stop, summary};
 use jiff::civil::Time;
 use jiff::tz::TimeZone;
@@ -513,8 +513,7 @@ pub(crate) fn hand_in(root: &Path, project: &Path, tasks: &Door, issue: &str) ->
     Ok(ExitCode::SUCCESS)
 }
 
-/// `bdvr revert`: сначала ветка, потом доска и `bd`. Очередь может идти: ветку сдвигают, только
-/// если её вершина прежняя.
+/// `bdvr revert`.
 pub(crate) fn undo(
     root: &Path,
     home: &Path,
@@ -523,62 +522,13 @@ pub(crate) fn undo(
     issue: &str,
     base: Option<&str>,
 ) -> Result<ExitCode> {
-    let forest = Forest::new(tasks.list()?);
-    let id = forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?;
-    let title = forest.get(id).map(|is| is.title.clone()).unwrap_or_default();
-    let board = Board::open(root, project)?;
-    // Отпечатка нет — за норму идёт то, что есть сейчас: команду дал сам человек. Подложенное
-    // проверкой проекта уже не выполнится.
-    let agreed = match board.note::<Prints>(GIT)? {
-        Some(prints) => prints,
-        None => work::git_prints(project)?,
-    };
-    let files = config::layers(home, project).0;
-    let (build, flow) = (settings::Session::of(&files).build, Flow::of(&files));
-    let base = base.unwrap_or(flow.main());
-    let agreed = Arc::new(agreed);
-    let work =
-        Work { project: project.to_owned(), into: base.to_owned(), base: None, agreed: Some(agreed.clone()), build };
-    let mut spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
-    let minutes = checks_of(home, project).task_minutes;
-    let revert = Revert { work: &work, branch: base, issue: id, title: &title, logs: board.checks(id), minutes };
-    let undock = |at: &Path| dock::clean(at, project).map(drop);
-    let commit = match revert.run(&mut spans, &|text| println!("{text}"), &undock)? {
-        Undo::Done { commit } => commit,
-        Undo::Conflict { files } => {
-            println!("{}", plain(&words::revert_conflict(base, &files)));
-            return Ok(ExitCode::FAILURE);
-        }
-        Undo::Failed { code, tail } => {
-            println!("{}", plain(&words::revert_failed(base, code, &tail, minutes)));
-            return Ok(ExitCode::FAILURE);
-        }
-    };
-    let said = words::reverted(base, &commit);
-    println!("{id}: {said}");
-    board.put(&revert::note(id), &spans).context("откат сделан, но не записан на доску")?;
-    // Кода в ветке больше нет: отложенные проверки в конце эпика упали бы зря.
-    board.put(&later_note(id), &None::<Prints>)?;
-    board.tell(Timestamp::now(), Some(id), &said)?;
-    // Сначала метка: открытую без неё идущая очередь успела бы взять.
-    tasks
-        .label(id, HUMAN_LABEL)
-        .and_then(|()| if forest.get(id).is_some_and(Issue::closed) { tasks.reopen(id) } else { Ok(()) })
-        .and_then(|()| tasks.comment(id, &words::revert_comment(base, &commit)))
-        .with_context(|| format!("откат сделан, но задача {id} не открыта заново: {}", words::by_hand(id)))?;
-    println!("{id}: снова открыта с меткой {HUMAN_LABEL}: очередь сама её не возьмёт");
-    // Последним: сервер может молчать минутами, а откат к этому времени уже записан всюду. Своя ветка человека,
-    // названная в `--base`, на сервер сама не уходит.
-    if flow.push != Push::None && (base == flow.main() || Some(base) == flow.release.as_deref()) {
-        // Адрес сервера и команда, что с ним говорит, — тоже настройки git: по несогласованным ничего не уходит.
-        let same = finish::compare_git(None, &agreed, &work::git_prints(project)?, &|_| false, &[]);
-        if let Err(flaw) = same {
-            println!("{}", plain(&words::unsent(base, &words::flaw(&flaw))));
-        } else if remote::deliver(&work, &flow, &commit, base, &|text| told(&board, text))? == Sent::Behind {
-            println!("{}", words::behind(base));
+    match undo::task(root, home, project, tasks, issue, base, &|text| println!("{text}"))? {
+        None => Ok(ExitCode::SUCCESS),
+        Some(refused) => {
+            println!("{refused}");
+            Ok(ExitCode::FAILURE)
         }
     }
-    Ok(ExitCode::SUCCESS)
 }
 
 /// Убирает задачу из очереди или возвращает убранную; отвечает, что вышло.
@@ -1567,16 +1517,9 @@ pub(crate) fn log(root: &Path, project: &Path, tasks: &Door, issue: Option<Strin
     Ok(())
 }
 
-/// Заводит задачи о проверках, что мигнули у `issue`: записывает их там же, где очередь, и второй задачи она не заведёт.
+/// `bdvr flaky --task`.
 pub(crate) fn file_flaky(root: &Path, project: &Path, tasks: &Door, issue: &str) -> Result<()> {
-    let board = Board::open(root, project)?;
-    let filed = |key: &str| board.note::<String>(&flaky::note(key)).ok().flatten().is_some();
-    let new = flaky::unfiled(&board.flaky()?, issue, filed);
-    ensure!(!new.is_empty(), "{issue}: нестабильных проверок без своей задачи нет");
-    for repeat in new {
-        let (title, text) = words::unstable_task(&repeat);
-        let id = tasks.found(None, &title, &text)?;
-        board.put(&flaky::note(&repeat.key), &id)?;
+    for (id, title) in flaky::file(&Board::open(root, project)?, tasks, issue)? {
         println!("отложена в {id}: {}", plain(&title));
     }
 

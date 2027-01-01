@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use bdvr::board::{Board, Flaky};
+use bdvr::board::{Board, Demand, Flaky};
 use bdvr::decided::{self, Case, Decided, Shown, What};
 use bdvr::engine::{Engine, Job, Parked, Queue, Raise, Why, Words};
 use bdvr::finish::Flaw;
@@ -218,6 +218,10 @@ fn another_answer_is_offered_only_while_the_agent_takes_it() {
     assert!(Engine::new(queue.clone()).takes_answer("t-1"));
     board.save(&queue).unwrap();
     assert_eq!(list(&board)[0].back[0].what, What::Answer);
+
+    // Отправленный, но ещё не прочитанный очередью ответ: второй не предлагают.
+    board.demand(&Demand::Answer { issue: "t-1".into(), text: "синий".into() }).unwrap();
+    assert!(list(&board)[0].back.is_empty());
 }
 
 #[test]

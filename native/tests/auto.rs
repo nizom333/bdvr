@@ -6,33 +6,60 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, ensure};
+use bdvr::advice::{Advice, Kept};
 use bdvr::board::Board;
+use bdvr::decided::{Back, What};
 use bdvr::how::Uncalled;
 use bdvr::kinds::{Kind, Rules, Sign};
 use bdvr::whatif::{Night, WhatIf};
+use bdvr_desk::act;
 use bdvr_desk::auto::Seen;
+use bdvr_desk::decided::Log;
 use bdvr_desk::settings::No;
 use bdvr_native::state::{Automation, Held, Place};
 use common::reader::Reader;
 
 /// Настоящий диск; прогноз считает остановки перед слиянием, чтобы пересчёт было видно.
-struct Disk(Place);
+struct Disk {
+    place: Place,
+    /// Предложения вместо прошлого, которого на стенде нет.
+    advice: Vec<Advice>,
+}
 
 impl Automation for Disk {
     fn seen(&self) -> Result<Seen, String> {
-        self.0.seen()
+        self.place.seen()
     }
 
     fn choose(&self, chosen: Option<Rules>, sure: bool) -> Result<Vec<String>, No> {
-        self.0.choose(chosen, sure)
+        self.place.choose(chosen, sure)
     }
 
     fn call(&self, accept: bool, always: bool) -> Result<Option<Uncalled>, String> {
-        self.0.call(accept, always)
+        self.place.call(accept, always)
     }
 
     fn hold(&self, on: bool) -> Result<Held, String> {
-        self.0.hold(on)
+        self.place.hold(on)
+    }
+
+    fn log(&self) -> Result<Log, String> {
+        self.place.log()
+    }
+
+    fn back(&self, backs: &[Back], answer: &str) -> act::Result<()> {
+        self.place.back(backs, answer)
+    }
+
+    fn keep(&self, advice: &Advice) -> Result<Vec<Kept>, String> {
+        self.place.keep(advice)
+    }
+
+    fn advice(&self, seen: &Seen, kept: &[Kept]) -> Vec<Advice> {
+        let kept = serde_json::to_value(kept).expect("отклонённые");
+        let left =
+            |a: &&Advice| !kept.as_array().is_some_and(|k| k.iter().any(|k| k["subject"]["name"] == a.subject.name));
+        self.advice.iter().filter(left).filter(|a| a.apply(&seen.chosen) != seen.chosen).cloned().collect()
     }
 
     fn forecast(&self, _: &Seen, rules: &Rules, _: bool) -> Option<WhatIf> {
@@ -69,7 +96,7 @@ fn open_with(name: &str, project_file: &str, person_file: &str) -> Result<Stand>
     fs::write(home.join(".config/bdvr/config.json"), person_file)?;
     let place = Place { home: home.clone(), project };
     let mut reader = Reader::open("AutoWhen", (1440, 900))?;
-    reader.automate_by(Arc::new(Disk(place.clone())), place.clone())?;
+    reader.automate_by(Arc::new(Disk { place: place.clone(), advice: Vec::new() }), place.clone())?;
     Ok(Stand { reader, place, home })
 }
 
@@ -231,5 +258,86 @@ fn a_typed_path_is_stored_the_way_it_is_matched() -> Result<()> {
     stand.press("Завести")?;
     let own = stand.place.seen().expect("прочитано").rules.own;
     assert_eq!(own.first().map(|o| o.sign.clone()), Some(Sign::Path("src/pay".into())), "{own:?}");
+    Ok(())
+}
+
+/// Вкладка «Решила сама» на записях макета; рядом — что окно попросило вернуть.
+fn open_log(name: &str) -> Result<(Stand, Returned)> {
+    let mut stand = open(name, "{}")?;
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demo/AutoLog.json");
+    let demo: serde_json::Value = serde_json::from_str(&fs::read_to_string(demo)?)?;
+    let ready = common::auto::Ready::new(serde_json::from_value(demo["auto"].clone())?);
+    let returned = ready.returned.clone();
+    stand.reader.automate_by(Arc::new(ready), stand.place.clone())?;
+    stand.press("Решила сама")?;
+    Ok((stand, returned))
+}
+
+type Returned = Arc<std::sync::Mutex<Vec<(String, What, String)>>>;
+
+#[test]
+fn a_decision_is_shown_with_its_time_and_reason_and_taken_back_once() -> Result<()> {
+    let (mut stand, returned) = open_log("revert")?;
+    assert!(stand.shows("01:38, Личный кабинет: Влила эпик в develop. в нём нет денег, входа и базы")?);
+    let button = "Убрать из develop: Личный кабинет, 01:38";
+
+    stand.press(button)?;
+    assert!(stand.shows("коммит отмены")?);
+    stand.press("Оставить")?;
+    assert!(returned.lock().expect("возвраты").is_empty());
+
+    stand.press(button)?;
+    stand.press("Убрать")?;
+    assert_eq!(returned.lock().expect("возвраты").len(), 1);
+    assert!(!stand.names()?.iter().any(|n| n == button), "кнопка осталась");
+    Ok(())
+}
+
+#[test]
+fn an_answer_is_changed_by_typing_it() -> Result<()> {
+    let (mut stand, returned) = open_log("answer")?;
+    stand.press("Изменить ответ: Фильтр по бренду, 23:46")?;
+    stand.reader.type_text("90 дней")?;
+    stand.reader.press("enter")?;
+    let sent = returned.lock().expect("возвраты").clone();
+    assert_eq!(
+        sent.iter().map(|(_, what, text)| (*what, text.as_str())).collect::<Vec<_>>(),
+        [(What::Answer, "90 дней")]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_suggestion_is_taken_or_left_with_one_button_and_undo_returns_the_rule() -> Result<()> {
+    let mut stand = open("advice", "{}")?;
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demo/AutoLog.json");
+    let demo: serde_json::Value = serde_json::from_str(&fs::read_to_string(demo)?)?;
+    let advice = serde_json::from_value(demo["auto"]["advice"].clone())?;
+    let disk = Disk { place: stand.place.clone(), advice };
+    stand.reader.automate_by(Arc::new(disk), stand.place.clone())?;
+    stand.press("Решила сама")?;
+    let rule = |stand: &Stand| stand.place.seen().expect("прочитано").rules.get(Kind::Simple);
+    let was = rule(&stand);
+    let take = "Пусть решает сама: Простые";
+
+    stand.press(take)?;
+    assert_ne!(rule(&stand), was);
+    assert!(!stand.names()?.iter().any(|n| n == take));
+
+    stand.undo()?;
+    assert_eq!(rule(&stand), was);
+    assert!(stand.names()?.iter().any(|n| n == take), "карточка не вернулась");
+
+    stand.press("Оставить как есть: Простые")?;
+    assert!(!stand.names()?.iter().any(|n| n == take));
+    assert_eq!(rule(&stand), was);
+    Ok(())
+}
+
+#[test]
+fn with_no_decisions_the_tab_says_what_will_appear() -> Result<()> {
+    let mut stand = open("empty-log", "{}")?;
+    stand.press("Решила сама")?;
+    assert!(stand.shows("Здесь появится, что очередь сделала сама")?);
     Ok(())
 }

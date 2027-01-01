@@ -1,12 +1,16 @@
 //! Откуда комната «Автоматика» берёт выбранное и кто его записывает: ядро, а на снимках макета — готовое.
 use std::sync::Arc;
 
+use bdvr::advice::{self, Advice, Kept};
+use bdvr::decided::Back;
 use bdvr::flow::{Flow, Land};
 use bdvr::how::Uncalled;
 use bdvr::kinds::Rules;
 use bdvr::settings::{self, Origin, Value};
 use bdvr::whatif::{self, WhatIf};
+use bdvr_desk::act;
 use bdvr_desk::auto::{self, Seen};
+use bdvr_desk::decided::{self, Log};
 use bdvr_desk::settings::{self as files, No};
 
 use super::{Place, State};
@@ -28,6 +32,17 @@ pub trait Automation: Send + Sync {
     fn call(&self, accept: bool, always: bool) -> Result<Option<Uncalled>, String>;
     /// Ждать ли перед основной веткой.
     fn hold(&self, on: bool) -> Result<Held, String>;
+    /// Решения с прошлого вечера и отклонённые предложения.
+    fn log(&self) -> Result<Log, String>;
+    /// Делает возврат решения; `answer` — новый ответ агенту.
+    fn back(&self, backs: &[Back], answer: &str) -> act::Result<()>;
+    /// «Оставить как есть»: отдаёт все отклонённые.
+    fn keep(&self, advice: &Advice) -> Result<Vec<Kept>, String>;
+    /// Что предложить по прошлому; без обращения к диску.
+    fn advice(&self, seen: &Seen, kept: &[Kept]) -> Vec<Advice> {
+        let history = seen.history.as_ref();
+        history.map_or_else(Vec::new, |h| advice::advise(h, &seen.chosen, &seen.project, seen.always, kept))
+    }
     /// Что было бы прошлыми ночами; без обращения к диску.
     fn forecast(&self, seen: &Seen, rules: &Rules, always: bool) -> Option<WhatIf> {
         seen.history.as_ref().map(|history| whatif::what_if(history, rules, always, &jiff::ZonedDateTime::now()))
@@ -45,6 +60,18 @@ impl Automation for Place {
 
     fn call(&self, accept: bool, always: bool) -> Result<Option<Uncalled>, String> {
         auto::call(&self.home, &self.project, accept, always)
+    }
+
+    fn log(&self) -> Result<Log, String> {
+        decided::log(&self.home, &self.project)
+    }
+
+    fn back(&self, backs: &[Back], answer: &str) -> act::Result<()> {
+        decided::back(&self.home, &self.project, backs, answer)
+    }
+
+    fn keep(&self, advice: &Advice) -> Result<Vec<Kept>, String> {
+        decided::keep(&self.home, &self.project, advice)
     }
 
     fn hold(&self, on: bool) -> Result<Held, String> {
@@ -76,6 +103,15 @@ impl State {
     pub fn automation(&self) -> Option<Arc<dyn Automation>> {
         let own = || self.place.clone().map(|p| Arc::new(p) as Arc<dyn Automation>);
         self.automation.clone().or_else(own)
+    }
+
+    /// Какая вкладка «Автоматики» открыта.
+    pub fn auto_tab(&self) -> usize {
+        self.auto_tab
+    }
+
+    pub fn show_auto_tab(&mut self, tab: usize) {
+        self.auto_tab = tab;
     }
 
     /// Окно переписало настройки само, мимо комнаты: ей пора прочитать заново.

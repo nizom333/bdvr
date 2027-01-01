@@ -93,6 +93,7 @@ pub mod task;
 pub mod tasks;
 pub mod theme;
 pub mod tidy;
+pub mod undo;
 pub mod view;
 pub mod watch;
 pub mod whatif;

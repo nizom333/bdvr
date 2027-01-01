@@ -8,7 +8,7 @@ use anyhow::Result;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::board::{Board, Flaky};
+use crate::board::{Board, Demand, Flaky};
 use crate::engine::{Engine, Queue, Why, Words};
 use crate::flaky;
 use crate::rate::Level;
@@ -283,6 +283,15 @@ fn now(board: &Board, all: &[Decided]) -> Result<Now> {
         }
     }
     let engine = board.queue()?.map(Engine::new);
+    // Ответ, что очередь ещё не прочла, по самой очереди не виден: второй раз его не предлагают.
+    let told: BTreeSet<String> = board
+        .demands()?
+        .into_iter()
+        .filter_map(|(_, demand)| match demand {
+            Demand::Answer { issue, .. } => Some(issue),
+            _ => None,
+        })
+        .collect();
     for one in all {
         let tasks = match &one.case {
             Case::Landed { tasks, .. } | Case::Risky { tasks, .. } => tasks.as_slice(),
@@ -292,7 +301,7 @@ fn now(board: &Board, all: &[Decided]) -> Result<Now> {
             if !now.spans.contains_key(id) {
                 now.spans.insert(id.clone(), board.note(&revert::note(id))?.unwrap_or_default());
             }
-            if engine.as_ref().is_some_and(|e| e.takes_answer(id)) {
+            if !told.contains(id) && engine.as_ref().is_some_and(|e| e.takes_answer(id)) {
                 now.answers.insert(id.clone());
             }
         }

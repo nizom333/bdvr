@@ -813,3 +813,4 @@
 - [x] Экран «Итоги» в окне на GPUI (bdvr-auto.15, `native/src/digest/`, `desk/src/digest.rs`): ночь и неделя теми же числами, что у `bdvr digest`, ждущее человека решается на месте; проверено `native/tests/digest.rs`, тестом в `desk/src/digest.rs` и `scripts/native-look.sh Digest`.
 - [x] Вкладка «Что чинит сама» в окне на GPUI (bdvr-auto.13, `native/src/auto/fix.rs`): случаи с цепочкой шагов, пределы и выключатели пишут настройки человека, `⌘Z` возвращает, ослабление ревью спрашивает согласия.
       Проверено `native/tests/auto.rs` и `scripts/native-look.sh AutoFix` светлой темой и тёмной в узком окне.
+- [x] Проверка после задачи гоняет только изменённое (bdvr-auto.20, `scripts/parts.sh`, `.bdvr/check`, `Makefile`): новое окно берёт части по изменённому модулю, старое без своих правок только собирается, тексты и закрытые модули проверяют свои тесты; проверено `tests/parts.rs`.

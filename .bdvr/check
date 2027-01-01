@@ -4,16 +4,21 @@
 # Изменённое — по файлам копии, а не по коммитам: «Делаю сам» проверяет сохранённое до коммита.
 # Выбирает скрипт из общей ветки: в своей копии задача могла бы ответить «ни одного».
 parts=all
+nparts=all
 if [ -n "$BDV_INTO" ] && files=$(git diff --name-only "$BDV_INTO" 2>/dev/null && git ls-files --others --exclude-standard) &&
   pick=$(git show "$BDV_INTO:scripts/parts.sh" 2>/dev/null); then
   parts=$(printf '%s\n' "$files" | sh -c "$pick" scripts/parts.sh) || parts=all
+  nparts=$(printf '%s\n' "$files" | sh -c "$pick" scripts/parts.sh native) || nparts=all
 fi
 # Окна стоят на библиотеке bdvr, поэтому их касается и src/. Не понять, что изменилось, — тоже проверяем.
-# Новое берёт из старого общие части: window/src.
+# Новое берёт из старого общие части: window/src. Тесты нового — только выбранные.
 if [ -z "$files" ] || printf '%s\n' "$files" | grep -qE '^(native/|desk/|window/src/|src/|Cargo\.)'; then
-  make native || exit 1
+  make native NPARTS="$nparts" || exit 1
 fi
-if [ -z "$files" ] || printf '%s\n' "$files" | grep -qE '^(window/|desk/|src/|Cargo\.)'; then
+# Старое окно заморожено: пока само не изменено, ему хватает сборки, а тесты и страницы — в .bdvr/final.
+if [ -z "$files" ] || printf '%s\n' "$files" | grep -qE '^window/'; then
   make window || exit 1
+elif printf '%s\n' "$files" | grep -qE '^(desk/|src/|Cargo\.)'; then
+  make window-build || exit 1
 fi
 exec make check PARTS="$parts"

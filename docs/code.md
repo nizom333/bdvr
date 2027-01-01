@@ -117,4 +117,15 @@
 
 Проверка: `cargo test && cargo clippy --all-targets -- -D warnings`.
 
+## Что гоняет проверка после задачи
+
+`.bdvr/check` берёт изменённые файлы и спрашивает `scripts/parts.sh` из общей ветки; все тесты ядра и обоих окон идут в `.bdvr/final`.
+Не понять, что изменилось (список пуст, файл незнаком, модуль удалён), — идёт всё.
+
+- Ядро (`make check PARTS=…`): части `tests/`, что называют изменённый модуль, и изменённые самой задачей.
+  У текстов (`words`) и закрытых модулей (`mod` без `pub`) — только свои тесты (`--lib` и `tests/<имя>.rs`) и части, что задача изменила.
+- Новое окно (`make native NPARTS=…`): формат, линтер и сборка всегда, тесты — части `native/tests`, что называют изменённый модуль (именем файла, `bdvr_native::`, `common::` или `bdvr::`), и изменённые.
+  Общее для экранов (`lib.rs`, `main.rs`, `app`, `state`, `parts`, `keys`, `theme.rs`, `words.rs`, `native/tests/common`, `desk/`, `window/src`) и экран без своих частей — все.
+- Старое окно: изменён `window/` — `make window` целиком, а правка только `src/`, `desk/` или `Cargo.*` — `make window-build`, один `cargo check`.
+
 Задача и этапы — в [PLAN.md](PLAN.md), откуда решения — в [RESEARCH.md](RESEARCH.md).

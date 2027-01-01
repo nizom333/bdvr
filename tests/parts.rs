@@ -368,6 +368,35 @@ fn the_window_targets_run_what_was_picked() {
     assert_eq!(tests("native"), "test --offline -p bdvr-native");
     assert_eq!(tests("native NPARTS='--lib --test=top'"), "test --offline -p bdvr-native --lib --test=top");
     assert_eq!(tests("native NPARTS=none"), "");
+    assert_eq!(tests("native NPARTS='--test=top none'"), "test --offline -p bdvr-native --test=top");
     assert!(said("native NPARTS=none").contains("build --offline -p bdvr-native"), "сборка всегда");
     assert_eq!(said("window-build"), "check --offline -p bdvr-window\n");
+}
+
+/// Имя файла теста уходит в команду `make`: со своим пробелом оно стало бы словом `none` или другой командой.
+#[test]
+fn an_odd_test_file_name_runs_everything() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("odd-name");
+    let _ = std::fs::remove_dir_all(&root);
+    for dir in ["scripts", "tests", "native/tests"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::copy(format!("{}/scripts/parts.sh", env!("CARGO_MANIFEST_DIR")), root.join("scripts/parts.sh")).unwrap();
+    for (mode, file) in [
+        ("native", "native/tests/a none b.rs"),
+        ("native", "native/tests/a;true.rs"),
+        ("", "tests/a none b.rs"),
+        ("", "tests/$(true).rs"),
+    ] {
+        std::fs::write(root.join(file), "").unwrap();
+        let mut child = Command::new("sh")
+            .args(["scripts/parts.sh", mode])
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(file.as_bytes()).unwrap();
+        assert_eq!(String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim(), "all", "{file}");
+    }
 }

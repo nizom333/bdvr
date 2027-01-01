@@ -100,7 +100,7 @@ window-cost: window ## Открыть окно и измерить его пам
 DESK = $(if $(wildcard desk/Cargo.toml),-p bdvr-desk)
 # Какие тесты окна: all — все, none — ни одного, иначе параметры cargo test от `scripts/parts.sh native`.
 NPARTS ?= all
-NATIVE_TESTS = $(if $(filter none,$(NPARTS)),true,$(RUN) -p bdvr-native $(DESK) $(filter-out all,$(NPARTS)))
+NATIVE_TESTS = $(if $(filter-out none,$(NPARTS)),$(RUN) -p bdvr-native $(DESK) $(filter-out all none,$(NPARTS)),true)
 native: ## Собрать окно на GPUI и проверить его: формат, линтер, тесты
 	@mkdir -p target
 	@{ cargo fmt -p bdvr-native $(DESK) --check && cargo clippy --offline -p bdvr-native $(DESK) --all-targets -- -D warnings \

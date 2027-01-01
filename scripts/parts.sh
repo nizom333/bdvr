@@ -23,6 +23,12 @@ all() {
   echo all
   exit
 }
+# Имя файла теста уходит в команду `make`: с пробелом или знаками оболочки части по нему не называют.
+plain() {
+  case "$1" in
+  tests/*[!A-Za-z0-9_./-]* | native/tests/*[!A-Za-z0-9_./-]*) all ;;
+  esac
+}
 # В `src/lib.rs` только новые строки `mod`: они никого, кроме самих модулей, не касаются, а те названы
 # своими файлами.
 only_new_mods() {
@@ -48,6 +54,7 @@ if [ "$1" = native ]; then
   while IFS= read -r file || [ -n "$file" ]; do
     [ -n "$file" ] || continue
     seen=1
+    plain "$file"
     case "$file" in
     # Общее для экранов.
     native/src/lib.rs | native/src/main.rs | native/src/app.rs | native/src/app/* | native/src/state.rs | \
@@ -90,6 +97,7 @@ fi
 while IFS= read -r file || [ -n "$file" ]; do
   [ -n "$file" ] || continue
   seen=1
+  plain "$file"
   case "$file" in
   src/lib.rs)
     only_new_mods || all

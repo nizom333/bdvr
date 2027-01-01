@@ -891,6 +891,17 @@ fn a_task_labelled_to_stop_shows_it_in_its_row() {
 }
 
 #[test]
+fn stops_of_the_kind_are_seen_ahead_in_the_row() {
+    let mut s = shot();
+    let mut how = How::default();
+    how.rules.set(bdvr::kinds::Kind::Medium, bdvr::kinds::Rule { code: true, merge: true });
+    s.how = Some(how);
+    let view = View::of(&s, t(30));
+    let row = view.queue.iter().find(|r| r.id == "c").unwrap();
+    assert_eq!(row.stops, [StepName::Code, StepName::Merge]);
+}
+
+#[test]
 fn closed_epics_and_bugs_wait_for_the_release_with_their_dates() {
     let issue = |id: &str, kind: &str, closed: Option<i64>, parent: &str| {
         let status = if closed.is_some() { "closed" } else { "open" };

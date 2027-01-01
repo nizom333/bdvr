@@ -174,6 +174,11 @@ pub(crate) fn config_cmd(
                 }
                 println!("  {}", line(entry));
             }
+            let own = settings::rules(&layers, None).0.own;
+            if !own.is_empty() {
+                println!("{}", words::OWN_KINDS);
+                own.iter().for_each(|kind| println!("  {}", words::own_kind(kind)));
+            }
             show_accounts(home, project, &layers);
         }
     }

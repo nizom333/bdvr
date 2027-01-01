@@ -20,6 +20,7 @@ use crate::environ;
 use crate::flow::{Flow, Push};
 use crate::gate::Gate;
 use crate::guard;
+use crate::kinds::Touched;
 use crate::places;
 use crate::proc::{self, Cmd};
 use crate::remote::{self, Sent};
@@ -305,8 +306,9 @@ pub trait Outside {
     /// Позвать его уведомлением: сказанное само не решится, хотя работа идёт дальше.
     fn call(&self, _why: &str) {}
     fn close(&self, issue: &str) -> Result<()>;
-    /// Помечена ли задача «с остановкой» сейчас: метку меняют и у идущей очереди.
-    fn stops(&self, _issue: &str) -> Result<bool> {
+    /// Ждёт ли слияние слова человека сейчас: метку и правила меняют и у идущей очереди.
+    /// `touched` — что задача изменила; спрашивают, только когда от этого зависит ответ.
+    fn stops(&self, _issue: &str, _touched: &dyn Fn() -> Result<Touched>) -> Result<bool> {
         Ok(false)
     }
     /// Номера остальных задач: по ним узнают чужие коммиты.
@@ -446,7 +448,14 @@ impl Finish {
         let Some(work) = &self.work else {
             let accepted = self.accept(&self.project, None, out)?;
             let head = places::git(&self.project, &["rev-parse", "HEAD"]).join("");
-            self.hold(&head, &|seen| self.only_others(seen, &head, out), out)?;
+            let touched = || match fs::read_to_string(self.logs.join(FROM)) {
+                // В папке без git начала нет: судить можно только по самой задаче.
+                Ok(from) if !from.trim().is_empty() => {
+                    Work::at(&self.project).shape(&Tips { into: from.trim().to_owned(), task: head.clone() })
+                }
+                _ => Ok(Touched::default()),
+            };
+            self.hold(&head, &|seen| self.only_others(seen, &head, out), &touched, out)?;
             self.record_alone();
             self.sum_up(&summary(None, accepted));
             return Ok(out.close(&self.issue)?);
@@ -617,7 +626,7 @@ impl Finish {
                 return Err(Flaw::Moved { files });
             }
             if tips.task != tips.into {
-                self.hold(&tips.task, &|seen| work.only_caught_up(seen, &tips), out)?;
+                self.hold(&tips.task, &|seen| work.only_caught_up(seen, &tips), &|| work.shape(&tips), out)?;
             }
             // До слияния: после обрыва сразу за ним этих строк было бы уже не узнать.
             let fresh: Vec<String> = accepted.into_iter().filter(|line| !told.contains(line)).collect();
@@ -669,10 +678,16 @@ impl Finish {
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
     }
 
-    /// Встаёт перед слиянием, если задача «с остановкой» и согласия на эту работу нет. `same` — та же
+    /// Встаёт перед слиянием, если этого просит её режим или вид и согласия на эту работу нет. `same` — та же
     /// ли работа, что в коммите, на который согласились: его номер меняют и чужие коммиты.
-    fn hold(&self, mark: &str, same: &dyn Fn(&str) -> Result<bool>, out: &dyn Outside) -> Result<(), Flaw> {
-        if !out.stops(&self.issue)? {
+    fn hold(
+        &self,
+        mark: &str,
+        same: &dyn Fn(&str) -> Result<bool>,
+        touched: &dyn Fn() -> Result<Touched>,
+        out: &dyn Outside,
+    ) -> Result<(), Flaw> {
+        if !out.stops(&self.issue, touched)? {
             return Ok(());
         }
         // Среди согласий есть и не коммиты: названия тестов, отпечатки настроек.

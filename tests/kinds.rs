@@ -1,0 +1,113 @@
+//! Правила «когда звать» по видам задач: какого вида задача и где её остановить.
+
+use bdvr::kinds::{self, Kind, Own, Rule, Rules, Sign, Touched};
+use bdvr::model::Issue;
+use bdvr::rate::Level;
+use serde_json::{Value, json};
+
+const CODE: Rule = Rule { code: true, merge: false };
+const MERGE: Rule = Rule { code: false, merge: true };
+
+fn task(more: Value) -> Issue {
+    let mut all = json!({"id": "a", "title": "a", "status": "open"});
+    all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    serde_json::from_value(all).unwrap()
+}
+
+fn rules(named: &[(Kind, Rule)]) -> Rules {
+    let mut rules = Rules::default();
+    named.iter().for_each(|(kind, rule)| rules.set(*kind, *rule));
+    rules
+}
+
+/// Где встанет задача, ещё не изменившая ни файла: перед кодом и перед слиянием.
+fn stops(is: &Issue, rules: &Rules) -> (bool, bool) {
+    (kinds::before_code(is, false, rules, false), kinds::before_merge(is, false, rules, None, &Touched::default()))
+}
+
+fn whole(kind: Kind) -> Rules {
+    rules(&[(kind, CODE.join(MERGE))])
+}
+
+#[test]
+fn every_kind_is_known_by_labels_type_and_declared_files() {
+    let changes = |path: &str| json!({"description": format!("## Where to look\n- Change: `{path}`")});
+    let cases = [
+        (Kind::Simple, json!({"labels": ["complexity:simple"]})),
+        (Kind::Medium, json!({"labels": ["complexity:medium"]})),
+        (Kind::Medium, json!({})),
+        (Kind::Hard, json!({"labels": ["complexity:hard"]})),
+        (Kind::Bug, json!({"issue_type": "bug"})),
+        (Kind::Money, json!({"labels": ["risk:high"]})),
+        (Kind::Money, changes("src/auth/login.rs")),
+        (Kind::Database, changes("db/migrations/1.sql")),
+        (Kind::Checks, changes(".claude/settings.json")),
+    ];
+    for (kind, sign) in cases {
+        assert_eq!(stops(&task(sign.clone()), &whole(kind)), (true, true), "{kind:?} {sign}");
+    }
+    let plain = task(json!({"labels": ["complexity:simple"], "issue_type": "task"}));
+    for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Simple) {
+        assert_eq!(stops(&plain, &whole(kind)), (false, false), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_task_of_several_kinds_stops_at_every_stop_of_each() {
+    let rules = rules(&[(Kind::Hard, CODE), (Kind::Bug, MERGE)]);
+    let both = task(json!({"labels": ["complexity:hard"], "issue_type": "bug"}));
+    assert_eq!(stops(&both, &rules), (true, true));
+    assert_eq!(stops(&task(json!({"labels": ["complexity:hard"]})), &rules), (true, false));
+}
+
+#[test]
+fn own_kind_is_known_by_a_label_or_a_path() {
+    let own = |sign| {
+        let mut rules = Rules::default();
+        rules.own.push(Own { name: "Оплата".into(), sign, rule: MERGE });
+        rules
+    };
+    let labelled = task(json!({"labels": ["billing"]}));
+    assert_eq!(stops(&labelled, &own(Sign::Label("billing".into()))), (false, true));
+    assert_eq!(stops(&labelled, &own(Sign::Label("bill".into()))), (false, false));
+
+    let by_path = own(Sign::Path("src/pay".into()));
+    for (path, held) in [("src/pay/card.rs", true), ("shop/src/Pay/card.rs", true), ("src/payload.rs", false)] {
+        let touched = Touched { paths: vec![path.into()], checks: false };
+        assert_eq!(kinds::before_merge(&task(json!({})), false, &by_path, None, &touched), held, "{path}");
+    }
+}
+
+#[test]
+fn the_mode_of_the_task_beats_rules_and_always_still_works() {
+    let rules = whole(Kind::Medium);
+    assert_eq!(stops(&task(json!({"labels": ["mode:auto"]})), &rules), (false, false));
+    assert_eq!(stops(&task(json!({"labels": ["stop:merge"]})), &rules), (false, true));
+
+    let plain = task(json!({}));
+    assert!(kinds::before_code(&plain, true, &Rules::default(), false));
+    assert!(kinds::before_merge(&plain, true, &Rules::default(), None, &Touched::default()));
+    assert_eq!(stops(&plain, &Rules::default()), (false, false));
+    assert!(!kinds::before_code(&plain, false, &rules, true), "код уже есть");
+}
+
+#[test]
+fn a_level_changed_during_the_work_does_not_lift_the_stop() {
+    let now_simple = task(json!({"labels": ["complexity:simple"]}));
+    let held = |begun| kinds::before_merge(&now_simple, false, &whole(Kind::Hard), begun, &Touched::default());
+    assert!(held(Some(Level::Hard)));
+    assert!(!held(Some(Level::Simple)));
+}
+
+#[test]
+fn the_project_only_adds_stops_and_rules_of_another_version_are_read() {
+    let person = rules(&[(Kind::Hard, MERGE)]);
+    let project = rules(&[(Kind::Hard, CODE), (Kind::Bug, CODE)]);
+    let all = person.with(&project);
+    assert_eq!((all.get(Kind::Hard), all.get(Kind::Bug)), (Some(CODE.join(MERGE)), Some(CODE)));
+    assert_eq!(person.kept(&project), [("stops.hard".to_owned(), MERGE)]);
+    assert!(person.kept(&person).is_empty());
+
+    let newer = json!({"known": {"stops.hard": {"code": true, "check": true}, "stops.next": {}}, "later": 1});
+    assert_eq!(serde_json::from_value::<Rules>(newer).unwrap().get(Kind::Hard), Some(CODE));
+}

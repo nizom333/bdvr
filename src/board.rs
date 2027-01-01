@@ -22,6 +22,7 @@ use crate::finish::Proof;
 use crate::forest::Target;
 use crate::found::Finding;
 use crate::journal::{Journal, Spend};
+use crate::kinds::Rules;
 use crate::machine::Strain;
 use crate::pace::Window;
 use crate::spans;
@@ -159,6 +160,10 @@ pub enum Demand {
         accept: bool,
         #[serde(default)]
         always: bool,
+    },
+    /// Остановки по видам задач поменяли: в окне или в файлах перед `resume`.
+    Rules {
+        rules: Rules,
     },
     /// Вернуть отложенную задачу.
     Retry {

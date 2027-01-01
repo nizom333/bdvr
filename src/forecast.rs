@@ -12,6 +12,7 @@ use crate::engine::{Pause, Queue, Why};
 use crate::flow::Land;
 use crate::forest::{Forest, Hold, Target, changing};
 use crate::how::How;
+use crate::kinds::{self, Touched};
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::rate::{self, Level};
 use crate::rules;
@@ -401,7 +402,7 @@ impl<'a> Plan<'a> {
     /// Покажет ли задача план до кода — то же правило, что в `engine`.
     fn plans_first(&self, is: &Issue) -> bool {
         let q = self.given.queue;
-        rate::steps(is, self.given.how.always && !q.coded.contains(&is.id))
+        kinds::before_code(is, self.given.how.always, &self.given.how.rules, q.coded.contains(&is.id))
             && !q.plans.get(&is.id).is_some_and(|p| p.agreed)
     }
 
@@ -444,8 +445,9 @@ impl<'a> Plan<'a> {
 
     /// Когда работа задачи окажется в общей ветке: «с остановкой» до слияния читает человек.
     fn landed(&mut self, id: &str, to: Moment) -> Moment {
-        let always = self.given.how.always;
-        if !self.given.forest.get(id).is_some_and(|is| rate::stops(is, always)) {
+        let how = self.given.how;
+        let stops = |is| kinds::before_merge(is, how.always, &how.rules, None, &Touched::default());
+        if !self.given.forest.get(id).is_some_and(stops) {
             return to;
         }
         let read = self.person(What::Task(id.into()), Stop::Read, to, ANSWER);

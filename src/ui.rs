@@ -263,6 +263,9 @@ impl App {
                 // Как `bdvr resume`: новые `queue.parallel`, `queue.ask` и `queue.week_limit` доходят и отсюда.
                 let (revised, _) = how::reload(&self.board, &self.claude.home, &self.claude.project, None)?;
                 let how = revised.map(|(how, _)| how);
+                if let Some(how) = &how {
+                    how::send_rules(&self.board, how)?;
+                }
                 let week_limit = how.as_ref().map(|h| h.week_limit);
                 let patience = how.as_ref().map(|h| h.patience);
                 let accept = how.as_ref().is_some_and(|h| h.accepts());

@@ -7,11 +7,12 @@ use anyhow::Result;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::board::Board;
+use crate::board::{Board, Demand};
 use crate::config::{self, Stamp};
 use crate::engine::Patience;
 use crate::flow::Flow;
 use crate::forest::Target;
+use crate::kinds::{Kind, Rule, Rules};
 use crate::rate::Picks;
 use crate::review;
 use crate::settings::{
@@ -69,6 +70,12 @@ pub struct How {
     /// «Звать меня: всегда»: план и остановка перед слиянием у каждой задачи без своего режима.
     #[serde(default)]
     pub always: bool,
+    /// Остановки по видам задач: что вышло из выбора человека и файлов.
+    #[serde(default)]
+    pub rules: Rules,
+    /// Правила, которые человек выбрал для этого проекта на доске: вместо его файла (`call_rules`).
+    #[serde(default)]
+    pub chosen_rules: Option<Rules>,
     /// `queue.land_groups`. Со значением запуска: `resume` ветку посреди работы не перенаправляет.
     #[serde(default)]
     pub land_groups: bool,
@@ -208,6 +215,35 @@ pub fn call(board: &Board, files: &[Layer], accept: bool, always: bool) -> Resul
     Ok(None)
 }
 
+/// Запись доски: правила по видам задач, которые человек выбрал для этого проекта. Как и `CALL`, переживает очередь.
+pub const RULES: &str = "call rules";
+
+/// Человек выбрал, где останавливать задачи каждого вида; `None` — снова по его файлу. Отдаёт действующие
+/// правила: остановки файла проекта остаются. Идущей очереди их передают поручением `Demand::Rules`.
+pub fn call_rules(board: &Board, files: &[Layer], chosen: Option<Rules>) -> Result<Rules> {
+    board.put(RULES, &chosen)?;
+    let (rules, kept) = settings::rules(files, chosen.as_ref());
+    if let Some(mut how) = board.note::<How>(KEY)? {
+        (how.chosen_rules, how.rules) = (chosen, rules.clone());
+        board.put(KEY, &how)?;
+    }
+    board.tell(Timestamp::now(), None, words::RULES_CHOSEN)?;
+    for line in &kept {
+        board.tell(Timestamp::now(), None, line)?;
+    }
+    Ok(rules)
+}
+
+/// Передаёт правила из файлов и доски идущей очереди, если у неё другие.
+pub fn send_rules(board: &Board, how: &How) -> Result<()> {
+    // Прежнее поручение ещё не прочитано: по самой очереди не видно, что она узнает.
+    let pending = board.demands()?.iter().any(|(_, d)| matches!(d, Demand::Rules { .. }));
+    if pending || board.queue()?.is_some_and(|queue| queue.rules != how.rules) {
+        board.demand(&Demand::Rules { rules: how.rules.clone() })?;
+    }
+    Ok(())
+}
+
 /// Почему «не звать» выбрать нельзя; `how` — с чем ведут очередь.
 pub fn uncalled(how: Option<&How>, files: &[Layer], accept: bool) -> Option<Uncalled> {
     if accept && forbidden(files) {
@@ -259,6 +295,7 @@ impl How {
             .ok()
             .and_then(|e| settings::written(std::slice::from_ref(&flags), Origin::Flag, e))
             .and_then(|v| v.int());
+        let stops = settings::rules(&files, None).0;
         let layers: Vec<Layer> = std::iter::once(flags).chain(files).collect();
         let number = |key, otherwise| value(key, &layers).int().unwrap_or(otherwise);
         let text = |key| value(key, &layers).text().map(str::to_owned);
@@ -284,6 +321,7 @@ impl How {
                 rater: word("rate.model"),
             },
             review: rules(&layers),
+            rules: stops,
             base: text("queue.base"),
             flow,
             pace: value("queue.pace", &layers).on(),
@@ -320,6 +358,14 @@ impl How {
         }
     }
 
+    /// Правила по видам из выбора на доске и файлов. Отдаёт строки об остановках, которые проект хотел снять
+    /// с выбранного: о спорящих с файлом человека говорит `config::applied`.
+    pub fn settle_rules(&mut self, files: &[Layer]) -> Vec<String> {
+        let (rules, kept) = settings::rules(files, self.chosen_rules.as_ref());
+        self.rules = rules;
+        if self.chosen_rules.is_some() { kept } else { Vec::new() }
+    }
+
     /// Принимает ли очередь убранные тесты и скиллы сама: только то, что потом увидит ревью всей работы.
     pub fn accepts(&self) -> bool {
         self.accept_changes && self.review.enabled && !self.no_review
@@ -338,7 +384,7 @@ impl How {
 
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
     /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
-    /// `queue.fixes`, `queue.silence`, `queue.stronger` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок иначе
+    /// `queue.fixes`, `queue.silence`, `queue.stronger`, `stops.*` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок иначе
     /// не исправить. Отдаёт строки о том, что изменилось. Порядок веток меняет `reflow`.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
         // Флага у команды нет: берётся нынешняя.
@@ -391,6 +437,18 @@ impl How {
         }
         if self.week_limit != was_limit {
             said.push(words::changed("queue.week_limit", &Value::Int(was_limit), &Value::Int(self.week_limit)));
+        }
+        let was = self.rules.clone();
+        said.extend(self.settle_rules(files));
+        for kind in Kind::ALL {
+            let [was, now] = [&was, &self.rules].map(|r| r.get(kind).unwrap_or_default());
+            if was != now {
+                let text = |rule: Rule| Value::Text(rule.text().into());
+                said.push(words::changed(kind.key(), &text(was), &text(now)));
+            }
+        }
+        if was.own != self.rules.own {
+            said.push(words::KINDS_CHANGED.to_owned());
         }
         // Флагов у них нет: после слишком короткого срока их меняют и продолжают очередь.
         let (now, now_checks) = (patience(files), Checks::of(files));

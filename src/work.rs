@@ -18,6 +18,7 @@ use crate::dolt;
 use crate::dotdir;
 use crate::finish::{self, Flaw};
 use crate::guard::{self, Pair};
+use crate::kinds::Touched;
 use crate::proc::{self, Cmd, Done};
 use crate::rules;
 use crate::scripts::{
@@ -820,6 +821,13 @@ impl Work {
         let changed = self.changed(&format!("{}..{}", tips.into, tips.task))?;
         let all: BTreeSet<_> = changed.into_iter().flat_map(|(_, old, new)| [old, new]).collect();
         Ok(all.into_iter().filter(|path| is_risky(path)).collect())
+    }
+
+    /// Что задача изменила — для правил по видам. Переименование считается по обоим именам.
+    pub fn shape(&self, tips: &Tips) -> Result<Touched> {
+        let changed = self.changed(&format!("{}..{}", tips.into, tips.task))?;
+        let paths: BTreeSet<_> = changed.into_iter().flat_map(|(_, old, new)| [old, new]).collect();
+        Ok(Touched { paths: paths.into_iter().collect(), checks: !self.cut_tests(tips)?.0.is_empty() })
     }
 
     /// Файлы, которые с общего начала изменили и задача, и общая ветка. Тексты не в счёт: тестов
@@ -2011,6 +2019,24 @@ fn clone(from: &Path, to: &Path) -> Result<()> {
 /// перед слиянием читает человек. Lock-файлов и `config` здесь нет нарочно: они меняются почти в
 /// каждой задаче.
 pub fn is_risky(path: &str) -> bool {
+    is_access(path) || is_migration(path)
+}
+
+/// Меняет ли файл схему базы.
+pub fn is_migration(path: &str) -> bool {
+    let path = path.to_uppercase().to_lowercase();
+    let folders = path.rsplit_once('/').map_or("", |(folders, _)| folders);
+    folders.split('/').any(|f| ["migrations", "migration", "migrate"].contains(&f))
+}
+
+/// Лежит ли файл там, где живут проверки очереди и агента: настройки bdvr, хуки и скиллы.
+pub fn is_check(path: &str) -> bool {
+    let path = fold(path);
+    path.split('/').any(|part| [dotdir::DIR, dotdir::OLD, ".claude"].contains(&part))
+}
+
+/// Решает ли файл, кто входит и что кому можно.
+pub fn is_access(path: &str) -> bool {
     let path = path.to_uppercase().to_lowercase();
     let words = ["security", "secret", "credential", "password", "permission"];
     // `author` — не `auth`, а `authorize` и `authorization` — да.
@@ -2018,9 +2044,7 @@ pub fn is_risky(path: &str) -> bool {
         .match_indices("auth")
         .map(|(at, s)| &path[at + s.len()..])
         .any(|rest| !rest.starts_with("or") || rest.starts_with("oriz") || rest.starts_with("oris"));
-    let folders = path.rsplit_once('/').map_or("", |(folders, _)| folders);
     auth || words.iter().any(|w| path.contains(w))
-        || folders.split('/').any(|f| ["migrations", "migration", "migrate"].contains(&f))
 }
 
 /// Изменение принятой задачи, которого не видно по общей разнице.

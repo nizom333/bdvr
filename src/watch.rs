@@ -17,6 +17,7 @@ use crate::claude::{self, Claude};
 use crate::forest::Forest;
 use crate::how::{self, How};
 use crate::journal::Journal;
+use crate::kinds::Rules;
 use crate::screen::Shot;
 use crate::store::Store;
 use crate::tasks::Door;
@@ -272,7 +273,9 @@ fn read_board(
     let delays = if running { board.delays()? } else { Vec::new() };
     let (stood, beat) = (board.stood()?, board.seen()?);
     let (files, skipped) = config::layers(&claude.home, &claude.project);
-    let settled = how::How::new(settings::Layer::flags([]), files.clone());
+    let mut settled = how::How::new(settings::Layer::flags([]), files.clone());
+    settled.chosen_rules = board.note::<Option<Rules>>(how::RULES)?.flatten();
+    settled.settle_rules(&files);
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
     let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
     let sleeps = board.note(spans::SLEEPS)?.unwrap_or_default();

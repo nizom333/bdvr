@@ -184,7 +184,9 @@ pub fn applied(home: &Path, folder: &Path) -> (Vec<Layer>, Vec<String>, Stamp) {
     let stamp = Stamp::of(&path).map_err(|why| skipped.push(words::skipped(&path, &format!("{why:#}"))));
     let stamp = stamp.unwrap_or_default();
     let person = stamp.text.as_deref().map(|text| parse(Origin::Person, &path, text, &mut skipped));
-    ([project, person].into_iter().flatten().collect(), skipped, stamp)
+    let layers: Vec<Layer> = [project, person].into_iter().flatten().collect();
+    skipped.extend(settings::rules(&layers, None).1);
+    (layers, skipped, stamp)
 }
 
 fn read(origin: Origin, path: &Path, skipped: &mut Vec<String>) -> Option<Layer> {

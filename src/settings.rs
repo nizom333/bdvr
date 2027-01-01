@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
+use crate::kinds::{self, Own, Rule, Rules, Sign};
 use crate::{engine, flow, keys, rate, review, store, tasks, theme, words};
 
 /// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
@@ -16,6 +17,7 @@ pub const PROJECT: &str = ".bdvr/config.json";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Queue,
+    Stops,
     Git,
     Tasks,
     Models,
@@ -64,6 +66,8 @@ pub enum Kind {
     Key,
     /// Имя аккаунта из `accounts`. Только в файле человека.
     Account,
+    /// Остановки через запятую или `none`. Проект к остановкам человека только добавляет свои.
+    Stops,
 }
 
 /// Основной аккаунт, `~/.claude`: есть всегда, записывать его не надо.
@@ -71,6 +75,55 @@ pub const MAIN: &str = "main";
 
 /// Список аккаунтов в файле человека — массив рядом с разделами.
 const ACCOUNTS: &str = "accounts";
+
+/// Список своих видов задач — массив рядом с разделами, в обоих файлах.
+const KINDS: &str = "kinds";
+
+/// Записи `kinds`; негодная пропускается одна, а не весь список.
+fn own_kinds(json: &Json, skipped: &mut Vec<String>) -> Vec<Own> {
+    let Some(items) = json.as_array() else {
+        skipped.push(words::NOT_KINDS.into());
+        return Vec::new();
+    };
+    let mut all: Vec<Own> = Vec::new();
+    for item in items {
+        match own_kind(item).filter(|new| !all.iter().any(|o| o.name == new.name)) {
+            Some(new) => all.push(new),
+            None => skipped.push(words::bad_kind(&item.to_string())),
+        }
+    }
+    all
+}
+
+fn own_kind(item: &Json) -> Option<Own> {
+    let item = item.as_object()?;
+    // Опечатка в ключе молча сняла бы остановку или сузила признак.
+    if item.keys().any(|key| !["name", "label", "path", "stops"].contains(&key.as_str())) {
+        return None;
+    }
+    let text = |key| item.get(key).and_then(Json::as_str).map(str::trim).filter(|t| !t.is_empty());
+    let sign = match (item.get("label"), item.get("path")) {
+        (Some(_), None) => Sign::Label(text("label")?.to_owned()),
+        (None, Some(_)) => {
+            let path = text("path")?.trim_start_matches("./").trim_end_matches('/');
+            let inside = path.split('/').all(|part| !matches!(part, "" | "." | ".."));
+            Sign::Path(inside.then(|| path.to_owned())?)
+        }
+        _ => return None,
+    };
+    let name = text("name").filter(|n| !n.chars().any(char::is_control))?;
+    Some(Own { name: name.to_owned(), sign, rule: Rule::parse(text("stops")?)? })
+}
+
+/// Правила видов из файлов: что назвал человек и поверх — проект. `chosen` — выбор человека на доске, он
+/// вместо его файла. Второе — остановки человека, которые проект хотел снять, словами.
+pub fn rules(layers: &[Layer], chosen: Option<&Rules>) -> (Rules, Vec<String>) {
+    let of = |origin| layers.iter().find(|l| l.origin == origin).map(Layer::rules).unwrap_or_default();
+    let person = chosen.cloned().unwrap_or_else(|| of(Origin::Person));
+    let project = of(Origin::Project);
+    let kept = person.kept(&project).into_iter().map(|(name, left)| words::stops_kept(&name, left));
+    (person.with(&project), kept.collect())
+}
 
 /// Аккаунт Claude Code: имя и его папка настроек.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -497,6 +550,55 @@ pub const TABLE: &[Entry] = &[
         kind: Kind::Int { min: 0, max: u32::MAX },
         default: Value::Int(0),
         only_stronger: false,
+    },
+    Entry {
+        key: "stops.simple",
+        section: Section::Stops,
+        kind: Kind::Stops,
+        default: Value::Text(Cow::Borrowed(kinds::NONE)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "stops.medium",
+        section: Section::Stops,
+        kind: Kind::Stops,
+        default: Value::Text(Cow::Borrowed(kinds::NONE)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "stops.hard",
+        section: Section::Stops,
+        kind: Kind::Stops,
+        default: Value::Text(Cow::Borrowed(kinds::NONE)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "stops.bug",
+        section: Section::Stops,
+        kind: Kind::Stops,
+        default: Value::Text(Cow::Borrowed(kinds::NONE)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "stops.money",
+        section: Section::Stops,
+        kind: Kind::Stops,
+        default: Value::Text(Cow::Borrowed(kinds::NONE)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "stops.database",
+        section: Section::Stops,
+        kind: Kind::Stops,
+        default: Value::Text(Cow::Borrowed(kinds::NONE)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "stops.checks",
+        section: Section::Stops,
+        kind: Kind::Stops,
+        default: Value::Text(Cow::Borrowed(kinds::NONE)),
+        only_stronger: true,
     },
     Entry {
         key: "git.land",
@@ -1013,6 +1115,7 @@ impl Entry {
             Kind::Folders => folders(text),
             Kind::Account => plain_name(text).then(|| Value::Text(Cow::Owned(text.to_owned()))),
             Kind::Key => return keys::parse(self.key, text),
+            Kind::Stops => stops(text),
         };
         value.filter(|v| self.allows(v)).ok_or_else(|| words::bad_value(self.key, text, self.kind))
     }
@@ -1031,6 +1134,7 @@ impl Entry {
             Kind::Folders => json.as_str().and_then(folders),
             Kind::Account => json.as_str().filter(|t| plain_name(t)).map(|t| Value::Text(Cow::Owned(t.to_owned()))),
             Kind::Key => json.as_str().and_then(|t| keys::parse(self.key, t).ok()),
+            Kind::Stops => json.as_str().and_then(stops),
         };
         value.filter(|v| self.allows(v))
     }
@@ -1063,8 +1167,8 @@ impl Entry {
             (Kind::Prompt, Value::Text(t)) => t.contains("{id}"),
             (Kind::Branch, Value::Text(t)) => !t.trim().is_empty(),
             (Kind::Program, Value::Text(t)) => t.starts_with('/') || t.starts_with("~/"),
-            // Негодные имена сюда не доходят: их отсеяли `names` и `folders`.
-            (Kind::Names | Kind::Folders | Kind::Account, Value::Text(_)) => true,
+            // Негодные имена сюда не доходят: их отсеяли `names`, `folders` и `stops`.
+            (Kind::Names | Kind::Folders | Kind::Account | Kind::Stops, Value::Text(_)) => true,
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
             (Kind::Model, Value::Text(t)) => names_model(t) && t != rate::NONE,
             (Kind::Advisor, Value::Text(t)) => names_model(t) && t != rate::ACCOUNT,
@@ -1086,6 +1190,11 @@ fn names(text: &str) -> Option<Value> {
         }
     }
     (!all.is_empty()).then(|| Value::Text(Cow::Owned(all.join(","))))
+}
+
+/// Остановки в их обычном порядке и без повторов; `None` — слово незнакомо.
+fn stops(text: &str) -> Option<Value> {
+    Rule::parse(text).map(|rule| Value::Text(Cow::Owned(rule.text())))
 }
 
 /// Папки проекта без повторов; `None` — пусто или путь ведёт мимо сборки: наружу, в `.git` или к копиям задач.
@@ -1117,13 +1226,26 @@ pub struct Layer {
     values: BTreeMap<&'static str, Value>,
     /// Имя и папка, как записаны.
     accounts: Vec<(String, String)>,
+    kinds: Vec<Own>,
 }
 
 impl Layer {
+    /// Что источник сказал о видах задач.
+    fn rules(&self) -> Rules {
+        let mut rules = Rules::default();
+        rules.own.clone_from(&self.kinds);
+        for kind in kinds::Kind::ALL {
+            if let Some(rule) = self.values.get(kind.key()).and_then(Value::text).and_then(Rule::parse) {
+                rules.set(kind, rule);
+            }
+        }
+        rules
+    }
+
     /// Названное флагами запуска: их уже проверил разбор командной строки. Незаданное — `Unset`.
     pub fn flags(named: impl IntoIterator<Item = (&'static str, Value)>) -> Self {
         let values = named.into_iter().filter(|(_, v)| *v != Value::Unset).collect();
-        Self { origin: Origin::Flag, values, accounts: Vec::new() }
+        Self { origin: Origin::Flag, values, accounts: Vec::new(), kinds: Vec::new() }
     }
 
     pub fn origin(&self) -> Origin {
@@ -1163,7 +1285,7 @@ pub fn weakens(layers: &[Layer], origin: Origin, entry: &Entry, value: Option<Va
     let at = seen.iter().position(|l| l.origin == origin).unwrap_or_else(|| {
         // Файл проекта старше файла человека.
         let at = if origin == Origin::Project { 0 } else { seen.len() };
-        seen.insert(at, Layer { origin, values: BTreeMap::new(), accounts: Vec::new() });
+        seen.insert(at, Layer { origin, values: BTreeMap::new(), accounts: Vec::new(), kinds: Vec::new() });
         at
     });
     match value {
@@ -1188,7 +1310,7 @@ pub(crate) fn sections(text: &str) -> Result<Map<String, Json>, String> {
 pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
     let mut values = BTreeMap::new();
     let mut skipped = Vec::new();
-    let mut accounts = Vec::new();
+    let (mut accounts, mut kinds) = (Vec::new(), Vec::new());
     let top = sections(text).unwrap_or_else(|why| {
         skipped.push(why);
         Map::new()
@@ -1200,6 +1322,10 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
                 Origin::Project => skipped.push(words::key_is_personal(ACCOUNTS)),
                 _ => accounts = listed(body, &mut skipped),
             }
+            continue;
+        }
+        if section == KINDS {
+            kinds = own_kinds(body, &mut skipped);
             continue;
         }
         let Some(body) = body.as_object() else {
@@ -1222,7 +1348,7 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
         }
     }
     keys::untangle(&mut values, &mut skipped);
-    (Layer { origin, values, accounts }, skipped)
+    (Layer { origin, values, accounts, kinds }, skipped)
 }
 
 /// Почему эту правку нельзя записать вовсе: клавиша занята другим действием или пишется не туда.
@@ -1256,6 +1382,12 @@ pub fn resolve(entry: &Entry, layers: &[Layer]) -> (Value, Origin) {
         return named;
     }
     let own = first(false);
+    if entry.kind == Kind::Stops {
+        let rule = |value: &Value| value.text().and_then(Rule::parse).unwrap_or_default();
+        let (new, was) = (rule(&named.0), rule(&own.0));
+        let both = new.join(was);
+        return if both == was && new != was { own } else { (Value::Text(Cow::Owned(both.text())), Origin::Project) };
+    }
     let stronger = entry.strength(&named.0).zip(entry.strength(&own.0)).is_some_and(|(new, was)| new > was);
     if named.0 == own.0 || stronger { named } else { own }
 }

@@ -22,6 +22,7 @@ use crate::forecast::Forecast;
 use crate::forest::{Forest, GROUP_PREFIX, Target};
 use crate::how::How;
 use crate::journal::{Journal, Spend};
+use crate::kinds::{self, Touched};
 use crate::list::{self, Known, Line, Mark};
 use crate::model::Issue;
 use crate::pace::Span;
@@ -227,9 +228,17 @@ fn mode(shot: &Shot, is: &Issue) -> (Mode, bool) {
     (mode, own)
 }
 
-/// «Звать меня: всегда».
-fn always(shot: &Shot) -> bool {
-    shot.how.as_ref().unwrap_or(&shot.settled).always
+/// Встанет ли задача перед слиянием: своим режимом, правилом вида или «всегда».
+fn merge_stop(shot: &Shot, is: &Issue) -> bool {
+    let how = shot.how.as_ref().unwrap_or(&shot.settled);
+    kinds::before_merge(is, how.always, &how.rules, None, &Touched::default())
+}
+
+/// Покажет ли задача план до кода. Взятую себе человек пишет без плана.
+fn code_stop(shot: &Shot, is: &Issue) -> bool {
+    let (how, queue) = (shot.how.as_ref().unwrap_or(&shot.settled), shot.queue.as_ref());
+    let coded = queue.is_some_and(|q| q.coded.contains(&is.id));
+    mode(shot, is).0 != Mode::Mine && kinds::before_code(is, how.always, &how.rules, coded)
 }
 
 /// «Делаю сам».
@@ -610,7 +619,7 @@ impl Rows<'_> {
             complexity: Level::of(is),
             risky: rate::risky(is),
             bug: is.issue_type == "bug",
-            stop: rate::stops(is, always(self.shot)),
+            stop: merge_stop(self.shot, is),
             mode: mode(self.shot, is).0,
             own: mode(self.shot, is).1,
             epic: self.epic(&is.id),
@@ -678,12 +687,12 @@ impl Rows<'_> {
         let how = self.shot.how.as_ref().unwrap_or(&self.shot.settled);
         let mut stops = Vec::new();
         // Спрашивают перед тем, как взять задачу; взятую уже не спросят.
-        let shows_plan = self.forest.get(id).is_some_and(|is| mode(self.shot, is).0 == Mode::Step)
+        let shows_plan = self.forest.get(id).is_some_and(|is| code_stop(self.shot, is))
             && !queue.and_then(|q| q.plans.get(id)).is_some_and(|p| p.agreed);
         if open && (how.ask && step.is_none() || shows_plan) {
             stops.push(StepName::Code);
         }
-        if open && self.forest.get(id).is_some_and(|is| rate::stops(is, how.always)) {
+        if open && self.forest.get(id).is_some_and(|is| merge_stop(self.shot, is)) {
             stops.push(StepName::Merge);
         }
         let asks =

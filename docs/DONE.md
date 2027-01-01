@@ -558,6 +558,8 @@
       Проверено `tests/driver.rs` (четыре новых теста падали до правки), `tests/engine.rs` и тестом в `tests/cli.rs`.
 - [x] Память о задаче стирает одно место, `driver::start_over` (bdvr-sjy, `src/driver.rs`, `src/engine.rs`, `src/sessions.rs`, `src/app/queue.rs`, `src/app/commands.rs`): его зовут закрытие, открытие снова, `drop`, `run` и `resume`, поэтому законченная сессия с живым процессом не держит открытую снова задачу, а подъём прежней очереди ей не достаётся.
       Проверено `tests/driver.rs`, `tests/sweep.rs` и тремя тестами в `tests/cli.rs`.
+- [x] Правила «когда звать» по видам задач (bdvr-auto.1, `src/kinds.rs`, ключи `stops.*` и список `kinds`): вид задачи останавливает её перед кодом и перед слиянием, проект остановки только добавляет.
+      Проверено `tests/kinds.rs`, `settings.rs`, `how.rs`, `engine.rs`, `driver.rs`, `finish.rs`, `view.rs` и запуском `bdvr config`.
 
 ## Меньше токенов (bdvr-7cp)
 

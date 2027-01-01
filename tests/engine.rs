@@ -3075,6 +3075,24 @@ fn what_the_person_saves_is_checked_once_when_it_settles() {
 }
 
 #[test]
+fn a_rule_of_the_kind_asks_for_a_plan_first_only_from_tasks_of_that_kind() {
+    let f = Forest::new(
+        serde_json::from_value(json!([
+            {"id": "a", "title": "a", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel", "complexity:hard"], "created_at": t(0)},
+            {"id": "b", "title": "b", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel", "complexity:simple"], "created_at": t(1)},
+        ]))
+        .unwrap(),
+    );
+    let mut rules = bdvr::kinds::Rules::default();
+    rules.set(bdvr::kinds::Kind::Hard, bdvr::kinds::Rule { code: true, merge: false });
+    let mut e = engine();
+    e.call_rules(rules);
+
+    assert_eq!(e.step(&view(&f, t(0), 2)), plan("a"));
+    assert_eq!(e.step(&view(&f, t(0), 2)), launch("b"));
+}
+
+#[test]
 fn when_the_person_is_always_called_a_task_without_its_own_mode_shows_a_plan_first() {
     let f = Forest::new(
         serde_json::from_value(json!([

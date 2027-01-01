@@ -198,6 +198,8 @@ struct Fake {
     hidden: Option<&'static str>,
     /// Задачи, чью сложность спросили.
     sized: Vec<String>,
+    /// Метка, которую ставит оценка; без неё оценить не выходит.
+    grade: Option<&'static str>,
     /// Копии, приготовленные человеку, и сколько сессий к тому времени закрыли.
     prepared: Vec<(String, usize)>,
     /// Отпечаток сохранённого и секунда, с которой он такой.
@@ -317,6 +319,7 @@ impl Fake {
             started_over: Vec::new(),
             hidden: None,
             sized: Vec::new(),
+            grade: None,
             prepared: Vec::new(),
             saves: Vec::new(),
             trying: Vec::new(),
@@ -692,6 +695,8 @@ impl World for Fake {
     }
     fn size(&mut self, is: &Issue) {
         self.sized.push(is.id.clone());
+        let rated = self.issues.iter_mut().filter(|i| i.id == is.id);
+        rated.for_each(|i| i.labels.extend(self.grade.map(str::to_owned)));
     }
     fn chosen(&self, _: &Issue, _: &str) -> Option<String> {
         self.chosen.map(str::to_owned)
@@ -1016,6 +1021,25 @@ fn work_finished_again_on_a_pause_waits_for_a_word() {
 }
 
 /// Приёмка в конце эпика открыла сделанную задачу снова: вторая её сессия тоже не нужна после сдачи.
+#[test]
+fn a_task_is_rated_before_the_plan_when_a_rule_depends_on_it() {
+    for (kind, grade, sized, launches) in [
+        (bdvr::kinds::Kind::Hard, Some("complexity:hard"), 1, 0),
+        (bdvr::kinds::Kind::Hard, None, 1, 1),
+        (bdvr::kinds::Kind::Bug, None, 0, 1),
+    ] {
+        let mut w = Fake::new(&[Plan::Ready]);
+        w.grade = grade;
+        // План ждёт согласия: без этого очередь не кончится.
+        w.demands = vec![(4000, Demand::Stop)];
+        w.drafts = vec![Ok(["раз", "два", "три"].map(str::to_owned).to_vec())];
+        let mut queue = Queue::new(Target::Project, w.now);
+        queue.rules.set(kind, bdvr::kinds::Rule { code: true, merge: false });
+        driver::run(&mut Engine::new(queue), &mut w, OPT).unwrap();
+        assert_eq!((w.sized.len(), w.launches), (sized, launches), "{kind:?} {grade:?}: {:?}", w.said);
+    }
+}
+
 #[test]
 fn a_task_done_again_has_its_second_session_closed() {
     let mut w = Fake::new(&[Plan::Ready]);

@@ -49,6 +49,7 @@ pub(crate) fn needs<'a>(queue: &'a Queue, led: bool, demands: &[Demand]) -> Need
             | Demand::Resume { .. }
             | Demand::Stop
             | Demand::Call { .. }
+            | Demand::Rules { .. }
             | Demand::Auto { .. }
             | Demand::Order { .. } => None,
         })

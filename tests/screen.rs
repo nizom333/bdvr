@@ -1469,7 +1469,7 @@ fn set(key: &'static str, value: Option<Value>, shared: bool) -> Option<Action> 
 fn settings_are_seen_by_sections_with_value_origin_and_help() {
     let files = [(Origin::Project, r#"{"queue":{"ask":true}}"#), (Origin::Person, r#"{"queue":{"parallel":3}}"#)];
     let (mut shot, mut ui) = prefs(&files);
-    let screen = seen_at(&shot, &mut ui, 140, 70);
+    let screen = seen_at(&shot, &mut ui, 140, 90);
     for section in ["Очередь", "Модели", "Усилие", "Советник", "Оценка", "Ревью"]
     {
         assert!(screen.contains(section), "{section}: {screen}");
@@ -1483,7 +1483,7 @@ fn settings_are_seen_by_sections_with_value_origin_and_help() {
     assert!(screen.contains("целое от 1 до 3") && screen.contains("сколько задач делать сразу"), "{screen}");
     assert!(screen.contains("P пишу: все проекты"), "{screen}");
     press(&mut ui, &shot, 'З');
-    assert!(seen_at(&shot, &mut ui, 140, 70).contains("P пишу: этот проект"));
+    assert!(seen_at(&shot, &mut ui, 140, 90).contains("P пишу: этот проект"));
     // Курсор на последней настройке виден и в низком окне; любой размер рисуется.
     go_to(&mut ui, &shot, "review.budget");
     assert!(seen_at(&shot, &mut ui, 100, 12).contains("Потолок ревью"));
@@ -1531,12 +1531,12 @@ fn a_setting_is_switched_picked_typed_and_reset() {
     // Список раскрывается под строкой; Esc отменяет и не закрывает экран.
     go_to(&mut ui, &shot, "models.medium");
     assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
-    let screen = seen_at(&shot, &mut ui, 140, 60);
+    let screen = seen_at(&shot, &mut ui, 140, 80);
     let at = |word: &str| screen.lines().position(|l| l.contains(word)).unwrap_or_else(|| panic!("{word}: {screen}"));
     assert!(at("○ fable") > at("Средняя задача") && at("○ fable") < at("Сложная задача"), "{screen}");
     assert!(screen.contains("● sonnet"), "отмечено нынешнее: {screen}");
     assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None);
-    assert!(!seen_at(&shot, &mut ui, 140, 60).contains("○ fable"));
+    assert!(!seen_at(&shot, &mut ui, 140, 80).contains("○ fable"));
     key(&mut ui, &shot, KeyCode::Enter);
     key(&mut ui, &shot, KeyCode::Down);
     let opus = Some(Value::Text("opus".into()));
@@ -1560,7 +1560,7 @@ fn a_setting_is_switched_picked_typed_and_reset() {
     key(&mut ui, &shot, KeyCode::Backspace);
     press(&mut ui, &shot, '9');
     assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
-    let screen = seen_at(&shot, &mut ui, 140, 60);
+    let screen = seen_at(&shot, &mut ui, 140, 80);
     assert!(screen.contains("целое от 1 до 3") && screen.contains("«9» не подходит"), "{screen}");
     assert!(screen.contains("› 9"), "{screen}");
     assert_eq!(key(&mut ui, &shot, KeyCode::Tab), None, "пока набирают, вкладка не меняется");

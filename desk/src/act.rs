@@ -485,6 +485,9 @@ fn resume_demand(home: &Path, project: &Path, board: &Board) -> Result<Demand> {
     // Как клавиша экрана: новые настройки доходят до идущей очереди.
     let (revised, _) = how::reload(board, home, project, None)?;
     let how = revised.map(|(how, _)| how);
+    if let Some(how) = &how {
+        how::send_rules(board, how)?;
+    }
     let week_limit = how.as_ref().map(|h| h.week_limit);
     let patience = how.as_ref().map(|h| h.patience);
     let accept = how.as_ref().is_some_and(|h| h.accepts());

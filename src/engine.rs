@@ -11,6 +11,7 @@ use crate::finish::Flaw;
 use crate::flaky;
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
+use crate::kinds::{self, Rules};
 use crate::machine::Strain;
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::plan::{self, Plan};
@@ -503,6 +504,9 @@ pub struct Queue {
     /// «Звать меня: всегда»: задача без своего режима идёт по шагам.
     #[serde(default)]
     pub always: bool,
+    /// Остановки по видам задач.
+    #[serde(default)]
+    pub rules: Rules,
     /// Задачи, у которых уже есть код: правило «всегда» плана им задним числом не просит.
     #[serde(default)]
     pub coded: BTreeSet<String>,
@@ -581,6 +585,7 @@ impl Queue {
             plans: BTreeMap::new(),
             mine: BTreeSet::new(),
             always: false,
+            rules: Rules::default(),
             coded: BTreeSet::new(),
             trials: BTreeMap::new(),
             whole: WholeRun::Never,
@@ -1343,7 +1348,12 @@ impl Engine {
     }
 
     fn wants_plan(&self, is: &Issue) -> bool {
-        rate::steps(is, self.queue.always && !self.queue.coded.contains(&is.id))
+        kinds::before_code(is, self.queue.always, &self.queue.rules, self.queue.coded.contains(&is.id))
+    }
+
+    /// Остановки по видам задач поменяли.
+    pub fn call_rules(&mut self, rules: Rules) {
+        self.queue.rules = rules;
     }
 
     /// Человек поменял «Звать меня»; `always` — нужен перед каждым планом и слиянием.

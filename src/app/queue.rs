@@ -41,6 +41,7 @@ use bdvr::gate::Gate;
 use bdvr::handoff;
 use bdvr::how::{self, How, LOADED, PERSON};
 use bdvr::journal::{Journal, Pulse, Spend};
+use bdvr::kinds::{self, Rules, Touched};
 use bdvr::lesson::{self, Lesson};
 use bdvr::machine::Strain;
 use bdvr::model::{HUMAN_LABEL, Issue, Status};
@@ -275,6 +276,9 @@ pub(crate) fn pass_resume(
 ) -> Result<()> {
     let how = revise(board, home, project, parallel)?.map(|(how, _)| how);
     let Budget { budget, day_budget } = limits;
+    if let Some(how) = &how {
+        how::send_rules(board, how)?;
+    }
     let week_limit = how.as_ref().map(|h| h.week_limit);
     let patience = how.as_ref().map(|h| h.patience);
     let accept = how.as_ref().is_some_and(How::accepts);
@@ -454,7 +458,7 @@ fn follow(world: &mut Real, done: &Queue) -> Result<bool> {
     let said = words::chain_next(&target);
     let inside = forest.ids(&target);
     let mut queue = Queue::new(target, Timestamp::now());
-    queue.always = how.always;
+    (queue.always, queue.rules) = (how.always, how.rules.clone());
     queue.inherit(world.board.raised()?, world.board.unreviewed()?, &forest);
     queue.dropped = dropped.intersection(&inside).cloned().collect();
     queue.budget = done.budget;
@@ -777,10 +781,17 @@ impl Outside for Hands {
         close_task(&self.tasks, issue)
     }
 
-    fn stops(&self, issue: &str) -> Result<bool> {
+    fn stops(&self, issue: &str, touched: &dyn Fn() -> Result<Touched>) -> Result<bool> {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
-        let always = board.note::<How>(how::KEY)?.is_some_and(|how| how.always);
-        Ok(self.tasks.list()?.iter().any(|is| is.id == issue && rate::stops(is, always)))
+        let how = board.note::<How>(how::KEY)?.unwrap_or_default();
+        let Some(mut is) = self.tasks.list()?.into_iter().find(|is| is.id == issue) else { return Ok(false) };
+        // Метку агент мог снять: вид задачи не мягче того, с каким её запускали.
+        if board.note::<String>(&rate::risk_note(issue))?.is_some_and(|risk| risk != "low") {
+            is.labels.push(rate::RISK.into());
+        }
+        let begun = board.note::<Option<Level>>(&rate::level_note(issue))?.flatten();
+        let touched = if how.rules.idle() { Touched::default() } else { touched()? };
+        Ok(kinds::before_merge(&is, how.always, &how.rules, begun, &touched))
     }
 
     fn neighbours(&self, issue: &str) -> Result<Vec<String>> {
@@ -3071,6 +3082,8 @@ pub(crate) fn start(
         how.always = world.board.note::<bool>(how::ALWAYS)?.unwrap_or_default();
         how.follow(&config::applied(home, project).0);
     }
+    how.chosen_rules = world.board.note::<Option<Rules>>(how::RULES)?.flatten();
+    how.settle_rules(&config::applied(home, project).0).iter().for_each(|line| world.say(None, line));
     world.board.put(how::KEY, &how)?;
     how::keep_loaded(&world.board, &read, true)?;
     let big = oversized(&forest, &target);
@@ -3089,7 +3102,7 @@ pub(crate) fn start(
         world.picks.lifted(world.model.as_deref(), own, Some(r.level)).0 == Some(r.level.model())
     });
     queue.inherit(raised, world.board.unreviewed()?, &forest);
-    queue.always = how.always;
+    (queue.always, queue.rules) = (how.always, how.rules.clone());
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);
     if let Some(plan) = plan {
@@ -3197,6 +3210,7 @@ pub(crate) fn resume(
     }
     let mut engine = Engine::new(queue);
     engine.call_always(how.always);
+    engine.call_rules(how.rules.clone());
     let claude = queue_claude(&board, home, project);
     for id in &gone {
         driver::start_over(&mut engine, &mut Past { board: &board, claude: &claude }, id)?;

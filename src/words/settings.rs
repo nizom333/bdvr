@@ -3,6 +3,7 @@ use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 
+use crate::kinds::{Kind, Own, Rule, Sign};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
 
 use super::*;
@@ -82,6 +83,10 @@ pub fn allowed(kind: Setting) -> String {
         Setting::Model => "haiku, sonnet, opus, fable, account или полное имя модели без пробелов".to_owned(),
         Setting::Advisor => "none, haiku, sonnet, opus, fable или полное имя модели без пробелов".to_owned(),
         Setting::Account => "имя аккаунта из accounts или main".to_owned(),
+        Setting::Stops => {
+            "none или остановки через запятую: code — показать план до кода, merge — ждать вас перед слиянием"
+                .to_owned()
+        }
         Setting::Key => "один знак: латинская буква, цифра или знак; h j k l, q и пробел служебные".to_owned(),
     }
 }
@@ -108,6 +113,55 @@ pub fn key_is_personal(key: &str) -> String {
 }
 
 pub const NOT_ACCOUNTS: &str = "accounts — не список";
+
+pub const NOT_KINDS: &str = "kinds — не список";
+
+pub fn bad_kind(item: &str) -> String {
+    format!(
+        "kinds: запись {item}: нужны name (не повтор), label или path (что-то одно; путь от корня проекта) и stops — {}",
+        allowed(Setting::Stops)
+    )
+}
+
+/// Остановки словами.
+fn stops(rule: Rule) -> String {
+    let named = rule
+        .words()
+        .into_iter()
+        .map(|word| if word == "code" { "перед кодом" } else { "перед слиянием" });
+    if rule == Rule::default() { "остановок нет".into() } else { named.collect::<Vec<_>>().join(" и ") }
+}
+
+/// Имя вида: у своего — как назвал человек, у остальных — из настроек.
+fn kind_name(name: &str) -> &str {
+    if Kind::ALL.iter().any(|kind| kind.key() == name) { setting_title(name) } else { name }
+}
+
+/// Файл проекта не просит остановки, которую поставил человек. `left` — что осталось.
+pub fn stops_kept(name: &str, left: Rule) -> String {
+    format!(
+        "файл проекта не снимает вашу остановку для вида «{}»: {}. Снять её можете только вы",
+        kind_name(name),
+        stops(left)
+    )
+}
+
+/// Строка `bdvr config` о своём виде.
+pub fn own_kind(own: &Own) -> String {
+    let sign = match &own.sign {
+        Sign::Label(label) => format!("метка {label}"),
+        Sign::Path(path) => format!("путь {path}"),
+    };
+    format!("{}: {sign} — {}", own.name, stops(own.rule))
+}
+
+pub const OWN_KINDS: &str = "Свои виды задач";
+
+pub const RULES_CHOSEN: &str = "вы поменяли, где звать вас по видам задач";
+
+pub const RULES_KEPT: &str = "в папке проекта открыта не та ветка, с которой начата очередь: остановки, которые файл проекта ставил раньше, остаются";
+
+pub const KINDS_CHANGED: &str = "свои виды задач и их остановки взяты из настроек заново";
 
 pub fn bad_account(item: &str) -> String {
     format!(
@@ -196,6 +250,7 @@ pub fn section(section: Section) -> &'static str {
     match section {
         Section::Tasks => "Задачи",
         Section::Queue => "Очередь",
+        Section::Stops => "Когда звать",
         Section::Git => "Ветки",
         Section::Models => "Модели",
         Section::Effort => "Усилие",
@@ -245,6 +300,27 @@ pub fn setting_help(key: &str) -> &'static str {
         "queue.quiet" => "не звать уведомлениями",
         "queue.call_command" => "своя программа для уведомлений; только в вашем файле",
         "queue.account" => "аккаунт Claude Code для сессий очереди, имя из accounts",
+        "stops.simple" => {
+            "простые задачи: code — показать план до кода, merge — ждать вас перед слиянием; проект может только добавить"
+        }
+        "stops.medium" => {
+            "средние и неоценённые задачи: code — показать план до кода, merge — ждать вас перед слиянием; проект может только добавить"
+        }
+        "stops.hard" => {
+            "сложные задачи: code — показать план до кода, merge — ждать вас перед слиянием; проект может только добавить"
+        }
+        "stops.bug" => {
+            "баги: code — показать план до кода, merge — ждать вас перед слиянием; проект может только добавить"
+        }
+        "stops.money" => {
+            "задачи с меткой risk:high и файлы входа и доступа: code — показать план до кода, merge — ждать вас перед слиянием; проект может только добавить"
+        }
+        "stops.database" => {
+            "файлы миграций базы: code — показать план до кода, merge — ждать вас перед слиянием; проект может только добавить"
+        }
+        "stops.checks" => {
+            "убранные тесты, настройки проверок и скиллы: code — показать план до кода, merge — ждать вас перед слиянием; проект может только добавить"
+        }
         "git.land" => {
             "кто вливает готовое: auto — очередь сразу, ask — сначала смотрите вы, pr — через pull request; проект: только строже"
         }
@@ -372,6 +448,13 @@ pub fn setting_title(key: &str) -> &'static str {
         "queue.quiet" => "Без уведомлений",
         "queue.call_command" => "Своя команда уведомлений",
         "queue.account" => "Аккаунт",
+        "stops.simple" => "Простые",
+        "stops.medium" => "Средние",
+        "stops.hard" => "Сложные",
+        "stops.bug" => "Баги",
+        "stops.money" => "Деньги и вход",
+        "stops.database" => "База данных",
+        "stops.checks" => "Тронуты проверки",
         "git.land" => "Кто вливает готовое",
         "git.push" => "Отправка на сервер",
         "git.release" => "Ветка выпусков",

@@ -4468,6 +4468,27 @@ fn a_task_by_steps_shows_its_plan_and_the_code_starts_only_after_the_yes() {
     assert!(spend.contains("планы: 2, "), "{spend}");
 }
 
+#[test]
+fn a_rule_of_the_person_holds_the_merge_whatever_the_project_says() {
+    let s = Stand::new("kind_rules");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:hard"]}]"#,
+    );
+    s.file("project/.bdv/config.json", r#"{"stops":{"hard":"none"}}"#);
+    s.git(&["add", ".bdv"]);
+    s.git(&["commit", "-qm", "настройки"]);
+    assert!(s.run(&["config", "set", "stops.hard", "merge"]).status.success());
+
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains("не снимает вашу остановку для вида «Сложные»: перед слиянием"), "{out}");
+    assert!(out.contains("влить разрешаете вы") && !out.contains("shop-1: влита"), "{out}");
+
+    s.run(&["retry", "shop-1"]);
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains("shop-1: влита"), "{out}");
+}
+
 /// Очередь жива, пока план `shop-1` ждёт согласия, и человек берёт задачу себе. Возвращает очередь и рабочую копию.
 fn taken_by_the_person(s: &Stand) -> (std::process::Child, std::path::PathBuf) {
     s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);

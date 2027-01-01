@@ -41,7 +41,12 @@ pub fn stops(is: &Issue, always: bool) -> bool {
 
 /// Идёт ли задача по шагам: своим режимом или по правилу «всегда».
 pub fn steps(is: &Issue, always: bool) -> bool {
-    has(is, STEPS) || always && !MODES.iter().any(|m| has(is, m))
+    has(is, STEPS) || always && !moded(is)
+}
+
+/// Есть ли у задачи свой режим.
+pub fn moded(is: &Issue) -> bool {
+    MODES.iter().any(|m| has(is, m))
 }
 
 pub fn mine(is: &Issue) -> bool {

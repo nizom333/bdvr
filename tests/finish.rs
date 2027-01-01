@@ -20,6 +20,7 @@ use bdvr::finish::{self, Finish, Flaw, Outside, Proof, Times};
 use bdvr::flaky;
 use bdvr::flow::{Flow, Land, Push};
 use bdvr::gate::Gate;
+use bdvr::kinds::{self, Touched};
 use bdvr::model::Issue;
 use bdvr::release::{self, Released};
 use bdvr::remote;
@@ -69,6 +70,8 @@ struct Project {
     accept_changes: Cell<bool>,
     /// Задача помечена «с остановкой».
     held: Cell<bool>,
+    /// Правила по видам задач вместо `held`.
+    kinds: RefCell<Option<kinds::Rules>>,
     /// Что очередь приняла без человека, и коммит задачи при каждой строке.
     accepted: RefCell<Vec<String>>,
     overlaps: RefCell<Vec<String>>,
@@ -96,7 +99,11 @@ struct Project {
 }
 
 impl Outside for Project {
-    fn stops(&self, _: &str) -> anyhow::Result<bool> {
+    fn stops(&self, _: &str, touched: &dyn Fn() -> anyhow::Result<Touched>) -> anyhow::Result<bool> {
+        if let Some(rules) = &*self.kinds.borrow() {
+            let is = serde_json::from_str(r#"{"id": "x", "labels": ["complexity:simple"]}"#).unwrap();
+            return Ok(kinds::before_merge(&is, false, rules, None, &touched()?));
+        }
         Ok(self.held.get())
     }
     fn neighbours(&self, _: &str) -> anyhow::Result<Vec<String>> {
@@ -284,6 +291,7 @@ impl Project {
             times: Cell::default(),
             accept_changes: Cell::default(),
             held: Default::default(),
+            kinds: Default::default(),
             accepted: RefCell::default(),
             overlaps: RefCell::default(),
             told_overlaps: RefCell::default(),
@@ -601,6 +609,52 @@ fn a_task_with_a_stop_is_merged_only_after_the_person_agrees_to_this_very_commit
 
     p.finish_with(&[mark]).unwrap();
     assert_eq!(p.rel("a.txt"), "3");
+}
+
+/// Вид узнаётся и по тому, что задача изменила на самом деле: описание об этом могло молчать.
+#[test]
+fn a_rule_of_a_kind_holds_the_merge_by_the_files_the_task_really_changed() {
+    let rules = |kind| {
+        let mut rules = kinds::Rules::default();
+        rules.set(kind, kinds::Rule { code: false, merge: true });
+        Some(rules)
+    };
+    let (access, migration) = ("src/auth/login.rs", "db/migrations/1.sql");
+    for (kind, file, holds) in [
+        (kinds::Kind::Money, access, true),
+        (kinds::Kind::Database, migration, true),
+        (kinds::Kind::Database, access, false),
+        (kinds::Kind::Checks, "web/.bdvr/notes.txt", true),
+        (kinds::Kind::Checks, "a.txt", false),
+    ] {
+        let (p, _) = early("true");
+        p.task(&[(file, "2\n")]);
+        p.kinds.replace(rules(kind));
+        match p.finish() {
+            Err(Flaw::Held { mark }) if holds => {
+                p.finish_with(&[mark]).unwrap();
+            }
+            other => assert!(!holds && other.is_ok(), "{kind:?} {file}: {other:?}"),
+        }
+    }
+}
+
+/// Без общей ветки судят от начала работы, а начала нет — по всему, что в репозитории.
+#[test]
+fn a_rule_of_a_kind_holds_work_without_a_shared_branch() {
+    let (p, _) = early("true");
+    let mut rules = kinds::Rules::default();
+    rules.set(kinds::Kind::Database, kinds::Rule { code: false, merge: true });
+    p.kinds.replace(Some(rules));
+    let job = Finish { work: None, ..p.job(&[], Gate::default()) };
+    finish::anew(&job.logs, Some(&p.main())).unwrap();
+    p.commit(&p.main(), &[("db/migrations/1.sql", "1\n")]);
+    assert!(matches!(job.run(None, &p), Err(Flaw::Held { .. })));
+
+    finish::anew(&job.logs, Some(&p.main())).unwrap();
+    p.commit(&p.main(), &[("b.txt", "1\n")]);
+    finish::anew(&job.logs, None).unwrap();
+    assert!(matches!(job.run(None, &p), Err(Flaw::Held { .. })), "начало неизвестно");
 }
 
 /// Пока человек читал, общая ветка ушла вперёд: очередь вливает её в задачу, и коммит уже другой.

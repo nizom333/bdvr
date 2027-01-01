@@ -48,6 +48,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let keys: Vec<_> = keys
         .into_iter()
         .chain(["retro.every".into()])
+        .chain(["simple", "medium", "hard", "bug", "money", "database", "checks"].map(|name| format!("stops.{name}")))
         .chain(git)
         .chain(tasks)
         .chain(by_level)
@@ -706,4 +707,46 @@ fn a_reset_names_what_is_lost_and_keeps_accounts_and_the_task_store() {
     assert!(prefs::reset("{").is_err());
     // Второй раз терять нечего.
     assert!(prefs::reset(&now).expect("повтор").1.is_empty());
+}
+
+#[test]
+fn the_project_adds_stops_of_a_kind_but_never_lifts_those_of_the_person() {
+    let person = || settings::layer(Origin::Person, r#"{"stops":{"hard":"merge, code"}}"#).0;
+    let project = |text: &str| settings::layer(Origin::Project, text).0;
+    let hard = |layers: &[Layer]| value("stops.hard", layers);
+    let whole = || Value::Text("code,merge".into());
+
+    assert_eq!(hard(&[]), (Value::Text("none".into()), Origin::Default));
+    assert_eq!(hard(&[project(r#"{"stops":{"hard":"none"}}"#), person()]), (whole(), Origin::Person));
+    let less = settings::layer(Origin::Person, r#"{"stops":{"hard":"merge"}}"#).0;
+    assert_eq!(hard(&[project(r#"{"stops":{"hard":"code"}}"#), less]), (whole(), Origin::Project));
+
+    let (rules, kept) = settings::rules(&[project(r#"{"stops":{"hard":"none"}}"#), person()], None);
+    assert!(rules.get(bdvr::kinds::Kind::Hard).is_some_and(|rule| rule.code && rule.merge));
+    assert_eq!(
+        kept,
+        [
+            "файл проекта не снимает вашу остановку для вида «Сложные»: перед кодом и перед слиянием. Снять её можете только вы"
+        ]
+    );
+    assert!(settings::find("stops.hard").unwrap().parse("plan").is_err());
+}
+
+#[test]
+fn own_kinds_are_read_one_by_one() {
+    let text = r#"{"kinds":[
+        {"name":"Оплата","path":"./src/pay/","stops":"merge"},
+        {"name":"Оплата","label":"x","stops":"merge"},
+        {"name":"Вёрстка","label":"ui","path":"web","stops":"merge"},
+        {"name":"Выше","path":"../x","stops":"merge"},
+        {"name":"Опечатка","label":"ui","stop":"merge"}
+    ]}"#;
+    let (layer, skipped) = settings::layer(Origin::Person, text);
+    let own = settings::rules(&[layer], None).0.own;
+    assert_eq!(own.len(), 1);
+    assert_eq!((own[0].name.as_str(), &own[0].sign), ("Оплата", &bdvr::kinds::Sign::Path("src/pay".into())));
+    assert_eq!(skipped.len(), 4, "{skipped:?}");
+
+    let (layer, skipped) = settings::layer(Origin::Person, r#"{"kinds":{}}"#);
+    assert!(settings::rules(&[layer], None).0.own.is_empty() && skipped.len() == 1);
 }

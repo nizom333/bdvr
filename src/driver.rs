@@ -451,6 +451,8 @@ struct Eyes {
     talks: HashMap<String, u64>,
     /// Задачи, чью работу сейчас проверяют и вливают.
     checking: HashSet<String>,
+    /// Оценённые раньше кода ради правил по видам.
+    sized: HashSet<String>,
     /// Что о задачах уже отмечено и какие сны ещё не записаны.
     phases: HashMap<String, Phase>,
     naps: Vec<(Timestamp, Timestamp)>,
@@ -516,6 +518,7 @@ impl Eyes {
             talks: HashMap::new(),
             told: HashSet::new(),
             checking: HashSet::new(),
+            sized: HashSet::new(),
             phases: HashMap::new(),
             naps: Vec::new(),
             waits: HashSet::new(),
@@ -820,6 +823,7 @@ impl Eyes {
                         engine.accept_cuts();
                     }
                 }
+                Demand::Rules { rules } => engine.call_rules(rules),
                 Demand::Retry { issue } => {
                     let why = engine.queue().parked(&issue).map(|p| p.why.clone());
                     let away = world.away();
@@ -939,6 +943,9 @@ impl Eyes {
             self.read_past(world, engine.queue());
             self.start_over_closed(engine, world)?;
             let before = engine.queue().clone();
+            if !self.rate_first(world, &before) {
+                return Ok(false);
+            }
             let (later, mut delays) = self.later(world, &before, opt);
             self.strain = world.overloaded();
             let spent = self.spent(world, &before);
@@ -1471,6 +1478,27 @@ impl Eyes {
     fn starts_itself(&self, queue: &Queue, id: &str) -> bool {
         let alone = |is: &Issue| !for_person(is) && (queue.bare.contains(id) || !rate::unspecified(is));
         !ours_issue(queue, id) && !queue.dropped.contains(id) && self.forest.get(id).is_some_and(alone)
+    }
+
+    /// Оценивает задачи раньше кода, когда от их сложности или риска зависит, показывать ли план.
+    /// `false` — новые метки не прочитались: начинать рано.
+    fn rate_first(&mut self, world: &mut impl World, queue: &Queue) -> bool {
+        if !queue.rules.rates_first() || queue.always || queue.pause.is_some() {
+            return true;
+        }
+        let rows = self.forest.set(&queue.target).into_iter().flat_map(|s| s.0).filter(|r| r.ready);
+        let unknown = |is: &Issue| Level::of(is).is_none() && !rate::moded(is);
+        let new: Vec<Issue> = rows
+            .filter(|r| !queue.coded.contains(&r.id) && self.starts_itself(queue, &r.id) && !self.sized.contains(&r.id))
+            .filter_map(|r| self.forest.get(&r.id).filter(|is| unknown(is)).cloned())
+            .collect();
+        new.iter().for_each(|is| world.size(is));
+        if !new.is_empty() && !self.read_tasks(world) {
+            return false;
+        }
+        // И те, кого оценить не вышло: не спрашивать на каждом шаге, их поведут как обычные.
+        self.sized.extend(new.into_iter().map(|is| is.id));
+        true
     }
 
     /// Задачи, за которые пока не браться, — с объяснением, один раз на причину; ждущие готовые — ещё и

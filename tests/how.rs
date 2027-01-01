@@ -1,12 +1,14 @@
 //! С чем запускается очередь и что `resume` берёт из настроек заново.
 
-use bdvr::board::Board;
+use bdvr::board::{Board, Demand};
 use bdvr::config::Stamp;
-use bdvr::engine::Patience;
+use bdvr::engine::{Patience, Queue};
 use bdvr::flow::{Flow, Land, Push};
 use bdvr::forest::Target;
 use bdvr::how::{self, How, Uncalled};
+use bdvr::kinds::{Kind, Rules};
 use bdvr::settings::{self, Checks, Layer, Origin, Value};
+use jiff::Timestamp;
 
 fn file(text: &str) -> Vec<Layer> {
     vec![settings::layer(Origin::Person, text).0]
@@ -339,4 +341,54 @@ fn a_remembered_choice_does_not_pass_risky_places_without_the_review() {
     // Флаг запуска называет рискованные места и без ревью, как и раньше.
     (how.called, how.no_review) = (None, true);
     assert!(how.passes_risky());
+}
+
+#[test]
+fn rules_chosen_on_the_board_replace_the_file_of_the_person_but_not_of_the_project() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let board = Board::open(dir.path(), dir.path()).unwrap();
+    let files = [
+        settings::layer(Origin::Project, r#"{"stops":{"bug":"code"}}"#).0,
+        settings::layer(Origin::Person, r#"{"stops":{"hard":"merge"}}"#).0,
+    ];
+    let how = How::new(flags(&[]), files.to_vec());
+    let of = |rules: &Rules| [Kind::Hard, Kind::Bug].map(|k| rules.get(k).unwrap_or_default().text());
+    assert_eq!(of(&how.rules), ["merge", "code"]);
+    board.put(how::KEY, &how).unwrap();
+
+    let chosen = Rules::default();
+    assert_eq!(of(&how::call_rules(&board, &files, Some(chosen)).unwrap()), ["none", "code"]);
+    let mut how = board.note::<How>(how::KEY).unwrap().unwrap();
+    // Переживает `resume`, а правка файла проекта доходит — но не из чужой ветки.
+    how.rerule(&files, None);
+    assert_eq!(of(&how.rules), ["none", "code"]);
+    let said = how.rerule(&files[1..], Some("other"));
+    assert_eq!(of(&how.rules), ["none", "code"]);
+    assert!(said.len() == 1 && said[0].contains("не та ветка"), "{said:?}");
+    let said = how.rerule(&files[1..], None);
+    assert_eq!(of(&how.rules), ["none", "none"]);
+    assert_eq!(said, ["настройка stops.bug: было code, стало none"]);
+
+    assert_eq!(of(&how::call_rules(&board, &files, None).unwrap()), ["merge", "code"]);
+
+    // Идущей очереди правила передают, только когда у неё другие.
+    let how = board.note::<How>(how::KEY).unwrap().unwrap();
+    let mut queue = Queue::new(Target::Project, Timestamp::now());
+    queue.rules = how.rules.clone();
+    board.save(&queue).unwrap();
+    how::send_rules(&board, &how).unwrap();
+    assert!(board.demands().unwrap().is_empty());
+    queue.rules = Rules::default();
+    board.save(&queue).unwrap();
+    how::send_rules(&board, &how).unwrap();
+    assert!(matches!(&board.demands().unwrap()[..], [(_, Demand::Rules { rules })] if *rules == how.rules));
+}
+
+#[test]
+fn a_board_of_the_former_version_has_no_rules() {
+    let mut old = serde_json::to_value(How::new(flags(&[]), vec![])).unwrap();
+    let fields = old.as_object_mut().unwrap();
+    assert!(fields.remove("rules").is_some() && fields.remove("chosen_rules").is_some());
+    let how: How = serde_json::from_value(old).unwrap();
+    assert!(how.rules.idle() && how.chosen_rules.is_none());
 }

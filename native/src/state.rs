@@ -17,6 +17,7 @@ use crate::{feed, words};
 mod automation;
 mod cleaner;
 mod diffs;
+mod digester;
 mod history;
 mod queue;
 mod room;
@@ -29,6 +30,7 @@ mod writing;
 pub use automation::{Automation, Held};
 pub use cleaner::Cleaner;
 pub use diffs::Diffs;
+pub use digester::Digester;
 use history::History;
 pub use queue::Call;
 use queue::Wish;
@@ -124,6 +126,8 @@ pub struct State {
     diffs: Option<std::sync::Arc<dyn Diffs>>,
     /// Уборка не этого проекта, а готовая.
     cleaner: Option<std::sync::Arc<dyn Cleaner>>,
+    digester: Option<std::sync::Arc<dyn Digester>>,
+    digest_week: bool,
     /// Автоматика не этого проекта, а готовая.
     automation: Option<std::sync::Arc<dyn Automation>>,
     /// Сколько раз окно переписывало настройки мимо их экранов.

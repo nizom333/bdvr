@@ -806,3 +806,4 @@
       Проверено `tests/advice.rs`; экрана и команды ещё нет.
 - [x] Вкладка «Решила сама» в окне на GPUI (bdvr-auto.8, `native/src/auto/log.rs`, `suggest.rs`, `desk/src/decided.rs`, `src/undo.rs`): решения ночи с причиной и возвратом, предложения принять или отклонить.
       Проверено `native/tests/auto.rs`, `tests/decided.rs`, `tests/advice.rs`, тестом в `desk/src/decided.rs` и `scripts/native-look.sh AutoLog`.
+- [x] Экран «Итоги» в окне на GPUI (bdvr-auto.15, `native/src/digest/`, `desk/src/digest.rs`): ночь и неделя теми же числами, что у `bdvr digest`, ждущее человека решается на месте; проверено `native/tests/digest.rs`, тестом в `desk/src/digest.rs` и `scripts/native-look.sh Digest`.

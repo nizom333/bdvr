@@ -15,7 +15,7 @@ mod plan;
 mod sheet;
 mod tell;
 mod term;
-mod words;
+pub(crate) mod words;
 
 pub(crate) use words::{MODES, SENT, pass};
 

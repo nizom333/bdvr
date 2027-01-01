@@ -8,6 +8,8 @@ mod when;
 pub(crate) mod words;
 mod write;
 
+pub(crate) use log::glyph;
+
 use bdvr::advice::Advice;
 use bdvr::kinds::Rules;
 use bdvr::whatif::WhatIf;

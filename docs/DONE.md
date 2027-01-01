@@ -564,6 +564,8 @@
       Проверено `tests/kinds.rs`, `finish.rs`, `engine.rs`, `view.rs`, `forecast.rs` и тестом `stops_before_the_check_and_the_acceptance_are_let_go_one_by_one` в `tests/cli.rs`.
 - [x] Вопрос без ответа решает сам агент (bdvr-auto.3, ключи `answers.*`, `kinds::decides`, `Engine::deadline`, `Words::Decide`, `driver.rs`): по умолчанию ждёт человека, рискованный — пока не разрешил ключ его вида, ответ человека до последней секунды сильнее.
       Проверено `tests/kinds.rs`, `settings.rs`, `how.rs`, `engine.rs`, `driver.rs`, `finish.rs`, `journal.rs` и тестом `a_question_without_an_answer_is_given_back_to_its_agent` в `tests/cli.rs`.
+- [x] «Если бы так было последние 7 ночей», ядро без экрана (bdvr-auto.4, `src/whatif.rs`): по доске и журналу считает зовы по ночам при заданных правилах и называет задачи, что прошли бы без остановки, а человек их потом правил.
+      Проверено `tests/whatif.rs` и прогоном на копии доски этого проекта.
 
 ## Меньше токенов (bdvr-7cp)
 

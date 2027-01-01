@@ -2847,3 +2847,65 @@ fn status_of_a_stopped_queue_does_not_say_the_work_is_being_checked() {
     assert!(out.contains("сессия закончила ход") && !out.contains("молчит"), "{out}");
     assert!(!out.contains("проверки и слияние"), "{out}");
 }
+
+#[test]
+fn clean_tells_programs_the_kinds_what_stays_and_what_the_person_decides() {
+    let s = Stand::new("clean-json");
+    s.git(&["branch", "-M", "develop"]);
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"closed","title":"Схема"},{"id":"shop-2","status":"closed","title":"API"},
+{"id":"shop-3","status":"closed","title":"Отчёт"}]"#,
+    );
+    s.file("project/README.md", "Настройки — в `docs/old.md`.\n");
+    s.file("project/.gitignore", ".claude/worktrees\n.env*\n");
+    fs::create_dir_all(s.root.join("project/docs")).unwrap();
+    s.file("project/docs/old.md", "x\n");
+    s.git(&["add", "README.md", ".gitignore", "docs"]);
+    s.git(&["commit", "-qm", "документы"]);
+    s.git(&["rm", "-q", "docs/old.md"]);
+    s.git(&["commit", "-qm", "без документа"]);
+    for id in ["shop-1", "shop-2"] {
+        s.git(&["worktree", "add", "-q", "-b", id, &format!(".claude/worktrees/{id}")]);
+    }
+    s.file("project/.claude/worktrees/shop-2/.env.local", "KEY=1\n");
+    for branch in ["shop-3", "mine"] {
+        s.git(&["branch", branch]);
+    }
+    fs::create_dir_all(s.root.join("project/exports")).unwrap();
+    s.file("project/exports/a.csv", "1;2\n");
+    assert!(s.run(&["config", "set", "clean.branches", "да"]).status.success());
+
+    let read = || -> serde_json::Value {
+        let out = s.run(&["clean", "--json"]);
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", text(&out)))
+    };
+    let seen = read();
+    let kinds = seen["kinds"].as_array().unwrap();
+    let names: Vec<_> = kinds.iter().map(|k| k["kind"].as_str().unwrap()).collect();
+    assert_eq!(names, ["copies", "branches", "logs", "shots", "servers", "boards"]);
+    let auto: Vec<_> = kinds.iter().map(|k| k["auto"].as_bool().unwrap()).collect();
+    assert_eq!(auto, [false, true, false, false, false, false]);
+    assert_eq!((kinds[0]["count"].as_u64(), kinds[0]["items"][0]["branch"].as_str()), (Some(1), Some("shop-1")));
+    assert!(kinds[0]["size"].as_u64() > Some(0), "{seen}");
+    assert!(kinds[0]["kept"][0].as_str().unwrap().contains(".env.local"), "{seen}");
+    assert_eq!((kinds[1]["count"].as_u64(), kinds[1]["items"][0]["branch"].as_str()), (Some(1), Some("shop-3")));
+    let decide = |seen: &serde_json::Value| -> Vec<(String, String)> {
+        let all = seen["decide"].as_array().unwrap().iter();
+        all.map(|d| (d["kind"].as_str().unwrap().into(), d["what"].as_str().unwrap().into())).collect()
+    };
+    let own = [("untracked", "exports/"), ("branch", "ветка mine"), ("path", "docs/old.md")];
+    let own = own.map(|(kind, what)| (kind.to_owned(), what.to_owned()));
+    for one in &own {
+        assert!(decide(&seen).contains(one), "нет {one:?}: {seen}");
+    }
+    let path = seen["decide"].as_array().unwrap().iter().find(|d| d["kind"] == "path").unwrap();
+    assert_eq!((path["file"].as_str(), path["line"].as_u64()), (Some("README.md"), Some(1)));
+
+    assert!(!s.run(&["clean", "--json", "--yes"]).status.success(), "список для программ ничего не удаляет");
+    assert!(s.run(&["clean", "--yes"]).status.success());
+    let after = read();
+    assert!(own.iter().all(|one| decide(&after).contains(one)), "{after}");
+    assert!(s.root.join("project/exports/a.csv").exists());
+    assert!(after["kinds"].as_array().unwrap().iter().take(2).all(|k| k["count"] == 0), "{after}");
+}

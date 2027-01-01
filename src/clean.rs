@@ -10,11 +10,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use jiff::Timestamp;
+use serde::Serialize;
 
 use crate::board::Board;
 use crate::dolt::{self, Lost};
 use crate::forest::GROUP_PREFIX;
+use crate::leftovers::Report;
 use crate::model::Issue;
+use crate::settings::{self, Layer};
 use crate::work::{BUILT, DEPS, Work};
 use crate::{found, rules, words};
 
@@ -30,6 +33,44 @@ pub struct Clean {
     pub now: Timestamp,
     /// Осиротевшие серверы базы: `dolt::lost`.
     pub servers: Vec<Lost>,
+    /// Замок очереди проекта уже у того, кто зовёт: она сама убирает после эпика.
+    pub held: bool,
+}
+
+/// Виды мусора: у каждого свой размер и своё «убирать самой».
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// Рабочие копии влитых задач вместе с их ветками.
+    Copies,
+    /// Влитые ветки без копии.
+    Branches,
+    Logs,
+    Shots,
+    Servers,
+    Boards,
+}
+
+impl Kind {
+    pub const ALL: [Self; 6] = [Self::Copies, Self::Branches, Self::Logs, Self::Shots, Self::Servers, Self::Boards];
+
+    /// Настройка «убирать самой после эпика».
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Copies => "clean.copies",
+            Self::Branches => "clean.branches",
+            Self::Logs => "clean.logs",
+            Self::Shots => "clean.shots",
+            Self::Servers => "clean.servers",
+            Self::Boards => "clean.boards",
+        }
+    }
+
+    /// Что очередь убирает сама.
+    pub fn chosen(layers: &[Layer]) -> Vec<Self> {
+        let on = |kind: &Self| settings::find(kind.key()).is_ok_and(|e| settings::resolve(e, layers).0.on());
+        Self::ALL.into_iter().filter(on).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +101,21 @@ pub struct Item {
 }
 
 impl Item {
+    pub fn kind(&self) -> Kind {
+        match &self.junk {
+            Junk::Branch { copy: Some(_), .. } => Kind::Copies,
+            Junk::Branch { copy: None, .. } => Kind::Branches,
+            Junk::Board { .. } | Junk::Blank(_) => Kind::Boards,
+            Junk::Log(_) => Kind::Logs,
+            Junk::Shot(_) => Kind::Shots,
+            Junk::Server(_) => Kind::Servers,
+        }
+    }
+
+    fn count(&self) -> usize {
+        if let Junk::Blank(dirs) = &self.junk { dirs.len() } else { 1 }
+    }
+
     pub fn line(&self) -> String {
         match &self.junk {
             Junk::Branch { name, copy } => words::clean_branch(name, copy.as_deref(), self.size),
@@ -72,11 +128,18 @@ impl Item {
     }
 }
 
+/// Что похоже на мусор, но оставлено, и почему.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    /// `None` — сказано не об одном виде.
+    pub kind: Option<Kind>,
+    pub why: String,
+}
+
 #[derive(Debug, Default)]
 pub struct Found {
     pub items: Vec<Item>,
-    /// Что похоже на мусор, но оставлено, и почему.
-    pub kept: Vec<String>,
+    pub kept: Vec<Kept>,
 }
 
 #[derive(Debug, Default)]
@@ -86,9 +149,109 @@ pub struct Removed {
     pub kept: Vec<String>,
 }
 
+/// То же для программ: `bdvr clean --json`.
+#[derive(Debug, Serialize)]
+pub struct Overview {
+    pub kinds: Vec<Heap>,
+    /// Что сказано не об одном виде: идёт очередь, нет основной ветки.
+    pub notes: Vec<String>,
+    /// Решает человек: отсюда ничего не удаляет ни одна команда.
+    pub decide: Vec<Choice>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Heap {
+    pub kind: Kind,
+    pub title: &'static str,
+    /// Убирается ли сама после эпика.
+    pub auto: bool,
+    pub count: usize,
+    pub size: u64,
+    /// Память серверов, в байтах; у остальных видов — ноль.
+    pub memory: u64,
+    pub items: Vec<Entry>,
+    pub kept: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Entry {
+    pub text: String,
+    /// Ветка очереди; у остальных видов её нет.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub size: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Choice {
+    pub kind: &'static str,
+    pub what: String,
+    pub why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// Документ и строка, где назван пропавший путь.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+}
+
+impl Overview {
+    pub fn new(found: &Found, report: &Report, auto: &[Kind]) -> Self {
+        let kinds = Kind::ALL.into_iter().map(|kind| {
+            let items: Vec<&Item> = found.items.iter().filter(|i| i.kind() == kind).collect();
+            Heap {
+                kind,
+                title: words::clean_kind(kind),
+                auto: auto.contains(&kind),
+                count: items.iter().map(|i| i.count()).sum(),
+                size: items.iter().map(|i| i.size).sum(),
+                memory: items.iter().map(|i| if let Junk::Server(s) = &i.junk { s.memory } else { 0 }).sum(),
+                items: items.into_iter().map(Entry::of).collect(),
+                kept: found.kept.iter().filter(|k| k.kind == Some(kind)).map(|k| k.why.clone()).collect(),
+            }
+        });
+        let doubt = report.doubt.iter().map(|d| Choice {
+            kind: d.sort.name(),
+            what: d.what.clone(),
+            why: d.why.into(),
+            size: d.size,
+            file: None,
+            line: None,
+        });
+        let stale = report.stale.iter().map(|s| Choice {
+            kind: "path",
+            what: s.path.clone(),
+            why: words::STALE_PATH.into(),
+            size: None,
+            file: Some(s.file.clone()),
+            line: Some(s.line),
+        });
+        let notes = found.kept.iter().filter(|k| k.kind.is_none()).map(|k| k.why.clone()).collect();
+        Self { kinds: kinds.collect(), notes, decide: doubt.chain(stale).collect() }
+    }
+}
+
+impl Entry {
+    fn of(item: &Item) -> Self {
+        let (branch, path) = match &item.junk {
+            Junk::Branch { name, copy } => (Some(name.clone()), copy.as_ref()),
+            Junk::Board { dir, .. } => (None, Some(dir)),
+            Junk::Blank(_) => (None, None),
+            Junk::Log(file) | Junk::Shot(file) => (None, Some(file)),
+            Junk::Server(server) => (None, Some(&server.project)),
+        };
+        // Имя файла бывает не в UTF-8, а JSON другого не берёт.
+        let path = path.map(|p| p.display().to_string());
+        Self { text: item.line(), branch, path, size: item.size }
+    }
+}
+
 enum Verdict {
     Junk(Item),
-    Kept(String),
+    Kept(Kept),
     /// Не мусор: говорить не о чем.
     Live,
 }
@@ -97,8 +260,8 @@ impl Clean {
     pub fn scan(&self, tasks: &[Issue]) -> Result<Found> {
         let mut found = Found::default();
         let own = Board::place(&self.root, &self.work.project);
-        if own.is_dir() && Board::hold(&own).is_none() {
-            found.kept.push(words::CLEAN_RUNNING.into());
+        if !self.held && own.is_dir() && Board::hold(&own).is_none() {
+            found.kept.push(Kept { kind: None, why: words::CLEAN_RUNNING.into() });
         } else {
             if self.work.base.is_some() {
                 for name in self.work.branches()? {
@@ -128,8 +291,8 @@ impl Clean {
     /// Убирает то из `items`, что и сейчас мусор. Замок очереди проекта держится всё это время.
     pub fn remove(&self, items: &[Item], tasks: &[Issue], say: &dyn Fn(&str)) -> Result<Removed> {
         let own = Board::place(&self.root, &self.work.project);
-        let lock: Option<File> = if own.is_dir() { Board::hold(&own) } else { None };
-        let running = own.is_dir() && lock.is_none();
+        let lock: Option<File> = if own.is_dir() && !self.held { Board::hold(&own) } else { None };
+        let running = !self.held && own.is_dir() && lock.is_none();
         let mut done = Removed::default();
         if running {
             done.kept.push(words::CLEAN_RUNNING.into());
@@ -138,13 +301,15 @@ impl Clean {
             let removed = match &item.junk {
                 Junk::Branch { .. } | Junk::Log(_) if running => continue,
                 Junk::Branch { name, .. } => match self.branch(name, tasks)? {
+                    // У ветки за это время появилась копия, или наоборот: это уже другой вид.
+                    Verdict::Junk(now) if now.kind() != item.kind() => None,
                     Verdict::Junk(now) => {
                         let Junk::Branch { copy, .. } = &now.junk else { continue };
                         let gone = self.work.drop_branch(name, copy.as_ref(), say);
                         Some((now, gone))
                     }
-                    Verdict::Kept(why) => {
-                        done.kept.push(why);
+                    Verdict::Kept(kept) => {
+                        done.kept.push(kept.why);
                         None
                     }
                     Verdict::Live => None,
@@ -190,7 +355,7 @@ impl Clean {
             };
             match removed {
                 Some((now, Ok(()))) => {
-                    done.count += if let Junk::Blank(dirs) = &now.junk { dirs.len() } else { 1 };
+                    done.count += now.count();
                     done.freed += now.size;
                     say(&words::clean_removed(&now.line()));
                 }
@@ -230,24 +395,29 @@ impl Clean {
     /// Ветка очереди, влитая в основную, копия которой ничего не потеряет.
     fn branch(&self, name: &str, tasks: &[Issue]) -> Result<Verdict> {
         let Some(base) = &self.work.base else { return Ok(Verdict::Live) };
-        if name == base || !finished(name, tasks) || !self.work.has(name)? || !self.work.contains(base, name)? {
+        if name == base || !finished(name, tasks) || !self.work.has(name)? {
             return Ok(Verdict::Live);
         }
+        let kept = |kind, why| Ok(Verdict::Kept(Kept { kind: Some(kind), why }));
         let tree = self.work.trees()?.into_iter().find(|t| t.branch.as_deref() == Some(name));
+        if !self.work.contains(base, name)? {
+            let kind = if tree.is_some() { Kind::Copies } else { Kind::Branches };
+            return kept(kind, words::clean_unmerged(name, base));
+        }
         let Some(tree) = tree else {
             let junk = Junk::Branch { name: name.into(), copy: None };
             return Ok(Verdict::Junk(Item { junk, size: 0 }));
         };
         let at = tree.path;
         if !self.is_copy(&at) {
-            return Ok(Verdict::Kept(words::clean_elsewhere(name, &at)));
+            return kept(Kind::Copies, words::clean_elsewhere(name, &at));
         }
         if at.exists() {
             if self.work.clean_tree(&at)?.is_none() {
-                return Ok(Verdict::Kept(words::clean_dirty(name)));
+                return kept(Kind::Copies, words::clean_dirty(name));
             }
             if let Some(file) = self.work.untracked(&at)?.into_iter().find(|f| self.would_lose(&at, f)) {
-                return Ok(Verdict::Kept(words::clean_precious(name, &file)));
+                return kept(Kind::Copies, words::clean_precious(name, &file));
             }
         }
         let size = size(&at);

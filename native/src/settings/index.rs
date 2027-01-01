@@ -11,7 +11,7 @@ use crate::theme::{Theme, size};
 /// Порядок разделов в двух столбцах ключей.
 const COLUMNS: [&[Part]; 2] = [
     &[Part::Queue, Part::Stops, Part::Git, Part::Tasks, Part::Models, Part::Effort, Part::Advisor, Part::Rate],
-    &[Part::Review, Part::Checks, Part::Found, Part::Session, Part::Ui, Part::Window, Part::Keys],
+    &[Part::Review, Part::Checks, Part::Found, Part::Clean, Part::Session, Part::Ui, Part::Window, Part::Keys],
 ];
 
 impl Settings {

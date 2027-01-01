@@ -1,5 +1,6 @@
 //! Таблица настроек и порядок источников: без файлов и без запуска Claude.
 
+use bdvr::clean::Kind;
 use bdvr::flow::{Flow, Land};
 use bdvr::import;
 use bdvr::prefs;
@@ -54,6 +55,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         .chain(other)
         .chain(checks)
         .chain(["found.keep_days".into()])
+        .chain(Kind::ALL.map(|kind| kind.key().to_owned()))
         .chain(session)
         .chain(ui)
         .chain(window)
@@ -106,6 +108,15 @@ fn a_project_file_can_only_turn_the_stronger_model_off() {
     assert_eq!(value("queue.stronger", &off), (Value::Bool(false), Origin::Project));
     let on = [set(Origin::Project, true), set(Origin::Person, false)];
     assert_eq!(value("queue.stronger", &on), (Value::Bool(false), Origin::Person));
+}
+
+#[test]
+fn only_the_person_lets_the_queue_remove_junk_by_itself() {
+    let set = |origin, on: bool| layer(origin, &format!(r#"{{"clean":{{"logs":{on},"boards":{on}}}}}"#));
+    assert_eq!(Kind::chosen(&[]), [], "без слова человека сама не убирает ничего");
+    assert_eq!(Kind::chosen(&[set(Origin::Project, true)]), []);
+    assert_eq!(Kind::chosen(&[set(Origin::Person, true)]), [Kind::Logs, Kind::Boards]);
+    assert_eq!(Kind::chosen(&[set(Origin::Project, false), set(Origin::Person, true)]), []);
 }
 
 #[test]

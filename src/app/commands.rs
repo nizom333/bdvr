@@ -13,7 +13,7 @@ use crate::app::queue::Past;
 use crate::app::write;
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
-    quoted, retro_evidence, retro_up, reviews, show_queue, spent, tidy_up, told,
+    quoted, retro_evidence, retro_up, reviews, show_queue, spent, sweeper, tidy_up, told,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, Mode, TargetArgs, TaskOp};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -24,11 +24,10 @@ use bdvr::bench::{self, Bench};
 use bdvr::board::{Board, Delay, Demand, Run, Sum};
 use bdvr::bug;
 use bdvr::claude::{self, Claude, Question, Reply};
-use bdvr::clean::Clean;
+use bdvr::clean::{Kept, Kind, Overview};
 use bdvr::compose;
 use bdvr::config;
 use bdvr::digest;
-use bdvr::dolt;
 use bdvr::driver;
 use bdvr::engine::{Engine, Parked, Queue, Why};
 use bdvr::environ;
@@ -1844,42 +1843,20 @@ pub(crate) fn tidy(root: &Path, home: &Path, project: PathBuf, tasks: &Door) -> 
 }
 
 /// `bdvr clean`: список мусора, а с `yes` — удаление.
-pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes: bool) -> Result<()> {
+pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes: bool, json: bool) -> Result<()> {
     let (layers, skipped) = config::layers(home, project);
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
-    let value = |key| settings::find(key).ok().map(|e| settings::resolve(e, &layers).0);
-    let named = value("queue.base").and_then(|v| v.text().map(str::to_owned));
-    let log_days = value("queue.log_days").and_then(|v| v.int()).unwrap_or(settings::LOG_DAYS);
-    let keep_days = value("found.keep_days").and_then(|v| v.int()).unwrap_or(settings::KEEP_DAYS);
-    // Как в `undo`: фильтры, подложенные после согласия, `git status` не выполнит.
-    let dir = Board::place(root, project);
-    let agreed = match dir.join("board.db").is_file() {
-        true => Board::open(root, project)?.note::<Prints>(GIT)?,
-        false => None,
-    };
-    let agreed = match agreed {
-        Some(prints) => prints,
-        None => work::git_prints(project)?,
-    };
-    let agreed = Some(Arc::new(agreed));
-    let mut work = Work { project: project.to_owned(), into: String::new(), base: None, agreed, build: vec![] };
-    let candidates: &[&str] = &[setup::BASE, "main", "master"];
-    let candidates = named.as_deref().map_or_else(|| candidates.to_vec(), |n| vec![n]);
-    for name in candidates {
-        if work.has(name)? {
-            work.base = Some(name.to_owned());
-            break;
-        }
+    let (clean, no_base) = sweeper(root, project, tasks, &layers, true)?;
+    let all = tasks.list()?;
+    let mut found = clean.scan(&all)?;
+    if json {
+        found.kept.extend(no_base.map(|why| Kept { kind: None, why }));
+        let seen = Overview::new(&found, &clean.report(&all)?, &Kind::chosen(&layers));
+        println!("{}", serde_json::to_string_pretty(&seen)?);
+        return Ok(());
     }
-    let mut servers = dolt::lost();
-    // Со своим хранилищем свои серверы проект не ищет; чужие брошенные убирает по-прежнему.
-    if tasks.kind() == tasks::Kind::Own {
-        servers.retain(|s| !s.project.starts_with(project));
-    }
-    let clean = Clean { work, root: root.to_owned(), log_days, keep_days, now: Timestamp::now(), servers };
-    let found = clean.scan(&tasks.list()?)?;
-    if clean.work.base.is_none() {
-        println!("{}", plain(&words::clean_no_base(named.as_deref())));
+    if let Some(why) = no_base {
+        println!("{}", plain(&why));
     }
     let kept = if yes {
         let done = clean.remove(&found.items, &tasks.list()?, &|line| println!("{}", plain(line)))?;
@@ -1889,7 +1866,7 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes:
             println!("{}", words::clean_freed(done.count, done.freed));
         }
         // Причины из списка `--yes` тоже называет.
-        let mut kept = found.kept;
+        let mut kept: Vec<String> = found.kept.into_iter().map(|k| k.why).collect();
         done.kept.into_iter().for_each(|line| {
             if !kept.contains(&line) {
                 kept.push(line);
@@ -1904,7 +1881,7 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes:
             found.items.iter().for_each(|i| println!("  {}", plain(&i.line())));
             println!("{}", words::clean_total(found.items.len(), found.items.iter().map(|i| i.size).sum()));
         }
-        found.kept
+        found.kept.into_iter().map(|k| k.why).collect()
     };
     if !kept.is_empty() {
         println!("{}", words::CLEAN_KEPT);

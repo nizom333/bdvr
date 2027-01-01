@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use bdvr::board::Board;
-use bdvr::clean::{Clean, Found, Junk, Removed, vanished};
+use bdvr::clean::{Clean, Found, Junk, Kind, Removed, vanished};
 use bdvr::dolt::Lost;
 use bdvr::found;
 use bdvr::model::{Issue, Status};
@@ -74,6 +74,7 @@ impl Project {
             keep_days: 30,
             now: Timestamp::now(),
             servers: Vec::new(),
+            held: false,
         }
     }
 
@@ -174,8 +175,10 @@ fn unfinished_and_foreign_branches_stay() {
     let (found, removed) = p.run(&tasks);
     assert!(found.items.is_empty(), "{:?}", names(&found));
     assert_eq!(removed.count, 0);
-    assert_eq!(found.kept.len(), 1, "названа только копия с незакоммиченным: {:?}", found.kept);
-    assert!(found.kept[0].contains("t-dirty"));
+    let kept: Vec<_> = found.kept.iter().map(|k| (k.kind, k.why.as_str())).collect();
+    let dirty_why = "ветка t-dirty: в рабочей копии есть незакоммиченное";
+    let unmerged = "ветка t-unmerged: задача закрыта, но не всё из ветки есть в main";
+    assert_eq!(kept, [(Some(Kind::Copies), dirty_why), (Some(Kind::Copies), unmerged)]);
     assert_eq!(p.branches(), before);
     assert!(p.copy("t-run").exists() && dirty.join("new.txt").exists());
 }
@@ -197,7 +200,7 @@ fn copy_with_what_cannot_be_restored_stays() {
         put(&at.join(file), "только здесь");
         let (found, _) = p.run(&[task("t-1", true)]);
         assert!(found.items.is_empty(), "{file}");
-        assert!(found.kept[0].contains(file), "{file}: {:?}", found.kept);
+        assert!(found.kept[0].why.contains(file), "{file}: {:?}", found.kept);
         assert!(at.join(file).exists(), "{file}");
     }
 }
@@ -452,4 +455,37 @@ fn shots_of_dropped_findings_go_at_once_and_of_closed_tasks_after_the_term() {
     assert_eq!(removed.count, 2);
     assert!(!dropped.exists() && !old.exists());
     assert!(waiting.exists() && open.exists() && fresh.exists());
+}
+
+#[test]
+fn a_queue_that_holds_its_own_lock_removes_only_what_it_was_given() {
+    let p = Project::new();
+    let at = p.work("t-1", true);
+    git(&p.main, &["branch", "t-2"]);
+    let board = Board::open(&p.boards, &p.main).unwrap();
+    old(&board.log());
+    let _lock = board.lock().unwrap();
+    let tasks = [task("t-1", true), task("t-2", true)];
+    let clean = Clean { held: true, ..p.clean() };
+    let mut found = clean.scan(&tasks).unwrap();
+    let kinds: Vec<Kind> = found.items.iter().map(|i| i.kind()).collect();
+    assert_eq!(kinds, [Kind::Copies, Kind::Branches, Kind::Logs]);
+    found.items.retain(|i| i.kind() == Kind::Logs);
+    assert_eq!(clean.remove(&found.items, &tasks, &|_| {}).unwrap().count, 1);
+    assert!(!board.log().exists() && at.exists());
+    assert_eq!(p.branches(), ["main", "t-1", "t-2"]);
+}
+
+/// Включены ветки без копий, а копия у ветки появилась после списка: её никто убирать не разрешал.
+#[test]
+fn a_branch_that_got_a_copy_meanwhile_stays() {
+    let p = Project::new();
+    git(&p.main, &["branch", "t-1"]);
+    let tasks = [task("t-1", true)];
+    let clean = p.clean();
+    let found = clean.scan(&tasks).unwrap();
+    assert_eq!(found.items[0].kind(), Kind::Branches);
+    git(&p.main, &["worktree", "add", "-q", &p.copy("t-1").display().to_string(), "t-1"]);
+    assert_eq!(clean.remove(&found.items, &tasks, &|_| {}).unwrap().count, 0);
+    assert!(p.copy("t-1").exists());
 }

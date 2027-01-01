@@ -27,6 +27,7 @@ pub enum Section {
     Review,
     Checks,
     Found,
+    Clean,
     Session,
     Ui,
     Window,
@@ -829,6 +830,48 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "clean.copies",
+        section: Section::Clean,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: true,
+    },
+    Entry {
+        key: "clean.branches",
+        section: Section::Clean,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: true,
+    },
+    Entry {
+        key: "clean.logs",
+        section: Section::Clean,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: true,
+    },
+    Entry {
+        key: "clean.shots",
+        section: Section::Clean,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: true,
+    },
+    Entry {
+        key: "clean.servers",
+        section: Section::Clean,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: true,
+    },
+    Entry {
+        key: "clean.boards",
+        section: Section::Clean,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: true,
+    },
+    Entry {
         key: "session.compact",
         section: Section::Session,
         kind: Kind::Choice(COMPACTS),
@@ -1150,9 +1193,10 @@ impl Entry {
     /// Чем больше, тем строже; `None` — не сравнить.
     fn strength(&self, value: &Value) -> Option<usize> {
         match (self.kind, value) {
-            // У этих строже «нет»: проект может только вернуть ожидание человека.
+            // У этих строже «нет»: проект может только вернуть ожидание человека, а включить удаление — нет.
             (_, Value::Bool(b)) => {
-                let off = matches!(self.key, "queue.accept_changes" | "queue.land_groups" | "queue.stronger");
+                let off = matches!(self.key, "queue.accept_changes" | "queue.land_groups" | "queue.stronger")
+                    || self.section == Section::Clean;
                 Some((*b != off).into())
             }
             (Kind::Percent, Value::Int(n)) => usize::try_from(*n).ok().map(|n| usize::MAX - n),

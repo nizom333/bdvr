@@ -786,3 +786,5 @@
       Проверено `native/tests/mac.rs`, `popped.rs`, `quick.rs`, `settings.rs`, `timeline.rs`.
 - [x] Покой нового окна меряется на сборке `--release` (bdvr-circles.2, `Makefile`, цель `native-cost`): её человек и запускает, а отладочная тратит 3,8% ядра против 1,4% и останавливала `.bdvr/final`; пределы прежние.
       Проверено `make native-cost`.
+- [x] Уборка по видам (bdvr-auto.16, `src/clean.rs`, `src/leftovers.rs`, `src/app/queue.rs`): `bdvr clean --json` отдаёт шесть видов с размерами, остающееся с причиной и «решить вам»; `clean.*` включает уборку вида после эпика, по умолчанию всё выключено.
+      Проверено `tests/clean.rs`, `tests/settings.rs`, `tests/cli_short.rs`, `tests/cli.rs`.

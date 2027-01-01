@@ -2775,6 +2775,41 @@ fn tidy_makes_put_off_tasks_and_runs_after_a_spec_only_when_turned_on() {
     assert!(text(&s.run(&["digest", "--since", "2026-01-01"])).contains("уборка: 1 тыс."));
 }
 
+#[test]
+fn after_an_epic_only_the_chosen_kinds_of_junk_go() {
+    let s = Stand::new("clean-after");
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    let closed = ["shop-1", "shop-2", "shop-3", "shop-4"];
+    let more: String =
+        closed.iter().map(|id| format!(r#",{{"id":"{id}","status":"closed","title":"Было"}}"#)).collect();
+    s.file("tasks.json", &EPIC.replace(']', &format!("{more}]")));
+    // Всё игнорируемое: иначе копию удержало бы незакоммиченное, а не чужой файл.
+    s.file("project/.git/info/exclude", ".claude/worktrees\n.env*\n");
+    let copy = |id: &str| s.root.join("project/.claude/worktrees").join(id);
+    for id in ["shop-1", "shop-2", "shop-3"] {
+        s.git(&["worktree", "add", "-q", "-b", id, &format!(".claude/worktrees/{id}"), "develop"]);
+    }
+    s.file("project/.claude/worktrees/shop-2/.env.local", "KEY=1\n");
+    s.git(&["-C", ".claude/worktrees/shop-3", "commit", "-q", "--allow-empty", "-m", "не влито"]);
+    for branch in ["shop-4", "mine"] {
+        s.git(&["branch", branch, "develop"]);
+    }
+    s.file("project/notes.csv", "1\n");
+    assert!(s.run(&["config", "set", "clean.copies", "да"]).status.success());
+
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    let said = text(&out);
+    assert!(out.status.success() && said.contains("уборка после эпика. Убрано: 1"), "{said}");
+    assert!(!copy("shop-1").exists() && copy("shop-2").join(".env.local").exists() && copy("shop-3").exists());
+    let left = heads(&s.root.join("project"));
+    assert!(!left.contains_key("shop-1"), "{left:?}");
+    for branch in ["shop-2", "shop-3", "shop-4", "mine"] {
+        assert!(left.contains_key(branch), "нет {branch}: {left:?}\n{said}");
+    }
+    assert!(s.root.join("project/notes.csv").exists());
+}
+
 /// Уборка идёт минутами, а ветки спецификации к этому времени уже нет.
 #[test]
 fn a_queue_killed_during_the_tidying_closes_the_spec_when_resumed() {

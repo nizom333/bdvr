@@ -1,13 +1,12 @@
 //! Уборка для окна: то же, что `bdvr clean` и `bdvr tidy`. Всё здесь читает диск и git, поэтому
 //! зовётся только из фонового потока; модель спрашивает один `search`.
 use std::path::Path;
-use std::process::Command;
 
-use anyhow::Context as _;
 use bdvr::board::Board;
 use bdvr::claude::{self, Claude};
 use bdvr::clean::{Clean, Item, Kept, Kind, Overview, Removed};
 use bdvr::config;
+use bdvr::places;
 use bdvr::settings::Value;
 use bdvr::tasks::Door;
 use bdvr::tidy::{self, Spot};
@@ -115,17 +114,9 @@ const COMMITS: &str = "-20";
 
 /// Коммиты ветки, которых нет в открытой сейчас.
 pub fn commits(project: &Path, branch: &str) -> Said<Vec<String>> {
-    said((|| {
-        let range = format!("HEAD..refs/heads/{branch}");
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(project)
-            .args(["log", "--oneline", "--no-decorate", COMMITS, &range, "--"])
-            .output()
-            .context("git log")?;
-        anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
-        Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::to_owned).collect())
-    })())
+    let range = format!("HEAD..refs/heads/{branch}");
+    // Общий вызов не даёт настройкам репозитория запустить чужую программу и не верит подменам.
+    Ok(places::git(project, &["log", "--oneline", "--no-decorate", COMMITS, &range, "--"]))
 }
 
 /// Открывает файл проекта в редакторе на строке.
@@ -136,6 +127,7 @@ pub fn open(home: &Path, project: &Path, path: &str, line: u32) -> Said<()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::process::Command;
 
     use bdvr::store::Store;
 
@@ -162,6 +154,10 @@ mod tests {
         git(&at, &["checkout", "-qb", "gifts"]);
         git(&at, &["commit", "-qm", "Карты", "--allow-empty"]);
         git(&at, &["checkout", "-q", "main"]);
+        // Подмену из `refs/replace` список коммитов не показывает.
+        git(&at, &["commit", "-qm", "Подмена", "--allow-empty"]);
+        git(&at, &["replace", "gifts", "HEAD"]);
+        git(&at, &["reset", "-q", "--hard", "HEAD~1"]);
         Store::create(&home.join(".config/bdvr"), &at, "shop", "Анна").unwrap();
         // Хранилище задач называет настройка проекта.
         let own = Some(Value::Text("own".into()));

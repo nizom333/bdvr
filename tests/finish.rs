@@ -1978,6 +1978,20 @@ fn what_a_task_changed_so_far_counts_uncommitted_work_and_not_that_of_others() {
 }
 
 #[test]
+fn looking_at_unfinished_work_in_the_project_folder_runs_no_filter_of_the_agent() {
+    let p = Project::new();
+    let job = Finish { work: None, ..p.job(&[], Gate::default()) };
+    finish::anew(&job.logs, Some(&p.main())).unwrap();
+    let ran = p.dir.path().join("filter-ran");
+    git(&p.main(), &["config", "filter.evil.clean", &format!("touch '{}'; cat", ran.display())]);
+    fs::write(p.main().join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+    fs::write(p.main().join("a.txt"), "вторая строка\n").unwrap();
+    let touched = job.so_far().unwrap();
+    assert!(!ran.exists(), "человек на этот фильтр не соглашался");
+    assert_eq!(touched.paths, ["a.txt", ".gitattributes"]);
+}
+
+#[test]
 fn cut_tests_cannot_be_hidden() {
     let p = Project::new();
     p.shared(&[

@@ -17,7 +17,7 @@ use crate::engine::{
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
-use crate::kinds::Past;
+use crate::kinds::{self, Past};
 use crate::machine::Strain;
 use crate::model::Issue;
 use crate::pace::{Cause, Limits};
@@ -976,6 +976,9 @@ impl Eyes {
             }
             terms.insert((issue, text), at);
         }
+        // Ушедшая с вопроса поработает ещё: к следующему её изменения прочтут заново.
+        let parked = |issue: &str| matches!(engine.queue().parked(issue).map(|p| &p.why), Some(Why::Question { .. }));
+        self.looks.retain(|issue, _| parked(issue));
         self.terms = terms;
         engine.overdue(due);
     }
@@ -1011,13 +1014,24 @@ impl Eyes {
         }
         let answer = world.question(issue);
         let Some(now) = self.heard(world, "комментарии", answer) else { return Ok(None) };
-        let before = engine.queue().clone();
+        // Ждать места просьба могла долго: за это время задачу могли пометить, а правило — сменить.
+        if !self.read_tasks(world) {
+            return Ok(None);
+        }
+        let past = self.look(world, issue, question, world.now());
+        let queue = engine.queue();
+        let may = self
+            .forest
+            .get(issue)
+            .zip(past)
+            .is_some_and(|(is, past)| kinds::decides(is, queue.always, &queue.rules, &past, question).is_some());
+        let before = queue.clone();
         match now {
             None => {
                 engine.answered(issue, Words::Hint);
                 world.say(Some(issue), ANSWERED);
             }
-            Some(new) if new != *question => engine.asked_anew(issue, new, world.now()),
+            Some(new) if new != *question || !may => engine.asked_anew(issue, new, world.now()),
             Some(_) => {
                 engine.delegated(issue, question);
                 world.save(engine.queue())?;

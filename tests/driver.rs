@@ -77,6 +77,8 @@ struct Fake {
     looks: u32,
     /// Ответ, который человек дал, когда решать уже велели агенту, но ещё не сказали ему.
     late: Option<Demand>,
+    /// В ту же минуту задаче ставят высокий риск.
+    risen: bool,
     remembered: BTreeSet<String>,
     finished: Vec<String>,
     pulses: HashMap<String, Pulse>,
@@ -257,6 +259,7 @@ impl Fake {
             past: Some(Past::default()),
             looks: 0,
             late: None,
+            risen: false,
             remembered: BTreeSet::new(),
             finished: Vec::new(),
             pulses: HashMap::new(),
@@ -850,10 +853,11 @@ impl World for Fake {
         Some(if self.cramped.contains(&self.secs()) { 1_200_000_000 } else { 100_000_000_000 })
     }
     fn save(&mut self, queue: &Queue) -> Result<()> {
-        if queue.jobs.iter().any(|j| matches!(j.words, Words::Decide { .. }))
-            && let Some(demand) = self.late.take()
-        {
-            self.demands.push((0, demand));
+        if queue.jobs.iter().any(|j| matches!(j.words, Words::Decide { .. })) {
+            self.demands.extend(self.late.take().map(|demand| (0, demand)));
+            if std::mem::take(&mut self.risen) {
+                self.issues[0].labels.push("risk:high".into());
+            }
         }
         self.reviewed.extend(queue.reviewing.iter().cloned());
         if self.reviews.last().map_or(!queue.reviewing.is_empty(), |last| *last != queue.reviewing) {
@@ -1307,6 +1311,19 @@ fn an_answer_given_while_the_agent_is_being_told_to_decide_still_wins() {
     w.late = Some(Demand::Answer { issue: "t-0".into(), text: "красный".into() });
     let (out, _) = run_with(&mut w, decides_after(1));
     assert!(w.late.is_none(), "ответ пришёл между решением и побудкой");
+    assert_eq!(
+        (out, w.words, w.answers),
+        (Outcome::Finished, vec![Words::Answer("красный".into())], vec!["красный".into()])
+    );
+}
+
+#[test]
+fn a_task_that_became_risky_before_the_agent_was_told_waits_for_the_person() {
+    let mut w = Fake::new(&[Plan::Questions]);
+    w.risen = true;
+    w.demands = vec![(20_000, Demand::Answer { issue: "t-0".into(), text: "красный".into() })];
+    let (out, _) = run_with(&mut w, decides_after(1));
+    assert!(!w.risen, "метку поставили между решением и побудкой");
     assert_eq!(
         (out, w.words, w.answers),
         (Outcome::Finished, vec![Words::Answer("красный".into())], vec!["красный".into()])

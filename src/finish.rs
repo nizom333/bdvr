@@ -789,7 +789,9 @@ impl Finish {
         if places::git(&self.project, &["rev-parse", "HEAD"]).is_empty() {
             return self.touched_alone("");
         }
-        let work = Work::at(&self.project);
+        // В эту папку пишет агент: фильтр, на который человек не соглашался, git здесь не выполнит.
+        let agreed = Some(Arc::new(self.git.clone().unwrap_or_default()));
+        let work = Work { agreed, ..Work::at(&self.project) };
         let mut touched = self.touched_alone(&work.snapshot(&self.project)?)?;
         touched.paths.extend(work.new_files(&self.project)?);
         Ok(touched)

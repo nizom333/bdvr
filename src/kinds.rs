@@ -472,7 +472,7 @@ fn left_to_person(asked: &str) -> bool {
 
 /// О каких рискованных видах спрашивают.
 fn about(asked: &str) -> Vec<Kind> {
-    // `dropTable` — два слова.
+    // `dropTable` — два слова, а `signIn` — одно: сверяются и слитные, и разделённые.
     let mut apart = String::with_capacity(asked.len());
     let mut small = false;
     for c in asked.chars() {
@@ -482,7 +482,7 @@ fn about(asked: &str) -> Vec<Kind> {
         small = c.is_lowercase();
         apart.push(c);
     }
-    let text = apart.to_lowercase().replace('ё', "е");
+    let text = format!("{asked} {apart}").to_lowercase().replace('ё', "е");
     let all: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let has = |starts: &str| {
         let starts: Vec<&str> = starts.split_whitespace().collect();

@@ -2744,11 +2744,12 @@ impl World for Real {
 
     fn touched(&mut self, is: &Issue) -> Result<kinds::Past> {
         let risk = self.board.note::<String>(&rate::risk_note(&is.id))?;
+        let git = self.board.note::<Prints>(GIT)?;
         Ok(kinds::Past {
             begun: self.board.note::<Option<Level>>(&rate::level_note(&is.id))?.flatten(),
             // Метку агент мог снять.
             risky: risk.is_some_and(|risk| risk != "low"),
-            touched: self.finish(is, Vec::new(), Arc::default())?.so_far()?,
+            touched: Finish { git, ..self.finish(is, Vec::new(), Arc::default())? }.so_far()?,
         })
     }
 

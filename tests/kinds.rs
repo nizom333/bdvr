@@ -185,6 +185,7 @@ fn a_risky_question_waits_until_its_own_kind_allows_it() {
         (Kind::Money, "Пускать ли без пароля?"),
         (Kind::Money, "Should the login expire?"),
         (Kind::Money, "Сколько живёт userSession?"),
+        (Kind::Money, "Куда вести после signIn?"),
         (Kind::Database, "Менять схему таблицы заказов?"),
         (Kind::Database, "Удалить старые записи пользователей?"),
         (Kind::Database, "Drop the old rows?"),

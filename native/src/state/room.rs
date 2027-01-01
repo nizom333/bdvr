@@ -14,6 +14,8 @@ pub enum Room {
     Create,
     /// «Уборка»: мусор, спорное и плохие места.
     Clean,
+    /// «Автоматика»: когда звать и что решать самой.
+    Auto,
     Start,
     Session,
 }
@@ -21,7 +23,7 @@ pub enum Room {
 impl Room {
     /// Что уже нарисовано: остальных нет ни в панели, ни в меню. Новый экран добавляет себя сюда.
     pub(super) const DRAWN: &[Room] =
-        &[Room::Queue, Room::Tasks, Room::Create, Room::Start, Room::Session, Room::Clean];
+        &[Room::Queue, Room::Tasks, Room::Create, Room::Start, Room::Session, Room::Clean, Room::Auto];
 }
 
 impl State {

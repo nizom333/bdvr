@@ -3,6 +3,7 @@ use gpui::prelude::*;
 use gpui::{AnyView, Context, Entity, Keystroke, Window};
 
 use super::Root;
+use crate::auto::Auto;
 use crate::clean::Clean;
 use crate::create::{Create, Open};
 use crate::parts::Shared;
@@ -17,6 +18,7 @@ pub(super) struct Rooms {
     start: Entity<Start>,
     session: Entity<Session>,
     clean: Entity<Clean>,
+    auto: Entity<Auto>,
 }
 
 impl Rooms {
@@ -29,6 +31,7 @@ impl Rooms {
             start: cx.new(|cx| Start::new(shared.clone(), cx)),
             session: cx.new(|cx| Session::new(shared.clone(), cx)),
             clean: cx.new(|cx| Clean::new(shared.clone(), cx)),
+            auto: cx.new(|cx| Auto::new(shared.clone(), cx)),
         }
     }
 
@@ -37,6 +40,7 @@ impl Rooms {
         self.session.update(cx, |session, _| session.fit(room));
         self.start.update(cx, |start, _| start.fit(room));
         self.clean.update(cx, |clean, _| clean.fit(room));
+        self.auto.update(cx, |auto, _| auto.fit(room));
     }
 
     pub(super) fn session(&self) -> &Entity<Session> {
@@ -56,6 +60,7 @@ impl Rooms {
             Room::Start => Some(self.start.clone().into()),
             Room::Session => Some(self.session.clone().into()),
             Room::Clean => Some(self.clean.clone().into()),
+            Room::Auto => Some(self.auto.clone().into()),
         }
     }
 }

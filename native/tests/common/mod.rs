@@ -78,6 +78,9 @@ pub struct Screen {
     /// Образец «Уборки»: такой экран открывают сразу там.
     #[serde(default)]
     pub clean: Option<clean::Shot>,
+    /// Образец «Автоматики»: что выбрано и прогноз готовые.
+    #[serde(default)]
+    pub auto: Option<auto::Shot>,
     /// «Задачи» на образце открыты досками.
     #[serde(default)]
     pub kanban: bool,
@@ -264,9 +267,17 @@ fn root(screen: Screen, dark: bool, live: Option<Live>, memory: Option<PathBuf>,
             cx.notify();
         });
     }
+    if let Some(shot) = screen.auto {
+        root.shared().state.clone().update(cx, |state, cx| {
+            state.automate_by(Arc::new(auto::Ready::new(shot)));
+            state.go_to(Room::Auto);
+            cx.notify();
+        });
+    }
     root
 }
 
+pub mod auto;
 pub mod clean;
 pub mod reader;
 pub mod settings;

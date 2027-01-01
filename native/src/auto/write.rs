@@ -1,0 +1,129 @@
+//! Нажатия: показать сразу, записать в фоне, отдать шаг в отмену.
+use std::sync::Arc;
+
+use bdvr::kinds::Rules;
+use bdvr_desk::settings::No;
+use gpui::{AppContext as _, Context};
+
+use super::{Auto, words};
+use crate::commands::undo::{self, Do, Step};
+use crate::state::Automation;
+
+impl Auto {
+    /// Запись в фоне; после последней всё читается заново, и показанное сходится с настоящим.
+    pub(super) fn write<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(Arc<dyn Automation>) -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let Some(source) = self.shared.state.read(cx).automation() else { return };
+        self.pending += 1;
+        (self.error, self.consent) = (None, None);
+        self.told.clear();
+        let project = self.project.clone();
+        let before = self.writing.take();
+        self.writing = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let done = cx.background_spawn(async move { job(source) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.project != project {
+                    return;
+                }
+                this.pending -= 1;
+                then(this, done, cx);
+                if this.pending == 0 {
+                    this.load(cx);
+                }
+                this.shared.state.update(cx, |state, _| state.reread());
+                cx.notify();
+            });
+        }));
+        self.recount(cx);
+        cx.notify();
+    }
+
+    pub(super) fn done(&self, title: String, back: Do, again: Do, cx: &mut Context<Self>) {
+        let Some(project) = &self.project else { return };
+        undo::done(project, Step { title, back: vec![back], again: vec![again] }, cx);
+    }
+
+    /// Меняет выбор человека по видам и записывает его.
+    pub(super) fn change(&mut self, title: String, edit: impl FnOnce(&mut Rules), cx: &mut Context<Self>) {
+        let Some(seen) = &self.seen else { return };
+        let mut next = seen.chosen.clone();
+        edit(&mut next);
+        if next != seen.chosen {
+            self.put(title, Some(next), false, cx);
+        }
+    }
+
+    /// `sure` — человек уже согласился ослабить проверки.
+    pub(super) fn put(&mut self, title: String, chosen: Option<Rules>, sure: bool, cx: &mut Context<Self>) {
+        let Some(seen) = &mut self.seen else { return };
+        let was = seen.picked.clone();
+        // Показываем сразу; отказ вернёт чтение после записи.
+        seen.picked = chosen.clone();
+        if let Some(chosen) = &chosen {
+            seen.rules = chosen.with(&seen.project);
+            seen.chosen = chosen.clone();
+        }
+        let sent = chosen.clone();
+        self.write(
+            cx,
+            move |source| source.choose(sent, sure),
+            move |this, done, cx| match done {
+                Ok(kept) => {
+                    this.told = kept;
+                    this.done(title, Do::Rules(was), Do::Rules(chosen), cx);
+                }
+                Err(No::Weakens) => this.consent = Some((title, chosen)),
+                Err(No::Refused(why)) => this.error = Some(why),
+            },
+        );
+    }
+
+    pub(super) fn call(&mut self, level: usize, cx: &mut Context<Self>) {
+        let Some(seen) = &mut self.seen else { return };
+        let was = (seen.accept, seen.always);
+        let now = (level == 0, level == 2);
+        if was == now {
+            return;
+        }
+        (seen.accept, seen.always) = now;
+        let title = words::undo_level(words::LEVELS[level].0);
+        self.write(
+            cx,
+            move |source| source.call(now.0, now.1),
+            move |this, done, cx| match done {
+                Ok(None) => {
+                    let level = |(accept, always)| Do::Level { accept, always };
+                    this.done(title, level(was), level(now), cx);
+                }
+                Ok(Some(why)) => this.error = Some(crate::words::uncalled(why)),
+                Err(why) => this.error = Some(why),
+            },
+        );
+    }
+
+    pub(super) fn hold(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(seen) = &mut self.seen else { return };
+        seen.hold = on;
+        let (title, base) = (words::undo_land(on, &seen.base), seen.base.clone());
+        self.write(
+            cx,
+            move |source| source.hold(on),
+            move |this, done, cx| match done {
+                Ok((_, now)) if now != on => this.error = Some(words::land_kept(&base)),
+                Ok((was, _)) => {
+                    let land = |value| Do::Set { key: "git.land", value, project: false };
+                    let value = bdvr::settings::Value::Text(if on { "ask" } else { "auto" }.into());
+                    this.done(title, land(was), land(Some(value)), cx);
+                }
+                Err(why) => this.error = Some(why),
+            },
+        );
+    }
+}

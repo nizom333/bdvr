@@ -37,7 +37,7 @@ mod typing;
 mod usage;
 mod week;
 mod window;
-mod words;
+pub(crate) mod words;
 
 use gpui::prelude::*;
 use gpui::{App, Bounds, Entity, Global, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};

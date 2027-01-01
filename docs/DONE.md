@@ -796,3 +796,5 @@
       Проверено `tests/clean.rs`, `tests/settings.rs`, `tests/cli_short.rs`, `tests/cli.rs`.
 - [x] Экран «Уборка» в окне на GPUI (bdvr-auto.17, `native/src/clean/`, `desk/src/clean.rs`, `src/tidy.rs`): мусор по видам с вопросом перед удалением, «решить вам» без удаления, плохие места без модели, в задачу или скрыть.
       Проверено `native/tests/clean.rs`, `tests/tidy.rs`, тестом в `desk/src/clean.rs` и `scripts/native-look.sh Clean`.
+- [x] Экран «Автоматика», вкладка «Когда звать», в окне на GPUI (bdvr-auto.5, `native/src/auto/`, `desk/src/auto.rs`): уровень, остановки по видам, ответ на вопрос, эпик целиком, свой вид и прогноз по прошлым ночам; `⌘Z` возвращает
+      Проверено `native/tests/auto.rs`, тестами в `desk/src/auto.rs` и `scripts/native-look.sh AutoWhen`.

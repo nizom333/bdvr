@@ -14,6 +14,7 @@ use jiff::Timestamp;
 use crate::commands::undo;
 use crate::{feed, words};
 
+mod automation;
 mod cleaner;
 mod diffs;
 mod history;
@@ -25,6 +26,7 @@ mod tour;
 mod windows;
 mod writing;
 
+pub use automation::Automation;
 pub use cleaner::Cleaner;
 pub use diffs::Diffs;
 use history::History;
@@ -122,6 +124,10 @@ pub struct State {
     diffs: Option<std::sync::Arc<dyn Diffs>>,
     /// Уборка не этого проекта, а готовая.
     cleaner: Option<std::sync::Arc<dyn Cleaner>>,
+    /// Автоматика не этого проекта, а готовая.
+    automation: Option<std::sync::Arc<dyn Automation>>,
+    /// Сколько раз окно переписывало настройки мимо их экранов.
+    writes: u64,
     /// Отдельное окно: выбранная задача не меняется.
     pinned: bool,
     /// Терминалы не из проекта, а свои.

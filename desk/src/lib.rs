@@ -1,6 +1,7 @@
 //! Поручения и чтение проекта, общие для двух окон: ни Tauri, ни GPUI здесь нет.
 
 pub mod act;
+pub mod auto;
 pub mod briefs;
 pub mod clean;
 pub mod create;

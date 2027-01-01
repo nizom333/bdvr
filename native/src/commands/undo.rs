@@ -23,6 +23,13 @@ const KEPT: usize = 50;
 #[derive(Clone)]
 pub(crate) enum Do {
     Act(Act),
+    /// Выбор «когда звать» по видам задач; `None` — как в файле.
+    Rules(Option<bdvr::kinds::Rules>),
+    /// «Звать меня».
+    Level {
+        accept: bool,
+        always: bool,
+    },
     /// Без значения ключ убирается из файла; `project` — из файла проекта.
     Set {
         key: &'static str,
@@ -119,6 +126,16 @@ type Refused = (Option<&'static str>, String);
 fn perform(home: &Path, project: &Path, one: Do) -> Result<(), Refused> {
     match one {
         Do::Act(act) => act::perform(home, project, act).map_err(|e| (None, crate::words::refusal(&e))),
+        Do::Rules(chosen) => match bdvr_desk::auto::choose(home, project, chosen, false) {
+            Ok(_) => Ok(()),
+            Err(No::Refused(why)) => Err((None, why)),
+            Err(No::Weakens) => Err((None, words::WEAKENS.into())),
+        },
+        Do::Level { accept, always } => match bdvr_desk::auto::call(home, project, accept, always) {
+            Ok(None) => Ok(()),
+            Ok(Some(why)) => Err((None, crate::words::uncalled(why))),
+            Err(why) => Err((None, why)),
+        },
         Do::File { shared, from, to } => {
             if !bdvr::prefs::weakened(home, project, shared, Some(&from), &to).is_empty() {
                 return Err((None, words::WEAKENS.into()));
@@ -147,7 +164,7 @@ pub(crate) fn step(place: Place, again: bool, asked: AnyWindowHandle, cx: &mut A
     let doing = if again { step.again.clone() } else { step.back.clone() };
     let at = place.clone();
     let made = cx.background_spawn(async move {
-        let wrote = doing.iter().any(|one| !matches!(one, Do::Act(_)));
+        let wrote = doing.iter().any(|one| matches!(one, Do::Set { .. } | Do::File { .. }));
         // Делается всё, что можно: отказ на одной задаче не бросает остальные.
         let made: Vec<_> = doing.into_iter().map(|one| perform(&at.home, &at.project, one)).collect();
         let layers = wrote.then(|| bdvr::config::layers(&at.home, &at.project).0);
@@ -191,6 +208,8 @@ fn told(place: &Place, asked: AnyWindowHandle, refused: Option<Refused>, cx: &mu
             shared.state.update(cx, |state, cx| {
                 if state.place() == Some(place) {
                     state.reread();
+                    state.wrote();
+                    cx.notify();
                 }
                 if window == asked {
                     state.refuse(why.map(|(_, why)| why), cx);

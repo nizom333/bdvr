@@ -112,6 +112,7 @@
 
 Один раз с интернетом: `npm --prefix window ci --ignore-scripts`.
 Проверить и собрать: `make window` — типы, тесты страницы, формат, линтер, тесты.
+Только убедиться, что код окна собирается с нынешней библиотекой, — `make window-build`.
 Посмотреть: `target/debug/bdvr-window`.
 Поставить: `make window-install` — `bdvr.app` в `~/Applications` (другая папка — `APPS=…`); нужен `cargo tauri` (`cargo install tauri-cli --locked`).
 Прежняя программа не стирается, а переносится во временную папку; `window/Cargo.toml` и `Cargo.lock` после сборки возвращаются как были.

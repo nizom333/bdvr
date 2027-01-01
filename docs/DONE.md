@@ -790,3 +790,5 @@
       Проверено `make native-cost`.
 - [x] Уборка по видам (bdvr-auto.16, `src/clean.rs`, `src/leftovers.rs`, `src/app/queue.rs`): `bdvr clean --json` отдаёт шесть видов с размерами, остающееся с причиной и «решить вам»; `clean.*` включает уборку вида после эпика, по умолчанию всё выключено.
       Проверено `tests/clean.rs`, `tests/settings.rs`, `tests/cli_short.rs`, `tests/cli.rs`.
+- [x] Экран «Уборка» в окне на GPUI (bdvr-auto.17, `native/src/clean/`, `desk/src/clean.rs`, `src/tidy.rs`): мусор по видам с вопросом перед удалением, «решить вам» без удаления, плохие места без модели, в задачу или скрыть.
+      Проверено `native/tests/clean.rs`, `tests/tidy.rs`, тестом в `desk/src/clean.rs` и `scripts/native-look.sh Clean`.

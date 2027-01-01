@@ -95,6 +95,22 @@ impl Reader {
         self.window.update(&mut self.cx.cx, change)
     }
 
+    /// Своя «Уборка» вместо образца: по ней видно, о чём просили.
+    pub fn clean_by(&mut self, ready: Arc<dyn bdvr_native::state::Cleaner>) -> Result<()> {
+        for room in [Room::Queue, Room::Clean] {
+            let ready = Arc::clone(&ready);
+            self.update(|root, _, cx| {
+                root.shared().state.clone().update(cx, |state, cx| {
+                    state.clean_by(ready);
+                    state.go_to(room);
+                    cx.notify();
+                });
+            })?;
+            self.settle()?;
+        }
+        Ok(())
+    }
+
     fn settle(&mut self) -> Result<()> {
         for _ in 0..4 {
             self.cx.run_until_parked();

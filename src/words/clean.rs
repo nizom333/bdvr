@@ -29,6 +29,30 @@ pub fn spot(s: &Spot) -> String {
     if s.commits == 0 { what } else { format!("{what}; коммитов за три месяца {}", s.commits) }
 }
 
+/// Название задачи об одном месте.
+pub fn spot_title(s: &Spot) -> String {
+    let file = s.paths.first().and_then(|p| p.rsplit('/').next()).unwrap_or_default();
+    let text = match s.kind {
+        Kind::Function => format!("Разделить функцию {} в {file}", s.name),
+        Kind::Repeat => format!("Убрать повтор в {file}"),
+        Kind::Skipped => format!("Вернуть пропущенные тесты в {file}"),
+        Kind::File => format!("Разделить файл {file}"),
+        Kind::Hot => format!("Разобраться, почему часто меняют {file}"),
+    };
+    self::title(&text)
+}
+
+/// Чем проверить, что место исправлено.
+pub fn spot_check(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Function => "Функция разделена на части, каждая читается целиком",
+        Kind::Repeat => "Повторяющийся код есть в одном месте",
+        Kind::Skipped => "Пропущенные тесты идут или убраны вместе с объяснением, почему они не нужны",
+        Kind::File => "Файл разделён по смыслу",
+        Kind::Hot => "Названа причина частых правок и устранена та, что в коде",
+    }
+}
+
 const TIDIED: &str = "Задачу завела уборка. Браться ли за неё, решает человек: пока она отложена.";
 
 /// Описание задачи уборки.
@@ -327,7 +351,7 @@ pub fn retro_taken(id: &str) -> String {
     format!("заведена отложенная задача {id}. Отдать очереди: {undefer} {id}")
 }
 
-pub(super) fn space(bytes: u64) -> String {
+pub fn space(bytes: u64) -> String {
     let (value, unit) = match bytes {
         b if b >= 1_000_000_000 => (b as f64 / 1e9, "ГБ"),
         b if b >= 1_000_000 => (b as f64 / 1e6, "МБ"),

@@ -5,17 +5,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::board::Board;
-use crate::forest;
+use crate::claude::{Claude, Question, Reply};
+use crate::forest::{self, GROUP_PREFIX};
 use crate::model::{Issue, Status};
 use crate::places::git;
 use crate::review::{self, Finding};
 use crate::study::is_test;
+use crate::tasks::Door;
 use crate::words;
 use crate::work::skips;
 
@@ -323,6 +325,72 @@ pub fn fresh(spots: Vec<Spot>, issues: &[Issue], working: &[String]) -> Vec<Spot
         *n <= PER_KIND
     })
     .collect()
+}
+
+/// Запись доски: места, про которые человек сказал «так и надо».
+const HIDDEN: &str = "tidy hidden";
+
+/// Больше это место не предлагать.
+pub fn hide(board: &Board, spot: &Spot) -> Result<()> {
+    let mut all = hidden(board)?;
+    all.insert(spot.key());
+    board.put(HIDDEN, &all)
+}
+
+pub fn hidden(board: &Board) -> Result<BTreeSet<String>> {
+    Ok(board.note(HIDDEN)?.unwrap_or_default())
+}
+
+/// Найденное скриптом, что ещё стоит показать; модель здесь не спрашивают. `working` — задачи в работе.
+pub fn places(dir: &Path, issues: &[Issue], working: &[String], hidden: &BTreeSet<String>) -> Vec<Spot> {
+    let mut spots = scan(dir);
+    spots.retain(|s| !hidden.contains(&s.key()));
+    fresh(spots, issues, working)
+}
+
+/// Заводит отложенную задачу об одном месте — без модели.
+pub fn record(tasks: &Door, spot: &Spot) -> Result<String> {
+    let text = words::tidy_task(&words::spot(spot), words::spot_check(spot.kind), &[spot]);
+    filed(tasks, &words::spot_title(spot), &format!("{text}\n{MARK}{}", spot.key()))
+}
+
+fn filed(tasks: &Door, title: &str, text: &str) -> Result<String> {
+    let id = tasks.found(None, title, text)?;
+    tasks.label(&id, &format!("{GROUP_PREFIX}{GROUP}"))?;
+    Ok(id)
+}
+
+/// Уборка моделью: скрипт находит места, модель выбирает, задачи ждут человека.
+pub fn up(board: &Board, tasks: &Door, claude: &Claude, say: &dyn Fn(&str)) -> Result<()> {
+    let issues = tasks.list()?;
+    let working: Vec<String> = board.queue()?.iter().flat_map(|q| &q.jobs).map(|j| j.issue.clone()).collect();
+    let spots = places(&claude.project, &issues, &working, &hidden(board)?);
+    let defects = defects(board)?;
+    if spots.is_empty() && defects.is_empty() {
+        say(words::TIDY_NOTHING);
+        return Ok(());
+    }
+    let mark = format!("{:x}", Timestamp::now().as_nanosecond());
+    let Reply { answer, spend, .. } = claude.ask(&Question {
+        prompt: prompt(&spots, &defects, &mark),
+        schema: SCHEMA,
+        model: MODEL,
+        effort: EFFORT,
+        stranger: Some((&claude.project, BUDGET)),
+    })?;
+    board.reviewed("уборка", spend, Timestamp::now())?;
+    say(&format!("уборка: {}", words::amount(&spend)));
+    let chores = choose(answer.map_err(|e| anyhow!("{e}"))?, &spots, &defects)?;
+    let mut ids = Vec::new();
+    for chore in &chores {
+        let id = filed(tasks, &chore.title, &chore.text)?;
+        let used: Vec<_> = chore.defects.iter().map(|i| &defects[*i]).collect();
+        ruled(board, &used)?;
+        say(&format!("заведена {id}: {}", chore.title));
+        ids.push(id);
+    }
+    say(&if ids.is_empty() { words::TIDY_NONE.to_owned() } else { words::tidied(&ids) });
+    Ok(())
 }
 
 /// Запоминает, что нашло ревью работы `name`.

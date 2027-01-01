@@ -1,0 +1,4947 @@
+{
+ "view": {
+  "project": "shop",
+  "edited": 0,
+  "running": true,
+  "paused": false,
+  "resume": null,
+  "accept": false,
+  "always": false,
+  "road": {
+   "epic": true,
+   "base": "develop",
+   "live": "main",
+   "stops": [
+    "base",
+    "live"
+   ],
+   "branch": "shop-pay-integration"
+  },
+  "unreleased": [
+   {
+    "epic": "Личный кабинет",
+    "bugs": 0,
+    "since": "2026-12-24T01:38:00+05:00"
+   },
+   {
+    "epic": null,
+    "bugs": 4,
+    "since": "2026-12-23T11:00:00+05:00"
+   }
+  ],
+  "version": {
+   "current": "1.8.0",
+   "next": "1.9.0"
+  },
+  "land": null,
+  "card": null,
+  "reading": false,
+  "progress": {
+   "title": "Оплата картой",
+   "parts": [
+    2,
+    0,
+    1,
+    2,
+    2
+   ]
+  },
+  "now": [
+   {
+    "id": "shop-pay.3",
+    "title": "Возврат денег",
+    "mark": "yours",
+    "words": "спрашивает",
+    "program": false,
+    "time": {
+     "secs": 840,
+     "since": null
+    },
+    "session": "ab12"
+   },
+   {
+    "id": "shop-pay.4",
+    "title": "Письмо с чеком",
+    "mark": "works",
+    "words": "пишет код",
+    "program": false,
+    "time": {
+     "secs": 180,
+     "since": null
+    },
+    "session": "cd34"
+   },
+   {
+    "id": "shop-pay.5",
+    "title": "История платежей",
+    "mark": "works",
+    "words": "идут тесты",
+    "program": true,
+    "time": {
+     "secs": 120,
+     "since": null
+    },
+    "session": "ef56"
+   }
+  ],
+  "queue": [
+   {
+    "id": "shop-pay.1",
+    "number": "1",
+    "title": "Подключить банк",
+    "mark": "done",
+    "words": "готово",
+    "complexity": "medium",
+    "depth": 0,
+    "program": false,
+    "step": 4,
+    "steps": [
+     {
+      "name": "code",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.2",
+    "number": "2",
+    "title": "Форма оплаты",
+    "mark": "done",
+    "words": "готово",
+    "complexity": "hard",
+    "depth": 0,
+    "program": false,
+    "step": 4,
+    "steps": [
+     {
+      "name": "code",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.3",
+    "number": "3",
+    "title": "Возврат денег",
+    "mark": "yours",
+    "words": "ждёт вашего ответа",
+    "complexity": "hard",
+    "depth": 0,
+    "program": false,
+    "step": 0,
+    "steps": [
+     {
+      "name": "code",
+      "state": "you",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 840,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 180,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": true,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [
+     "merge"
+    ],
+    "asks": true,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.4",
+    "number": "4",
+    "title": "Письмо с чеком",
+    "mark": "works",
+    "words": "пишет код",
+    "complexity": "medium",
+    "depth": 0,
+    "program": false,
+    "step": 0,
+    "steps": [
+     {
+      "name": "code",
+      "state": "now",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": "cd34",
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.5",
+    "number": "5",
+    "title": "История платежей",
+    "mark": "works",
+    "words": "идут тесты",
+    "complexity": "medium",
+    "depth": 0,
+    "program": true,
+    "step": 1,
+    "steps": [
+     {
+      "name": "code",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "now",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": "ef56",
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.6",
+    "number": "6",
+    "title": "Повтор платежа",
+    "mark": "ready",
+    "words": "ждёт свободного места",
+    "complexity": "simple",
+    "depth": 0,
+    "program": false,
+    "step": null,
+    "steps": [
+     {
+      "name": "code",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": true,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [
+     "merge"
+    ],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.7",
+    "number": "7",
+    "title": "Отчёт бухгалтеру",
+    "mark": "waits",
+    "words": "ждёт задачу 5",
+    "complexity": "medium",
+    "depth": 0,
+    "program": false,
+    "step": null,
+    "steps": [
+     {
+      "name": "code",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [
+     "shop-pay.5"
+    ],
+    "risky": true,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [
+     "merge"
+    ],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   }
+  ],
+  "done": [
+   {
+    "id": "shop-1",
+    "number": "1",
+    "title": "Подключить банк",
+    "mark": "done",
+    "words": "готово",
+    "complexity": null,
+    "depth": 0,
+    "program": false,
+    "step": null,
+    "steps": [
+     {
+      "name": "code",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-2",
+    "number": "2",
+    "title": "Форма оплаты",
+    "mark": "done",
+    "words": "готово",
+    "complexity": null,
+    "depth": 0,
+    "program": false,
+    "step": null,
+    "steps": [
+     {
+      "name": "code",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-3",
+    "number": "3",
+    "title": "Каталог",
+    "mark": "done",
+    "words": "готово",
+    "complexity": null,
+    "depth": 0,
+    "program": false,
+    "step": null,
+    "steps": [
+     {
+      "name": "code",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   }
+  ],
+  "sections": [
+   {
+    "mark": "yours",
+    "name": "Нужны вы",
+    "count": 2,
+    "rows": [
+     {
+      "id": "shop-pay.3",
+      "number": "pay.3",
+      "title": "Возврат денег",
+      "mark": "yours",
+      "words": "ждёт вашего ответа",
+      "complexity": "hard",
+      "depth": 0,
+      "program": false,
+      "step": 0,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": true,
+      "bug": false,
+      "stop": true,
+      "mode": "stop",
+      "own": true,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-find.4",
+      "number": "find.4",
+      "title": "Подсказки при вводе",
+      "mark": "yours",
+      "words": "нет критериев",
+      "complexity": "medium",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     }
+    ]
+   },
+   {
+    "mark": "works",
+    "name": "В работе",
+    "count": 2,
+    "rows": [
+     {
+      "id": "shop-pay.5",
+      "number": "pay.5",
+      "title": "История платежей",
+      "mark": "works",
+      "words": "идут тесты",
+      "complexity": "medium",
+      "depth": 0,
+      "program": true,
+      "step": 1,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-pay.4",
+      "number": "pay.4",
+      "title": "Письмо с чеком",
+      "mark": "works",
+      "words": "пишет тест без почты",
+      "complexity": "medium",
+      "depth": 0,
+      "program": false,
+      "step": 0,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     }
+    ]
+   },
+   {
+    "mark": "own",
+    "name": "Делаете вы",
+    "count": 1,
+    "rows": [
+     {
+      "id": "shop-49",
+      "number": "49",
+      "title": "Запись DNS для писем",
+      "mark": "own",
+      "words": "код пишете вы",
+      "complexity": "simple",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     }
+    ]
+   },
+   {
+    "mark": "ready",
+    "name": "Можно начать",
+    "count": 7,
+    "rows": [
+     {
+      "id": "shop-pay.6",
+      "number": "pay.6",
+      "title": "Повтор платежа",
+      "mark": "ready",
+      "words": "ждёт свободного места",
+      "complexity": "simple",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": true,
+      "bug": false,
+      "stop": true,
+      "mode": "stop",
+      "own": true,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-find.1",
+      "number": "find.1",
+      "title": "Индекс товаров",
+      "mark": "ready",
+      "words": "",
+      "complexity": "medium",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": true,
+      "mode": "stop",
+      "own": true,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-find.2",
+      "number": "find.2",
+      "title": "Строка поиска в шапке",
+      "mark": "ready",
+      "words": "",
+      "complexity": "simple",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-41",
+      "number": "41",
+      "title": "Сбой при нулевой сумме",
+      "mark": "ready",
+      "words": "срочный баг",
+      "complexity": "medium",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": true,
+      "bug": true,
+      "stop": true,
+      "mode": "stop",
+      "own": true,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-52",
+      "number": "52",
+      "title": "Сжать картинки каталога",
+      "mark": "ready",
+      "words": "",
+      "complexity": "simple",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-53",
+      "number": "53",
+      "title": "Ленивая загрузка картинок",
+      "mark": "ready",
+      "words": "",
+      "complexity": "simple",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-47",
+      "number": "47",
+      "title": "Обновить Laravel до 13",
+      "mark": "ready",
+      "words": "",
+      "complexity": "hard",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": true,
+      "mode": "stop",
+      "own": true,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     }
+    ]
+   },
+   {
+    "mark": "waits",
+    "name": "Ждут других",
+    "count": 5,
+    "rows": [
+     {
+      "id": "shop-pay.7",
+      "number": "pay.7",
+      "title": "Отчёт бухгалтеру",
+      "mark": "waits",
+      "words": "после задачи 5",
+      "complexity": "medium",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": true,
+      "mode": "stop",
+      "own": true,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-find.3",
+      "number": "find.3",
+      "title": "Фильтр по цене и цвету",
+      "mark": "waits",
+      "words": "после задачи 1",
+      "complexity": "medium",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-find.5",
+      "number": "find.5",
+      "title": "Страница результатов",
+      "mark": "waits",
+      "words": "после задач 1 и 2",
+      "complexity": "hard",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-find.6",
+      "number": "find.6",
+      "title": "Поиск с опечатками",
+      "mark": "waits",
+      "words": "после задачи 1",
+      "complexity": "medium",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-48",
+      "number": "48",
+      "title": "Убрать старую корзину",
+      "mark": "waits",
+      "words": "после задачи 47",
+      "complexity": "medium",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     }
+    ]
+   },
+   {
+    "mark": "later",
+    "name": "Отложены",
+    "count": 3,
+    "rows": [
+     {
+      "id": "shop-60",
+      "number": "60",
+      "title": "Тёмная тема",
+      "mark": "later",
+      "words": "",
+      "complexity": null,
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-61",
+      "number": "61",
+      "title": "Отзывы",
+      "mark": "later",
+      "words": "",
+      "complexity": null,
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-62",
+      "number": "62",
+      "title": "Сравнение товаров",
+      "mark": "later",
+      "words": "",
+      "complexity": null,
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     }
+    ]
+   }
+  ],
+  "five_hours": {
+   "used": 42,
+   "resets": "2026-12-24T16:40:00+05:00"
+  },
+  "week": {
+   "used": 61,
+   "resets": "2026-12-25T15:20:00+05:00"
+  },
+  "troubles": [],
+  "places": [
+   [
+    {
+     "kind": "agent",
+     "task": "shop-pay.1",
+     "from": "2026-12-24T13:00:00+05:00",
+     "to": "2026-12-24T13:09:00+05:00"
+    },
+    {
+     "kind": "program",
+     "task": "shop-pay.1",
+     "from": "2026-12-24T13:10:00+05:00",
+     "to": "2026-12-24T13:13:00+05:00"
+    },
+    {
+     "kind": "program",
+     "task": "shop-pay.1",
+     "from": "2026-12-24T13:13:00+05:00",
+     "to": "2026-12-24T13:15:00+05:00"
+    },
+    {
+     "kind": "agent",
+     "task": "shop-pay.2",
+     "from": "2026-12-24T13:16:00+05:00",
+     "to": "2026-12-24T13:40:00+05:00"
+    },
+    {
+     "kind": "program",
+     "task": "shop-pay.2",
+     "from": "2026-12-24T13:40:00+05:00",
+     "to": "2026-12-24T13:45:00+05:00"
+    },
+    {
+     "kind": "program",
+     "task": "shop-pay.2",
+     "from": "2026-12-24T13:45:00+05:00",
+     "to": "2026-12-24T13:47:00+05:00"
+    },
+    {
+     "kind": "agent",
+     "task": "shop-pay.3",
+     "from": "2026-12-24T13:48:00+05:00",
+     "to": "2026-12-24T14:07:00+05:00"
+    },
+    {
+     "kind": "agent",
+     "task": "shop-pay.4",
+     "from": "2026-12-24T14:09:00+05:00",
+     "to": null
+    }
+   ],
+   [
+    {
+     "kind": "agent",
+     "task": "shop-pay.5",
+     "from": "2026-12-24T13:50:00+05:00",
+     "to": "2026-12-24T14:19:00+05:00"
+    },
+    {
+     "kind": "program",
+     "task": "shop-pay.5",
+     "from": "2026-12-24T14:19:00+05:00",
+     "to": null
+    }
+   ]
+  ],
+  "asked": [
+   {
+    "task": "shop-pay.3",
+    "from": "2026-12-24T14:07:00+05:00",
+    "to": null
+   }
+  ],
+  "forecast": {
+   "places": [
+    [
+     {
+      "kind": "agent",
+      "what": {
+       "task": "shop-pay.4"
+      },
+      "from": {
+       "at": "2026-12-24T14:21:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:23:50+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.4"
+      },
+      "from": {
+       "at": "2026-12-24T14:24:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:26:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.4"
+      },
+      "from": {
+       "at": "2026-12-24T14:26:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:28:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "task": "shop-pay.7"
+      },
+      "from": {
+       "at": "2026-12-24T14:29:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:43:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.7"
+      },
+      "from": {
+       "at": "2026-12-24T14:43:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:47:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.7"
+      },
+      "from": {
+       "at": "2026-12-24T14:47:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:49:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "stage": "review"
+      },
+      "from": {
+       "at": "2026-12-24T14:55:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T15:12:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "stage": "review"
+      },
+      "from": {
+       "at": "2026-12-24T15:12:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T15:22:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "stage": "run"
+      },
+      "from": {
+       "at": "2026-12-24T15:22:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T15:25:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "stage": "review"
+      },
+      "from": {
+       "at": "2026-12-24T15:25:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T15:31:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "stage": "run"
+      },
+      "from": {
+       "at": "2026-12-24T15:31:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T16:05:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     }
+    ],
+    [
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.5"
+      },
+      "from": {
+       "at": "2026-12-24T14:21:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:23:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "task": "shop-pay.6"
+      },
+      "from": {
+       "at": "2026-12-24T14:25:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:31:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.6"
+      },
+      "from": {
+       "at": "2026-12-24T14:32:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:35:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "task": "shop-pay.3"
+      },
+      "from": {
+       "at": "2026-12-24T14:35:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:44:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.3"
+      },
+      "from": {
+       "at": "2026-12-24T14:45:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:49:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.3"
+      },
+      "from": {
+       "at": "2026-12-24T14:49:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:51:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     }
+    ]
+   ],
+   "person": [
+    {
+     "what": {
+      "task": "shop-pay.3"
+     },
+     "stop": "answer",
+     "from": {
+      "at": "2026-12-24T14:07:00+05:00",
+      "after": 0
+     },
+     "to": {
+      "at": "2026-12-24T14:30:00+05:00",
+      "after": 0
+     }
+    },
+    {
+     "what": {
+      "task": "shop-pay.6"
+     },
+     "stop": "read",
+     "from": {
+      "at": "2026-12-24T14:36:00+05:00",
+      "after": 0
+     },
+     "to": {
+      "at": "2026-12-24T14:45:00+05:00",
+      "after": 0
+     }
+    },
+    {
+     "what": {
+      "task": "shop-pay.7"
+     },
+     "stop": "read",
+     "from": {
+      "at": "2026-12-24T14:48:00+05:00",
+      "after": 0
+     },
+     "to": {
+      "at": "2026-12-24T14:57:00+05:00",
+      "after": 0
+     }
+    },
+    {
+     "what": {
+      "task": "shop-pay.3"
+     },
+     "stop": "read",
+     "from": {
+      "at": "2026-12-24T14:52:00+05:00",
+      "after": 0
+     },
+     "to": {
+      "at": "2026-12-24T15:02:00+05:00",
+      "after": 0
+     }
+    },
+    {
+     "what": {
+      "stage": "merge"
+     },
+     "stop": "land",
+     "from": {
+      "at": "2026-12-24T16:13:00+05:00",
+      "after": 0
+     },
+     "to": {
+      "at": "2026-12-24T16:23:00+05:00",
+      "after": 0
+     }
+    }
+   ],
+   "end": {
+    "at": "2026-12-24T16:25:00+05:00",
+    "after": 0
+   },
+   "rough": false
+  },
+  "next": [
+   {
+    "epic": true,
+    "id": "shop-search",
+    "title": "Поиск по каталогу",
+    "left": 5,
+    "start": {
+     "at": "2026-12-24T16:25:00+05:00",
+     "after": 0
+    }
+   },
+   {
+    "epic": false,
+    "id": "rel",
+    "title": "rel",
+    "left": 3,
+    "start": {
+     "at": "2026-12-24T18:03:00+05:00",
+     "after": 0
+    }
+   },
+   {
+    "epic": false,
+    "id": "tidy",
+    "title": "tidy",
+    "left": 4,
+    "start": {
+     "at": "2026-12-24T18:43:00+05:00",
+     "after": 0
+    }
+   }
+  ],
+  "chain": true,
+  "events": []
+ },
+ "cards": {},
+ "clean": {
+  "project": "shop",
+  "auto": [
+   "copies",
+   "branches",
+   "logs"
+  ],
+  "every": 5,
+  "items": [
+   {
+    "junk": {
+     "copy": [
+      "task/acc.1",
+      "acc: семь задач «Личного кабинета»"
+     ]
+    },
+    "size": 357142857
+   },
+   {
+    "junk": {
+     "copy": [
+      "task/acc.2",
+      "acc: семь задач «Личного кабинета»"
+     ]
+    },
+    "size": 357142857
+   },
+   {
+    "junk": {
+     "copy": [
+      "task/acc.3",
+      "acc: семь задач «Личного кабинета»"
+     ]
+    },
+    "size": 357142857
+   },
+   {
+    "junk": {
+     "copy": [
+      "task/acc.4",
+      "acc: семь задач «Личного кабинета»"
+     ]
+    },
+    "size": 357142857
+   },
+   {
+    "junk": {
+     "copy": [
+      "task/acc.5",
+      "acc: семь задач «Личного кабинета»"
+     ]
+    },
+    "size": 357142857
+   },
+   {
+    "junk": {
+     "copy": [
+      "task/acc.6",
+      "acc: семь задач «Личного кабинета»"
+     ]
+    },
+    "size": 357142857
+   },
+   {
+    "junk": {
+     "copy": [
+      "task/acc.7",
+      "acc: семь задач «Личного кабинета»"
+     ]
+    },
+    "size": 357142857
+   },
+   {
+    "junk": {
+     "copy": [
+      "task/sale.1",
+      "sale: четыре задачи «Акций и скидок»"
+     ]
+    },
+    "size": 350000000
+   },
+   {
+    "junk": {
+     "copy": [
+      "task/sale.2",
+      "sale: четыре задачи «Акций и скидок»"
+     ]
+    },
+    "size": 350000000
+   },
+   {
+    "junk": {
+     "copy": [
+      "task/sale.3",
+      "sale: четыре задачи «Акций и скидок»"
+     ]
+    },
+    "size": 350000000
+   },
+   {
+    "junk": {
+     "copy": [
+      "task/sale.4",
+      "sale: четыре задачи «Акций и скидок»"
+     ]
+    },
+    "size": 350000000
+   },
+   {
+    "junk": {
+     "branch": "task/pay.1"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.2"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.3"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.4"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.5"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.6"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.7"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.8"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.9"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.10"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.11"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.12"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.13"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "branch": "task/pay.14"
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/run.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/1.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/2.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/3.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/4.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/5.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/6.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/7.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/8.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/9.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/10.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/11.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/12.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/13.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/14.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/15.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/16.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/17.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/18.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/19.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/20.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/21.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/22.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/23.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/24.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/25.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/26.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/27.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/28.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/29.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/30.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/31.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/32.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/33.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/34.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/35.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/36.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/37.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/38.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/39.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/40.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/41.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/42.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/43.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/44.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/45.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/46.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/47.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/48.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/49.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/50.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/51.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/52.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/53.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/54.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/55.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/56.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/57.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/58.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/59.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/60.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/61.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/62.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/63.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "log": "/shop/.bdvr/log/64.log"
+    },
+    "size": 3261538
+   },
+   {
+    "junk": {
+     "server": [
+      4100,
+      "/Users/me/old-shop",
+      89500000
+     ]
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "server": [
+      4101,
+      "/Users/me/landing",
+      89500000
+     ]
+    },
+    "size": 0
+   },
+   {
+    "junk": {
+     "board": [
+      "/boards/old-shop",
+      "/Users/me/old-shop"
+     ]
+    },
+    "size": 4000000
+   }
+  ],
+  "kept": [
+   [
+    "copies",
+    "Копия shop-43 останется: в ней есть .env.local, которого нет в проекте"
+   ]
+  ],
+  "doubt": [
+   [
+    "untracked",
+    "notes/payment-draft.md",
+    "файл не в git и никем не назван",
+    12000
+   ],
+   [
+    "build",
+    "dist/",
+    "собранное, проект о нём не знает",
+    48000000
+   ],
+   [
+    "log",
+    "debug.log",
+    "журнал в корне проекта",
+    3000000
+   ],
+   [
+    "script",
+    "fix_prices.py",
+    "скрипт никем не вызывается",
+    4000
+   ],
+   [
+    "document",
+    "docs/old-plan.md",
+    "на документ никто не ссылается",
+    9000
+   ],
+   [
+    "branch",
+    "ветка feature/gifts",
+    "не из очереди, свои коммиты есть только в ней",
+    null
+   ]
+  ],
+  "stale": [
+   [
+    "README.md",
+    42,
+    "scripts/deploy-old.sh"
+   ]
+  ],
+  "spots": [
+   {
+    "kind": "function",
+    "paths": [
+     "src/cart/total.ts"
+    ],
+    "name": "cartTotal",
+    "lines": [
+     12
+    ],
+    "size": 214,
+    "commits": 9
+   },
+   {
+    "kind": "repeat",
+    "paths": [
+     "src/pay/card.ts",
+     "src/pay/cash.ts"
+    ],
+    "name": "",
+    "lines": [
+     40,
+     31
+    ],
+    "size": 38,
+    "commits": 4
+   },
+   {
+    "kind": "skipped",
+    "paths": [
+     "tests/checkout.test.ts"
+    ],
+    "name": "",
+    "lines": [
+     18
+    ],
+    "size": 3,
+    "commits": 2
+   },
+   {
+    "kind": "file",
+    "paths": [
+     "src/api/orders.ts"
+    ],
+    "name": "",
+    "lines": [
+     1
+    ],
+    "size": 1480,
+    "commits": 22
+   },
+   {
+    "kind": "hot",
+    "paths": [
+     "src/config/routes.ts"
+    ],
+    "name": "",
+    "lines": [
+     1
+    ],
+    "size": 260,
+    "commits": 31
+   },
+   {
+    "kind": "function",
+    "paths": [
+     "src/mail/send.ts"
+    ],
+    "name": "render",
+    "lines": [
+     5
+    ],
+    "size": 130,
+    "commits": 3
+   }
+  ],
+  "commits": {
+   "feature/gifts": [
+    "a1b2c3d Подарочные карты: черновик",
+    "d4e5f6a Макет страницы"
+   ]
+  }
+ }
+}

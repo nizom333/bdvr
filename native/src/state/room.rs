@@ -12,13 +12,16 @@ pub enum Room {
     Queue,
     Tasks,
     Create,
+    /// «Уборка»: мусор, спорное и плохие места.
+    Clean,
     Start,
     Session,
 }
 
 impl Room {
     /// Что уже нарисовано: остальных нет ни в панели, ни в меню. Новый экран добавляет себя сюда.
-    pub(super) const DRAWN: &[Room] = &[Room::Queue, Room::Tasks, Room::Create, Room::Start, Room::Session];
+    pub(super) const DRAWN: &[Room] =
+        &[Room::Queue, Room::Tasks, Room::Create, Room::Start, Room::Session, Room::Clean];
 }
 
 impl State {

@@ -3,6 +3,7 @@
 mod access;
 pub mod app;
 mod bar;
+pub mod clean;
 pub mod commands;
 pub mod create;
 mod empty;

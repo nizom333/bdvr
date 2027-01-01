@@ -8,6 +8,8 @@ use bdvr::board::Board;
 use bdvr::forest;
 use bdvr::model::{Issue, Status};
 use bdvr::review::{self, Finding};
+use bdvr::store::Store as Own;
+use bdvr::tasks::{Door, Kind as Store};
 use bdvr::tidy::{self, Kind, Spot};
 use jiff::Timestamp;
 use serde_json::json;
@@ -82,6 +84,33 @@ fn the_script_finds_long_repeated_skipped_and_hot_code() {
     );
     assert_eq!((spots[0].lines[0], spots[0].size), (1, 124));
     assert_eq!((spots[2].lines.as_slice(), spots[2].size), (&[2, 2][..], 14));
+}
+
+#[test]
+fn a_place_becomes_a_task_or_is_hidden_and_is_not_shown_again() {
+    let dir = TempDir::new().unwrap();
+    let (home, at) = (dir.path().join("home"), dir.path().join("shop"));
+    fs::create_dir_all(&at).unwrap();
+    git(&at, &["init", "-q"]);
+    put(&at, "src/cart.rs", &format!("fn total() {{\n{}}}\n", lines("cart", 120)));
+    put(&at, "src/big.go", &(0..1001).map(|i| format!("var v{i} = {i}\n")).collect::<String>());
+    git(&at, &["add", "src"]);
+    git(&at, &["commit", "-qm", "0"]);
+    let board = Board::open(&dir.path().join("boards"), &at).unwrap();
+    Own::create(&home.join(".config/bdvr"), &at, "shop", "Анна").unwrap();
+    let tasks = Door::named(Store::Own, &home, &at);
+    let places = || tidy::places(&at, &tasks.list().unwrap(), &[], &tidy::hidden(&board).unwrap());
+
+    let found = places();
+    assert_eq!(keys(&found), ["function src/cart.rs total", "file src/big.go"]);
+    let id = tidy::record(&tasks, &found[0]).unwrap();
+    let task = tasks.list().unwrap().into_iter().find(|is| is.id == id).unwrap();
+    assert_eq!(task.status, Status::Deferred, "за задачу берётся только человек");
+    assert_eq!(task.title, "Разделить функцию total в cart.rs");
+    assert!(task.labels.contains(&"group:tidy".to_owned()), "{:?}", task.labels);
+    assert!(task.description.contains("- `src/cart.rs`"), "{}", task.description);
+    tidy::hide(&board, &found[1]).unwrap();
+    assert!(places().is_empty(), "{:?}", places());
 }
 
 #[test]

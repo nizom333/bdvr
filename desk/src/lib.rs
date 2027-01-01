@@ -2,6 +2,7 @@
 
 pub mod act;
 pub mod briefs;
+pub mod clean;
 pub mod create;
 pub mod diff;
 pub mod feed;

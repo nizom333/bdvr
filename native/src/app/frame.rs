@@ -135,7 +135,7 @@ impl Render for Root {
         let tasks = at == Room::Tasks;
         let session = at == Room::Session;
         // Форма новой задачи тоже во всю середину, со своей колонкой.
-        let bare = tasks || session || at == Room::Create;
+        let bare = tasks || session || matches!(at, Room::Create | Room::Clean);
         // Терминал во весь экран убирает и панель слева.
         let side = if session && self.rooms.session().read(cx).full() { 0. } else { side };
         // Одна выбранная в «Задачах» открывается в инспекторе.

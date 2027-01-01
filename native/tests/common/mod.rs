@@ -75,6 +75,9 @@ pub struct Screen {
     /// Образец снят с открытым листом.
     #[serde(default)]
     pub reading: bool,
+    /// Образец «Уборки»: такой экран открывают сразу там.
+    #[serde(default)]
+    pub clean: Option<clean::Shot>,
     /// «Задачи» на образце открыты досками.
     #[serde(default)]
     pub kanban: bool,
@@ -254,9 +257,17 @@ fn root(screen: Screen, dark: bool, live: Option<Live>, memory: Option<PathBuf>,
     screen.cards.into_values().for_each(|card| root.know(card, cx));
     root.show(screen.view, cx);
     root.shared().state.clone().update(cx, |state, _| state.open(pane));
+    if let Some(shot) = screen.clean {
+        root.shared().state.clone().update(cx, |state, cx| {
+            state.clean_by(Arc::new(clean::Ready::new(shot)));
+            state.go_to(Room::Clean);
+            cx.notify();
+        });
+    }
     root
 }
 
+pub mod clean;
 pub mod reader;
 pub mod settings;
 pub mod tty;

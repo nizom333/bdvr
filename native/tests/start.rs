@@ -17,7 +17,7 @@ use gpui::Entity;
 
 const SIZE: (u32, u32) = (1428, 866);
 // Места на образце «Start».
-const NEXT_ROW: (f32, f32) = (120., 453.);
+const NEXT_ROW: (f32, f32) = (120., 481.);
 const NIGHT: (f32, f32) = (509., 69.);
 const CLOCK: (f32, f32) = (723., 69.);
 const ONE: (f32, f32) = (770., 69.);

@@ -120,6 +120,9 @@ pub struct Plan {
     /// «Звать меня: всегда».
     #[serde(default)]
     pub always: bool,
+    /// «Ночью решать самой»: [`crate::engine::Queue::alone`].
+    #[serde(default)]
+    pub alone: bool,
 }
 
 /// Поручение человека очереди.
@@ -131,6 +134,8 @@ pub enum Demand {
     Begin {
         at: Option<Timestamp>,
         parallel: u8,
+        #[serde(default)]
+        alone: bool,
     },
     /// Продолжить очередь и вернуть всё, что застряло.
     Resume {

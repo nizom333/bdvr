@@ -3,8 +3,10 @@
 //!
 //! Порядок — тот же, что у `engine`: место берёт первая по порядку задача, которой ничто не мешает.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +15,7 @@ use crate::finish::Flaw;
 use crate::flow::Land;
 use crate::forest::{Forest, Hold, Target, changing};
 use crate::how::How;
-use crate::kinds::{self, Before, Touched};
+use crate::kinds::{self, Before, Rules, Touched};
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::rate::{self, Level};
 use crate::rules;
@@ -133,6 +135,8 @@ pub struct Given<'a> {
     /// С какого времени очередь стоит.
     pub stood: Option<Timestamp>,
     pub now: Timestamp,
+    /// Пояс, по которому считать часы очереди и человека.
+    pub zone: TimeZone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +189,9 @@ pub struct Need {
     pub stop: Stop,
     pub from: Moment,
     pub to: Moment,
+    /// Остановка выпала на часы без человека: до этого времени он не ответит.
+    #[serde(default)]
+    pub waits: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,8 +220,10 @@ struct Left<'a> {
     back: bool,
     /// Остановка перед началом.
     stop: Option<Stop>,
-    /// Остановки сданной работы, которые ещё впереди.
-    halts: Vec<Before>,
+    /// План перед ней снимает «ночью решать самой».
+    soft: bool,
+    /// Остановки сданной работы, которые ещё впереди, и снимает ли их то же.
+    halts: Vec<(Before, bool)>,
 }
 
 /// Прогноз идущей очереди; `None` — её эпика или группы больше нет.
@@ -293,8 +302,22 @@ impl<'a> Plan<'a> {
         }
     }
 
+    /// Когда человек вернётся, если в `at` его нет.
+    fn away(&self, at: Moment) -> Option<Timestamp> {
+        self.given.how.habits.present.closed_until(at.on(self.given.now), &self.given.zone)
+    }
+
+    /// Снята ли остановка, до которой дойдут в `at`.
+    fn lifted(&self, soft: bool, at: Moment) -> bool {
+        soft && self.given.queue.alone && self.away(at).is_some()
+    }
+
     fn need(&mut self, what: What, stop: Stop, from: Moment, to: Moment) -> Moment {
-        self.out.person.push(Need { what, stop, from, to });
+        let waits = self.away(from);
+        // Без человека ответ начинается с его прихода.
+        let now = self.given.now;
+        let to = waits.map_or(to, |until| Moment::new(until).plus(to.on(now).duration_since(from.on(now)).as_secs()));
+        self.out.person.push(Need { what, stop, from, to, waits });
         self.last = self.last.or_later(to);
         to
     }
@@ -334,15 +357,19 @@ impl<'a> Plan<'a> {
             let (took, rough) = self.took(is);
             let files = changing(&is.description);
             if q.job(id).is_some() {
-                let halts = self.halts(is);
-                if halts.first() == Some(&Before::Check) {
+                let mut halts = self.halts(is);
+                let coded = self.rest(given.spent.get(id).cloned().unwrap_or_default().code, took.code);
+                if halts.first().is_some_and(|&(b, soft)| b == Before::Check && self.lifted(soft, coded)) {
+                    halts.remove(0);
+                }
+                if halts.first().is_some_and(|h| h.0 == Before::Check) {
                     let program = given.spent.get(id).map_or(0, |s| s.program.secs);
                     let coded = self.codes(id, took, rough);
                     let took = Took { code: 0, program: (took.program - program).max(0) };
                     let halts = halts[1..].to_vec();
                     let (waits, stop) = (HashSet::new(), None);
                     let floor = self.person(What::Task(id.into()), Stop::Check, coded, ANSWER);
-                    left.push(Left { id, took, rough, files, waits, floor, back: true, stop, halts });
+                    left.push(Left { id, took, rough, files, waits, floor, back: true, stop, soft: false, halts });
                     continue;
                 }
                 let to = self.going(id, took, rough);
@@ -367,6 +394,7 @@ impl<'a> Plan<'a> {
                 floor: gate,
                 back: false,
                 stop: self.stop(is),
+                soft: self.soft_plan(is),
                 halts: self.halts(is),
             };
             if let Some(p) = parked {
@@ -442,8 +470,19 @@ impl<'a> Plan<'a> {
         }
     }
 
+    /// Что остаётся от «всегда» и правил у задачи при «ночью решать самой».
+    fn eased(&self, is: &Issue) -> (bool, Cow<'a, Rules>) {
+        let how: &'a How = self.given.how;
+        kinds::unattended(is, how.always, &how.rules, None, &Touched::default())
+    }
+
+    fn soft_plan(&self, is: &Issue) -> bool {
+        let (always, rules) = self.eased(is);
+        !kinds::before_code(is, always, &rules, self.given.queue.coded.contains(&is.id))
+    }
+
     /// Где ещё встанет сданная работа задачи. Пройденное второй раз не спросят, пока код тот же.
-    fn halts(&self, is: &Issue) -> Vec<Before> {
+    fn halts(&self, is: &Issue) -> Vec<(Before, bool)> {
         let (q, how) = (self.given.queue, self.given.how);
         let handed = self.given.spent.get(&is.id).is_some_and(|s| s.handed);
         let agreed = q.agreed.get(&is.id).into_iter().flatten();
@@ -455,7 +494,10 @@ impl<'a> Plan<'a> {
             _ => agreed.filter(|_| handed),
         };
         let stops = |b: &Before| kinds::before(*b, is, how.always, &how.rules, None, &Touched::default());
-        Before::ALL.into_iter().filter(|b| passed.is_none_or(|passed| *b > passed)).filter(stops).collect()
+        let (always, rules) = self.eased(is);
+        let soft = |b: Before| !kinds::before(b, is, always, &rules, None, &Touched::default());
+        let ahead = Before::ALL.into_iter().filter(|b| passed.is_none_or(|passed| *b > passed)).filter(stops);
+        ahead.map(|b| (b, soft(b))).collect()
     }
 
     /// Дописывает код идущей задачи и отпускает её место: дальше она ждёт человека.
@@ -495,14 +537,16 @@ impl<'a> Plan<'a> {
 
     /// Когда работа задачи окажется в общей ветке, если в `to` кончатся её проверки. Прошлое не делит время
     /// программы на проверку и приёмку, поэтому оно всё стоит до остановки перед приёмкой.
-    fn landed(&mut self, id: &str, halts: &[Before], to: Moment) -> Moment {
-        let stop = |before: &Before| match before {
-            Before::Check => None,
-            Before::Accept => Some(Stop::Accept),
-            Before::Merge => Some(Stop::Read),
-        };
-        let stops = halts.iter().filter_map(stop);
-        stops.fold(to, |at, stop| self.person(What::Task(id.into()), stop, at, ANSWER))
+    fn landed(&mut self, id: &str, halts: &[(Before, bool)], to: Moment) -> Moment {
+        halts.iter().fold(to, |at, &(before, soft)| {
+            let stop = match before {
+                Before::Check => return at,
+                _ if self.lifted(soft, at) => return at,
+                Before::Accept => Stop::Accept,
+                Before::Merge => Stop::Read,
+            };
+            self.person(What::Task(id.into()), stop, at, ANSWER)
+        })
     }
 
     /// Задача кончится в `to`: кто ждал её или её файлов, раньше не начнёт.
@@ -522,10 +566,25 @@ impl<'a> Plan<'a> {
             let slot = (0..self.slots.len()).min_by_key(|&n| self.slots[n].on(now)).unwrap_or_default();
             let vacant = self.slots[slot];
             // Своё дело человек делает, не занимая места агента.
-            let start = |t: &Left| if t.stop == Some(Stop::Own) { t.floor } else { t.floor.or_later(vacant) };
+            let (how, zone) = (self.given.how, &self.given.zone);
+            let start = |t: &Left| {
+                if t.stop == Some(Stop::Own) {
+                    return t.floor;
+                }
+                let at = t.floor.or_later(vacant);
+                // Вне часов очереди новых задач не берут, а начатое доводят.
+                let shut = how.hours.closed_until(at.on(now), zone).filter(|_| !t.back);
+                shut.map_or(at, |until| at.or_later(Moment::new(until)))
+            };
+            // Как `engine`: пока человека нет и вопросы копят, вперёд идут те, что дойдут до конца без него.
+            let calls = |t: &Left| {
+                let stays = |soft: bool| !(soft && self.given.queue.alone);
+                let stops = t.stop.is_some_and(|stop| stop != Stop::Plan || stays(t.soft));
+                how.habits.holds(start(t).on(now), zone) && (stops || t.halts.iter().any(|h| stays(h.1)))
+            };
             let ready = left.iter().enumerate().filter(|(_, t)| t.waits.is_empty());
-            let Some((next, from)) = ready.min_by_key(|(_, t)| (start(t).on(now), !t.back)).map(|(n, t)| (n, start(t)))
-            else {
+            let first = ready.min_by_key(|(_, t)| (start(t).on(now), !t.back, calls(t)));
+            let Some((next, from)) = first.map(|(n, t)| (n, start(t))) else {
                 return left.is_empty();
             };
             let what = What::Task(left[next].id.into());
@@ -537,6 +596,8 @@ impl<'a> Plan<'a> {
                     self.out.rough = true;
                     self.done(&mut left, task.id, &task.files, to);
                 }
+                // Ночной план не нужен: следующий круг возьмёт задачу без остановки.
+                Some(Stop::Plan) if self.lifted(left[next].soft, from) => {}
                 Some(stop) => {
                     let to = self.person(what, stop, from, ANSWER);
                     left[next].floor = to;
@@ -545,7 +606,10 @@ impl<'a> Plan<'a> {
                         task.floor = task.floor.or_later(to);
                     }
                 }
-                None if left[next].halts.first() == Some(&Before::Check) => {
+                None if left[next].halts.first().is_some_and(|&(b, soft)| {
+                    b == Before::Check && !self.lifted(soft, from.plus(left[next].took.code))
+                }) =>
+                {
                     let mut task = left.remove(next);
                     let coded = from.plus(task.took.code);
                     self.take(None, &what, from, &[(Who::Agent, coded)], task.rough);

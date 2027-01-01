@@ -1,6 +1,7 @@
 //! Начало эпика или группы с прогнозом: когда, по сколько, сколько раз позовут и кнопка «Начать».
 mod banner;
 mod calls;
+mod night;
 mod rows;
 mod shown;
 mod when;
@@ -110,6 +111,7 @@ impl Render for Start {
                 .children(refused.map(alert))
                 .children(idle.map(alert))
                 .child(self.calls(&c, cx))
+                .children(self.night_strip(&c, cx))
                 .children(self.unclear_banner(&c, cx))
                 .children(self.table(&c, self.room, window, cx).map(|table| table.pt(px(5.))))
                 .children(ahead.map(|ahead| ahead.pt(px(8.))))

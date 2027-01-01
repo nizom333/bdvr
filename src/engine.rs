@@ -1,6 +1,7 @@
 //! Движок очереди: по тому, что видно (задачи, сессии, время), решает, что делать дальше.
 //! Ничего не запускает и не читает сам — это делает `driver`, один хозяин очереди.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::AddAssign;
 
@@ -13,7 +14,7 @@ use crate::flaky;
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::hours::Week;
 use crate::journal::{Halt, HaltKind, Pulse};
-use crate::kinds::{self, Kind, Past, Rules};
+use crate::kinds::{self, Kind, Past, Rules, Touched};
 use crate::machine::Strain;
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::plan::{self, Plan};
@@ -450,6 +451,9 @@ pub struct Raise {
 pub struct Queue {
     pub target: Target,
     pub started: Timestamp,
+    /// «Ночью решать самой»: пока человека нет, правила не останавливают ([`kinds::unattended`]). Только этот запуск.
+    #[serde(default)]
+    pub alone: bool,
     /// `None` — очередь идёт.
     #[serde(default)]
     pub pause: Option<Pause>,
@@ -596,6 +600,7 @@ impl Queue {
         Self {
             target,
             started: now,
+            alone: false,
             pause: None,
             jobs: Vec::new(),
             parked: Vec::new(),
@@ -762,6 +767,8 @@ pub struct View<'a> {
     pub unplugged: bool,
     /// Человека нет на месте, а вопросы велено копить до него.
     pub gone: bool,
+    /// Человека нет на месте по `queue.present`.
+    pub absent: bool,
     pub parallel: usize,
     /// `queue.ahead`: сданная задача, пока её проверяют и вливают, места не занимает.
     pub ahead: bool,
@@ -1009,8 +1016,8 @@ impl Engine {
     }
 
     /// Человек меняет срок отложенного запуска.
-    pub fn begin(&mut self, at: Option<Timestamp>) {
-        self.queue.begin = at;
+    pub fn begin(&mut self, at: Option<Timestamp>, alone: bool) {
+        (self.queue.begin, self.queue.alone) = (at, alone);
     }
 
     /// Что стало с полным прогоном в конце набора.
@@ -1467,12 +1474,23 @@ impl Engine {
 
     /// Нужен ли задаче план и согласие с ним, прежде чем писать код.
     fn unplanned(&self, issue: &str, v: &View) -> bool {
-        v.forest.get(issue).is_some_and(|is| self.wants_plan(is))
+        v.forest.get(issue).is_some_and(|is| self.wants_plan(is, v))
             && !self.queue.plans.get(issue).is_some_and(|p| p.agreed)
     }
 
-    fn wants_plan(&self, is: &Issue) -> bool {
-        kinds::before_code(is, self.queue.always, &self.queue.rules, self.queue.coded.contains(&is.id))
+    fn wants_plan(&self, is: &Issue, v: &View) -> bool {
+        let (always, rules) = self.terms_for(is, v);
+        kinds::before_code(is, always, &rules, self.queue.coded.contains(&is.id))
+    }
+
+    /// «Всегда» и правила видов, какими они для задачи сейчас: без человека «решать самой» их снимает.
+    fn terms_for(&self, is: &Issue, v: &View) -> (bool, Cow<'_, Rules>) {
+        let q = &self.queue;
+        if q.alone && v.absent {
+            kinds::unattended(is, q.always, &q.rules, None, &Touched::default())
+        } else {
+            (q.always, Cow::Borrowed(&q.rules))
+        }
     }
 
     /// Остановки по видам задач поменяли.
@@ -1730,7 +1748,7 @@ impl Engine {
         }
         // Задачу сняли с режима: дальше она — обычная новая.
         if p.why.plans() && !is.closed() {
-            if !self.wants_plan(is) {
+            if !self.wants_plan(is, v) {
                 self.queue.stuck.remove(&p.issue);
                 self.queue.plans.remove(&p.issue);
                 self.queue.parked.retain(|x| x.issue != p.issue);
@@ -2354,8 +2372,9 @@ impl Engine {
     fn calls_person(&self, issue: &str, v: &View) -> bool {
         let q = &self.queue;
         let Some(is) = v.forest.get(issue) else { return false };
+        let (always, rules) = self.terms_for(is, v);
         rate::mine(is)
-            || kinds::calls(is, q.always, &q.rules)
+            || kinds::calls(is, always, &rules)
             || v.idle.contains(issue)
             || !q.bare.contains(issue) && unclear(v, issue)
     }

@@ -1,5 +1,6 @@
 //! Ведение очереди: `run`, `resume` и поручения идущей очереди; мир для `engine`.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -475,6 +476,7 @@ fn follow(world: &mut Real, done: &Queue) -> Result<bool> {
     let inside = forest.ids(&target);
     let mut queue = Queue::new(target, Timestamp::now());
     (queue.always, queue.rules) = (how.always, how.rules.clone());
+    queue.alone = plan.as_ref().is_some_and(|plan| plan.alone);
     queue.inherit(world.board.raised()?, world.board.unreviewed()?, &forest);
     queue.dropped = dropped.intersection(&inside).cloned().collect();
     queue.budget = done.budget;
@@ -809,7 +811,13 @@ impl Outside for Hands {
         }
         let begun = board.note::<Option<Level>>(&rate::level_note(issue))?.flatten();
         let touched = if how.rules.idle() { Touched::default() } else { touched()? };
-        Ok(kinds::before(before, &is, how.always, &how.rules, begun, &touched))
+        let away = how.habits.present.closed_until(Timestamp::now(), &TimeZone::system()).is_some();
+        let (always, rules) = if away && board.queue()?.is_some_and(|q| q.alone) {
+            kinds::unattended(&is, how.always, &how.rules, begun, &touched)
+        } else {
+            (how.always, Cow::Borrowed(&how.rules))
+        };
+        Ok(kinds::before(before, &is, always, &rules, begun, &touched))
     }
 
     fn neighbours(&self, issue: &str) -> Result<Vec<String>> {
@@ -3256,7 +3264,7 @@ pub(crate) fn start(
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);
     if let Some(plan) = plan {
-        queue.begin = plan.at.or(woken);
+        (queue.begin, queue.alone) = (plan.at.or(woken), plan.alone);
         world.board.set_plan(None)?;
         if let Some(at) = plan.at.filter(|at| *at > Timestamp::now()) {
             world.say(None, &words::begins(at));

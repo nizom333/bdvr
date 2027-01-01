@@ -22,7 +22,7 @@ use crate::forecast::Forecast;
 use crate::forest::{Forest, GROUP_PREFIX, Target};
 use crate::how::How;
 use crate::journal::{Journal, Spend};
-use crate::kinds::{self, Before, Touched};
+use crate::kinds::{self, Before, Kind, Touched};
 use crate::list::{self, Known, Line, Mark};
 use crate::model::Issue;
 use crate::pace::Span;
@@ -328,6 +328,11 @@ pub struct Card {
     pub stop: bool,
     pub mode: Mode,
     pub own: bool,
+    /// Виды, по чьим правилам задача идёт; у задачи со своим режимом их нет.
+    #[serde(default)]
+    pub kinds: Vec<Kind>,
+    #[serde(default)]
+    pub own_kinds: Vec<String>,
     /// Очередь за задачу уже бралась: модель и усилие больше не выбирают.
     pub started: bool,
     /// С чем пойдёт сессия: выбранное задаче или по настройкам.
@@ -859,6 +864,7 @@ impl View {
                 parallel: how.parallel,
                 accept: how.accepts(),
                 always: how.always,
+                alone: q.alone,
             }),
             planned: shot.plan.clone(),
             troubles: shot.troubles.values().map(|why| line(why)).collect(),
@@ -891,7 +897,11 @@ impl View {
             let taken =
                 queue.is_some_and(|q| q.job(id).is_some() || q.parked(id).is_some() || q.done.iter().any(|d| d == id));
             let events = shot.events.iter().rev().filter(|e| e.issue.as_deref() == Some(id)).take(CARD_EVENTS);
+            let how = shot.how.as_ref().unwrap_or(&shot.settled);
+            let (kinds, own_kinds) = is.map(|is| how.rules.ruling(is, None, &Touched::default())).unwrap_or_default();
             Card {
+                kinds,
+                own_kinds,
                 id: row.id.clone(),
                 number: row.number.clone(),
                 title: row.title.clone(),

@@ -4423,7 +4423,14 @@ fn a_planned_start_is_taken_by_the_leader_or_by_the_next_run() {
     s.file("tasks.json", tasks);
     let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
     let at = Timestamp::now() + Duration::from_secs(3600);
-    let plan = Plan { target: Target::Group("search".into()), at: Some(at), parallel: 2, accept: false, always: false };
+    let plan = Plan {
+        target: Target::Group("search".into()),
+        at: Some(at),
+        parallel: 2,
+        accept: false,
+        always: false,
+        alone: false,
+    };
     board.set_plan(Some(&plan)).unwrap();
 
     let out = s.run(&["run", "--group", "rel"]);

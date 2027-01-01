@@ -337,7 +337,9 @@ fn main() -> Result<()> {
         let session = screen.session.clone();
         let form = screen.create.clone();
         let tour = screen.tour.clone();
-        let mut desk = Desk::open(screen, args.dark, extent)?;
+        let (dark, at) = (screen.dark, screen.at);
+        let picked = picked.or_else(|| screen.picked.clone());
+        let mut desk = Desk::open(screen, args.dark || dark, extent)?;
         if let Some(form) = form {
             desk.new_task(&form)?;
         }
@@ -350,6 +352,17 @@ fn main() -> Result<()> {
                 })
             });
             desk.settle()?;
+            // Время выбирают после первого ответа «Начать»: он ставит своё.
+            if at.is_some() {
+                let state = desk.shared()?.state;
+                desk.update(|cx| {
+                    state.update(cx, |state, cx| {
+                        state.choose_at(at);
+                        cx.notify();
+                    })
+                });
+                desk.settle()?;
+            }
         }
         if let Some(id) = picked {
             let state = desk.shared()?.state;
@@ -403,9 +416,9 @@ fn main() -> Result<()> {
         }
         let ours = desk.picture()?;
         // Образец снят в одном виде: с другой темой или размером сравнивать нечего.
-        if args.dark || extent != own {
-            let file =
-                out.join(format!("{name}-{}x{}{}.png", extent.0, extent.1, if args.dark { "-dark" } else { "" }));
+        if (args.dark && !dark) || extent != own {
+            let suffix = if args.dark || dark { "-dark" } else { "" };
+            let file = out.join(format!("{name}-{}x{}{suffix}.png", extent.0, extent.1));
             ours.save(&file)?;
             println!("{name}: образца для такого вида нет, только наш снимок: {}", file.display());
             continue;

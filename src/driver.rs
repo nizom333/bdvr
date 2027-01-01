@@ -873,9 +873,9 @@ impl Eyes {
                     world.say(None, "очередь идёт дальше");
                 }
                 Demand::Stop => return Ok(true),
-                Demand::Begin { at, parallel } => {
+                Demand::Begin { at, parallel, alone } => {
                     opt.parallel = parallel.into();
-                    engine.begin(at);
+                    engine.begin(at, alone);
                     self.told_to_go = true;
                     world.say(None, &at.map_or_else(|| "начинаю сейчас".to_owned(), words::begins));
                 }
@@ -1959,6 +1959,7 @@ impl Eyes {
             zone: world.zone(),
             unplugged: self.unplugged,
             gone: world.habits().holds(world.now(), &world.zone()),
+            absent: world.habits().present.closed_until(world.now(), &world.zone()).is_some(),
             parallel: opt.parallel,
             ahead: opt.ahead,
             ask: opt.ask,

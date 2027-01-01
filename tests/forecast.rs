@@ -12,6 +12,7 @@ use bdvr::kinds::{Before, Kind, Rule};
 use bdvr::rate::Level;
 use bdvr::spans::Stage;
 use bdvr::view::{Clock, State, Step, StepName, Who};
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
@@ -119,6 +120,7 @@ impl World {
             places: 0,
             stood: self.stood,
             now: t(now),
+            zone: TimeZone::UTC,
         };
         forecast::of(&given).unwrap()
     }
@@ -405,4 +407,72 @@ fn a_started_task_stops_where_it_has_not_been_yet() {
     world.spent.insert("e.1".into(), Spent { handed: true, ..Spent::default() });
     let stops = person(&world.at(NOW), NOW).into_iter().map(|(_, stop, ..)| stop).collect::<Vec<_>>();
     assert_eq!(stops, [Stop::Answer, Stop::Accept]);
+}
+
+/// Человек на месте с 08 до 23 часов; часы прогноза в тестах — UTC, минута 0 — это 09:00.
+fn nights(mut world: World) -> World {
+    world.how.habits.present = "8-23".parse().unwrap();
+    world
+}
+
+fn risk_rule(world: &mut World, kind: Kind) {
+    world.how.rules.set(kind, Rule { merge: true, ..Rule::default() });
+}
+
+#[test]
+fn a_stop_at_night_waits_for_the_morning_and_deciding_alone_lifts_it() {
+    let tasks = [task("e.1", MEDIUM, &[], "")];
+    let mut world = nights(World::new(1, &tasks));
+    risk_rule(&mut world, Kind::Medium);
+    // 23:30: код 10 минут и проверки 2, остановка в 23:42, ответ — после 08:00.
+    let night = 14 * 60 + 30;
+    world.queue.begin = Some(t(night));
+
+    let waits = world.at(NOW);
+    let read = waits.person.iter().find(|n| n.stop == Stop::Read).unwrap();
+    assert_eq!(
+        (minute(read.from, NOW), minute(read.to, NOW), read.waits),
+        (night + 12, 23 * 60 + 10, Some(t(23 * 60)))
+    );
+
+    world.queue.alone = true;
+    let alone = world.at(NOW);
+    assert_eq!(person(&alone, NOW), []);
+    assert!(alone.end.unwrap().on(t(NOW)) < waits.end.unwrap().on(t(NOW)));
+
+    // Днём та же остановка стоит и при «решать самой».
+    world.queue.begin = None;
+    assert_eq!(world.at(NOW).person.len(), 1);
+}
+
+#[test]
+fn deciding_alone_keeps_the_stops_of_money_database_and_the_tasks_own_mode() {
+    let night = 14 * 60 + 30;
+    let cases = [
+        task("e.1", &["complexity:medium", "risk:high"], &[], ""),
+        task("e.1", MEDIUM, &[], "db/migrations/1.sql"),
+        task("e.1", &["complexity:medium", "stop:merge"], &[], ""),
+    ];
+    for one in cases {
+        let mut world = nights(World::new(1, std::slice::from_ref(&one)));
+        risk_rule(&mut world, Kind::Medium);
+        (world.queue.begin, world.queue.alone) = (Some(t(night)), true);
+
+        let f = world.at(NOW);
+
+        let read = f.person.iter().filter(|n| n.what == What::Task("e.1".into()));
+        assert_eq!(read.map(|n| n.stop).collect::<Vec<_>>(), [Stop::Read], "{one}");
+    }
+}
+
+#[test]
+fn a_new_task_is_not_taken_outside_the_queue_hours() {
+    let tasks = [task("e.1", MEDIUM, &[], "")];
+    let mut world = World::new(1, &tasks);
+    // Минута 30 — 09:30, очередь берёт задачи с 10 часов.
+    world.how.hours = "10-23".parse().unwrap();
+
+    let f = world.at(NOW);
+
+    assert_eq!(places(&f, NOW)[0][0], agent("e.1", 60, 70));
 }

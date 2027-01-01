@@ -269,3 +269,12 @@ fn an_answer_of_another_version_means_to_wait() {
     };
     assert_eq!((read("now"), read("15"), read("wait"), read("ask-twice")), (Some(0), Some(15), None, None));
 }
+
+#[test]
+fn the_card_names_the_kinds_that_have_a_rule_even_without_stops_but_not_over_the_tasks_own_mode() {
+    let rules = rules(&[(Kind::Hard, Rule::default()), (Kind::Money, CODE)]);
+    let ruling = |sign: Value| rules.ruling(&task(sign), None, &Touched::default()).0;
+    assert_eq!(ruling(json!({"labels": ["complexity:hard", "risk:high"]})), [Kind::Hard, Kind::Money]);
+    assert_eq!(ruling(json!({"labels": ["complexity:simple"]})), []);
+    assert_eq!(ruling(json!({"labels": ["complexity:hard", "stop:merge"]})), []);
+}

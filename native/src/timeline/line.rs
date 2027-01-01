@@ -42,9 +42,9 @@ impl Line {
         self.titles = Rc::new(view.queue.iter().map(|r| (r.id.clone(), r.title.clone())).collect());
     }
 
-    /// Левый край — ровно `from`, без получаса прошлого перед ним.
+    /// Левый край — ровно `from`, без получаса прошлого перед ним; правый — конец всего: ночь длиннее обычного окна.
     pub fn starting(&mut self, from: i64) {
-        self.goal = Some((from as f64, self.home().1));
+        self.goal = Some((from as f64, self.model.whole.1 as f64));
         self.seen = self.goal;
     }
 

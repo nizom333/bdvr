@@ -5,7 +5,7 @@ use bdvr::check::Fix;
 use bdvr::compose::{Draft, Part, Proposal};
 use bdvr::forecast::Forecast;
 use bdvr::forest::Target;
-use bdvr::view::{Start, View};
+use bdvr::view::{Start, Variant, View};
 use bdvr_desk::act::{Act, Refusal};
 use bdvr_desk::{create, fixes};
 use gpui::{AppContext, Context};
@@ -75,6 +75,8 @@ pub struct Starting {
     at: Option<Timestamp>,
     /// По сколько задач и когда звать; `None` — первый прогноз ещё не пришёл.
     how: Option<(u8, Call)>,
+    /// «Ночью решать самой»: только этот запуск.
+    alone: bool,
     start: Option<Start>,
     /// Будущая очередь с прогнозом выбранного.
     view: Option<View>,
@@ -118,19 +120,49 @@ impl Starting {
         self.how.map_or(Call::Important, |how| how.1)
     }
 
+    pub fn alone(&self) -> bool {
+        self.alone
+    }
+
     /// Прогноз при выбранном числе задач сразу и таком «Звать меня».
     pub fn forecast(&self, level: Call) -> Option<&Forecast> {
+        self.variant(level, self.alone).or_else(|| self.variant(level, false))
+    }
+
+    fn variant(&self, level: Call, alone: bool) -> Option<&Forecast> {
         let variants = &self.start.as_ref()?.variants;
-        let found =
-            variants.iter().find(|v| v.parallel == self.parallel() && Call::from_flags(v.accept, v.always) == level)?;
-        found.forecast.as_ref()
+        let mine = |v: &&Variant| {
+            v.parallel == self.parallel() && Call::from_flags(v.accept, v.always) == level && v.alone == alone
+        };
+        variants.iter().find(mine)?.forecast.as_ref()
+    }
+
+    /// Остановки на часы без человека при выбранном: сколько их и до какого времени ждёт первая.
+    fn nights(&self, alone: bool) -> (usize, Option<Timestamp>) {
+        let needs = self.variant(self.level(), alone).into_iter().flat_map(|f| &f.person);
+        let waits: Vec<_> = needs.filter_map(|need| need.waits).collect();
+        (waits.len(), waits.first().copied())
+    }
+
+    /// Что сказать о ночи: сколько остановок останется, до какого времени они ждут и есть ли что снять кнопкой.
+    /// `None` — ночью никого не ждут.
+    pub fn night(&self) -> Option<(usize, Option<Timestamp>, bool)> {
+        let (all, until) = self.nights(false);
+        if all == 0 {
+            return None;
+        }
+        let (left, later) = if self.variant(self.level(), true).is_some() { self.nights(true) } else { (all, until) };
+        Some(if self.alone { (left, later, true) } else { (all, until, left < all) })
     }
 
     /// Ровно это уже назначено.
     pub fn planned(&self) -> bool {
         let plan = self.start.as_ref().and_then(|s| s.plan.as_ref());
         plan.is_some_and(|p| {
-            p.at == self.at && p.parallel == self.parallel() && Call::from_flags(p.accept, p.always) == self.level()
+            p.at == self.at
+                && p.parallel == self.parallel()
+                && Call::from_flags(p.accept, p.always) == self.level()
+                && p.alone == self.alone
         })
     }
 
@@ -235,6 +267,7 @@ impl State {
             let level = plan
                 .map_or_else(|| Call::from_flags(start.accept, start.always), |p| Call::from_flags(p.accept, p.always));
             (self.starting.at, self.starting.how) = (plan.and_then(|p| p.at), Some((parallel, level)));
+            self.starting.alone = plan.is_some_and(|p| p.alone);
             picked = start.unclear.first().cloned().or_else(|| start.view.queue.first().map(|r| r.id.clone()));
         }
         self.starting.gone = start.is_none();
@@ -267,6 +300,12 @@ impl State {
         self.compose();
     }
 
+    pub fn decide_alone(&mut self, alone: bool) {
+        self.starting.alone = alone;
+        self.starting.refused = None;
+        self.compose();
+    }
+
     /// Главная кнопка: назначенное отменяет, остальное начинает.
     pub fn begin(&mut self, cx: &mut Context<Self>) {
         let Some(target) = self.starting.target.clone() else { return };
@@ -274,11 +313,12 @@ impl State {
             return;
         }
         let (at, parallel, level) = (self.starting.at, self.starting.parallel(), self.starting.level());
+        let alone = self.starting.alone;
         let act = match self.starting.planned() {
             true => Act::Unstart { target },
             false => {
                 let (accept, always) = (level == Call::Trouble, level == Call::Always);
-                Act::Start { target, at, parallel, accept, always }
+                Act::Start { target, at, parallel, accept, always, alone }
             }
         };
         self.order_start(act, cx);
@@ -293,7 +333,7 @@ impl State {
     ) -> bool {
         let Some(target) = self.nearest() else { return false };
         let (accept, always) = (level == Call::Trouble, level == Call::Always);
-        let act = Act::Start { target, at: None, parallel: 1, accept, always };
+        let act = Act::Start { target, at: None, parallel: 1, accept, always, alone: false };
         self.perform(act, cx, move |_, refusal, cx| then(refusal, cx))
     }
 

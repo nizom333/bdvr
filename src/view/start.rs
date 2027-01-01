@@ -11,6 +11,7 @@ use crate::board::Plan;
 use crate::engine::Queue;
 use crate::forecast::Forecast;
 use crate::forest::Target;
+use crate::hours::Week;
 use crate::rate;
 use crate::screen::Shot;
 use crate::words;
@@ -35,6 +36,9 @@ pub struct Start {
     pub accept: bool,
     /// «Звать меня: всегда».
     pub always: bool,
+    /// «Ночью решать самой» у назначенного запуска.
+    #[serde(default)]
+    pub alone: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -42,6 +46,9 @@ pub struct Variant {
     pub parallel: u8,
     pub accept: bool,
     pub always: bool,
+    /// «Ночью решать самой». Без часов человека таких вариантов нет: ночи у прогноза нет.
+    #[serde(default)]
+    pub alone: bool,
     pub forecast: Option<Forecast>,
 }
 
@@ -82,6 +89,8 @@ pub fn start(shot: &mut Shot, target: &Target, at: Option<Timestamp>, now: Times
     let parallel = plan.as_ref().map_or(how.parallel, |p| p.parallel).clamp(1, 3);
     let accept = plan.as_ref().map_or_else(|| how.accepts(), |p| p.accept);
     let always = plan.as_ref().map_or(how.always, |p| p.always);
+    let alone = plan.as_ref().is_some_and(|p| p.alone);
+    let nights: &[bool] = if how.habits.present == Week::ALWAYS { &[false] } else { &[false, true] };
     (how.branch, how.ask) = (None, false);
 
     let mut queue = Queue::new(target.clone(), now);
@@ -94,13 +103,19 @@ pub fn start(shot: &mut Shot, target: &Target, at: Option<Timestamp>, now: Times
     let mut shown = None;
     for n in 1..=3 {
         for (called, every) in [(true, false), (false, false), (false, true)] {
-            let mut how = how.clone();
-            (how.parallel, how.called, how.accept_changes, how.always) = (n, Some(called), called, every);
-            shot.how = Some(how);
-            let mut view = View::of(shot, now);
-            variants.push(Variant { parallel: n, accept: called, always: every, forecast: view.forecast.take() });
-            if (n, called, every) == (parallel, accept && !always, always) {
-                shown = Some(view);
+            for &night in nights {
+                let mut how = how.clone();
+                (how.parallel, how.called, how.accept_changes, how.always) = (n, Some(called), called, every);
+                shot.how = Some(how);
+                if let Some(queue) = shot.queue.as_mut() {
+                    queue.alone = night;
+                }
+                let mut view = View::of(shot, now);
+                let forecast = view.forecast.take();
+                variants.push(Variant { parallel: n, accept: called, always: every, alone: night, forecast });
+                if (n, called, every, night) == (parallel, accept && !always, always, false) {
+                    shown = Some(view);
+                }
             }
         }
     }
@@ -114,5 +129,5 @@ pub fn start(shot: &mut Shot, target: &Target, at: Option<Timestamp>, now: Times
     let forest = shot.forest.as_ref()?;
     let unclear = view.queue.iter().filter(|r| r.step != Some(4) && forest.get(&r.id).is_some_and(rate::unspecified));
     let unclear = unclear.map(|r| r.id.clone()).collect();
-    Some(Start { view, variants, after, unclear, led, plan, command, parallel, accept, always })
+    Some(Start { view, variants, after, unclear, led, plan, command, parallel, accept, always, alone })
 }

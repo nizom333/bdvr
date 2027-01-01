@@ -56,6 +56,9 @@ pub enum Act {
         accept: bool,
         #[serde(default)]
         always: bool,
+        /// «Ночью решать самой»: только этот запуск.
+        #[serde(default)]
+        alone: bool,
     },
     /// Отменить назначенный запуск.
     Unstart {
@@ -332,7 +335,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Read { key } => return diff::mark_read(&board, key.clone()),
         Act::Land { issue, tip, since } => return land(home, project, &board, issue, tip, *since),
         Act::Return { issue, tip, text } => return send_back(home, project, &board, issue, tip, text),
-        Act::Start { target, at, parallel, accept, always } => {
+        Act::Start { target, at, parallel, accept, always, alone } => {
             return start(
                 home,
                 project,
@@ -343,6 +346,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
                     parallel: (*parallel).clamp(1, 3),
                     accept: *accept && !*always,
                     always: *always,
+                    alone: *alone,
                 },
             );
         }
@@ -682,7 +686,7 @@ fn start(home: &Path, project: &Path, board: &Board, plan: Plan) -> Result<()> {
     how::call(board, &files, plan.accept, plan.always)?;
     if let Some(_led) = Board::hold(board.dir()) {
         queue.always = plan.always;
-        queue.begin = plan.at;
+        (queue.begin, queue.alone) = (plan.at, plan.alone);
         if let Some(mut how) = board.note::<How>(how::KEY)? {
             how.parallel = plan.parallel;
             board.put(how::KEY, &how)?;
@@ -691,7 +695,7 @@ fn start(home: &Path, project: &Path, board: &Board, plan: Plan) -> Result<()> {
     }
     // Идущая держит «Звать меня» в памяти: запись на доске до неё не доходит.
     board.demand(&Demand::Call { accept: plan.accept && !plan.always, always: plan.always })?;
-    Ok(board.demand(&Demand::Begin { at: plan.at, parallel: plan.parallel })?)
+    Ok(board.demand(&Demand::Begin { at: plan.at, parallel: plan.parallel, alone: plan.alone })?)
 }
 
 fn unstart(board: &Board, target: &Target) -> Result<()> {
@@ -809,7 +813,8 @@ mod tests {
         let target = Target::Group("search".into());
         let mut queue = Queue::new(target.clone(), Timestamp::now());
         queue.begin = Some(Timestamp::now() + std::time::Duration::from_secs(3600));
-        let start = || Act::Start { target: target.clone(), at: None, parallel: 2, accept: false, always: true };
+        let start =
+            || Act::Start { target: target.clone(), at: None, parallel: 2, accept: false, always: true, alone: false };
 
         board.save(&queue).expect("очередь");
         perform(&home, &project, start()).expect("начать без ведущего");
@@ -826,13 +831,20 @@ mod tests {
     fn starting_another_target_plans_it_and_never_makes_a_second_queue() {
         let (home, project, board) = stand("start");
         let target = Target::Group("search".into());
-        let start = |at, parallel| Act::Start { target: target.clone(), at, parallel, accept: false, always: false };
+        let start = |at, parallel| Act::Start {
+            target: target.clone(),
+            at,
+            parallel,
+            accept: false,
+            always: false,
+            alone: false,
+        };
         let at = Timestamp::now() + std::time::Duration::from_secs(3600);
 
         perform(&home, &project, start(Some(at), 2)).expect("назначить");
         perform(&home, &project, start(None, 7)).expect("передумать");
 
-        let plan = Plan { target: target.clone(), at: None, parallel: 3, accept: false, always: false };
+        let plan = Plan { target: target.clone(), at: None, parallel: 3, accept: false, always: false, alone: false };
         assert_eq!(board.plan().expect("назначение"), Some(plan));
         assert_eq!(board.queue().expect("очередь").map(|q| q.target), Some(Target::Project), "прежняя на месте");
         assert_eq!(demands(&board), []);
@@ -849,7 +861,7 @@ mod tests {
         let led = lead(&board);
         perform(&home, &project, start(None, 2)).expect("начать сейчас");
         let call = Demand::Call { accept: false, always: false };
-        assert_eq!(demands(&board), [call, Demand::Begin { at: None, parallel: 2 }]);
+        assert_eq!(demands(&board), [call, Demand::Begin { at: None, parallel: 2, alone: false }]);
         drop(led);
         assert_eq!(board.plan().expect("назначение"), None);
     }

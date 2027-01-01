@@ -118,11 +118,19 @@ fn own_kind(item: &Json) -> Option<Own> {
 /// Правила видов из файлов: что назвал человек и поверх — проект. `chosen` — выбор человека на доске, он
 /// вместо его файла. Второе — остановки человека, которые проект хотел снять, словами.
 pub fn rules(layers: &[Layer], chosen: Option<&Rules>) -> (Rules, Vec<String>) {
-    let of = |origin| layers.iter().find(|l| l.origin == origin).map(Layer::rules).unwrap_or_default();
-    let person = chosen.cloned().unwrap_or_else(|| of(Origin::Person));
-    let project = of(Origin::Project);
-    let kept = person.kept(&project).into_iter().map(|(name, left)| words::stops_kept(&name, left));
-    (person.with(&project), kept.collect())
+    rules_over(layers, chosen, &rules_of(layers, Origin::Project))
+}
+
+/// Что о видах сказал один файл.
+pub fn rules_of(layers: &[Layer], origin: Origin) -> Rules {
+    layers.iter().find(|l| l.origin == origin).map(Layer::rules).unwrap_or_default()
+}
+
+/// `rules`, когда правила проекта известны не из файла.
+pub fn rules_over(layers: &[Layer], chosen: Option<&Rules>, project: &Rules) -> (Rules, Vec<String>) {
+    let person = chosen.cloned().unwrap_or_else(|| rules_of(layers, Origin::Person));
+    let kept = person.kept(project).into_iter().map(|(name, left)| words::stops_kept(&name, left));
+    (person.with(project), kept.collect())
 }
 
 /// Аккаунт Claude Code: имя и его папка настроек.

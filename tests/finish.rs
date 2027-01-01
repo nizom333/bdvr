@@ -639,6 +639,24 @@ fn a_rule_of_a_kind_holds_the_merge_by_the_files_the_task_really_changed() {
     }
 }
 
+/// Без общей ветки судят от начала работы, а начала нет — по всему, что в репозитории.
+#[test]
+fn a_rule_of_a_kind_holds_work_without_a_shared_branch() {
+    let (p, _) = early("true");
+    let mut rules = kinds::Rules::default();
+    rules.set(kinds::Kind::Database, kinds::Rule { code: false, merge: true });
+    p.kinds.replace(Some(rules));
+    let job = Finish { work: None, ..p.job(&[], Gate::default()) };
+    finish::anew(&job.logs, Some(&p.main())).unwrap();
+    p.commit(&p.main(), &[("db/migrations/1.sql", "1\n")]);
+    assert!(matches!(job.run(None, &p), Err(Flaw::Held { .. })));
+
+    finish::anew(&job.logs, Some(&p.main())).unwrap();
+    p.commit(&p.main(), &[("b.txt", "1\n")]);
+    finish::anew(&job.logs, None).unwrap();
+    assert!(matches!(job.run(None, &p), Err(Flaw::Held { .. })), "начало неизвестно");
+}
+
 /// Пока человек читал, общая ветка ушла вперёд: очередь вливает её в задачу, и коммит уже другой.
 #[test]
 fn consent_to_merge_outlives_what_others_brought_but_not_a_new_edit_of_the_task() {

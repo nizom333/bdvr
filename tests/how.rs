@@ -359,10 +359,13 @@ fn rules_chosen_on_the_board_replace_the_file_of_the_person_but_not_of_the_proje
     let chosen = Rules::default();
     assert_eq!(of(&how::call_rules(&board, &files, Some(chosen)).unwrap()), ["none", "code"]);
     let mut how = board.note::<How>(how::KEY).unwrap().unwrap();
-    // Переживает `resume`, а правка файла проекта доходит.
-    how.revise(None, &files);
+    // Переживает `resume`, а правка файла проекта доходит — но не из чужой ветки.
+    how.rerule(&files, None);
     assert_eq!(of(&how.rules), ["none", "code"]);
-    let said = how.revise(None, &files[1..]);
+    let said = how.rerule(&files[1..], Some("other"));
+    assert_eq!(of(&how.rules), ["none", "code"]);
+    assert!(said.len() == 1 && said[0].contains("не та ветка"), "{said:?}");
+    let said = how.rerule(&files[1..], None);
     assert_eq!(of(&how.rules), ["none", "none"]);
     assert_eq!(said, ["настройка stops.bug: было code, стало none"]);
 

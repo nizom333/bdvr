@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -448,14 +449,7 @@ impl Finish {
         let Some(work) = &self.work else {
             let accepted = self.accept(&self.project, None, out)?;
             let head = places::git(&self.project, &["rev-parse", "HEAD"]).join("");
-            let touched = || match fs::read_to_string(self.logs.join(FROM)) {
-                // В папке без git начала нет: судить можно только по самой задаче.
-                Ok(from) if !from.trim().is_empty() => {
-                    Work::at(&self.project).shape(&Tips { into: from.trim().to_owned(), task: head.clone() })
-                }
-                _ => Ok(Touched::default()),
-            };
-            self.hold(&head, &|seen| self.only_others(seen, &head, out), &touched, out)?;
+            self.hold(&head, &|seen| self.only_others(seen, &head, out), &|| self.touched_alone(&head), out)?;
             self.record_alone();
             self.sum_up(&summary(None, accepted));
             return Ok(out.close(&self.issue)?);
@@ -764,6 +758,22 @@ impl Finish {
         let range = format!("{from}..HEAD");
         let files = work::largest(&git(&["diff", "-z", "-M", "--numstat", &range])).ok();
         record(&self.logs, files, Some(git(&["log", "--oneline", "--no-decorate", "--no-merges", &range])));
+    }
+
+    /// Что задача изменила без общей ветки; `head` пуст в папке без git — там судят только по самой задаче.
+    fn touched_alone(&self, head: &str) -> Result<Touched> {
+        if head.is_empty() {
+            return Ok(Touched::default());
+        }
+        match fs::read_to_string(self.logs.join(FROM)) {
+            Ok(from) => Work::at(&self.project).shape(&Tips { into: from.trim().to_owned(), task: head.to_owned() }),
+            // Репозиторий начинался пустым: всё в нём — работа очереди.
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let args = ["-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only", head];
+                Ok(Touched { paths: places::git(&self.project, &args), checks: false })
+            }
+            Err(e) => Err(e).context("не прочитать, с чего начата работа"),
+        }
     }
 
     fn sum_up(&self, text: &str) {

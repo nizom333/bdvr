@@ -118,7 +118,7 @@ pub const NOT_KINDS: &str = "kinds — не список";
 
 pub fn bad_kind(item: &str) -> String {
     format!(
-        "kinds: запись {item} пропущена. Нужны name (не повтор), label или path (что-то одно; путь от корня проекта) и stops — {}",
+        "kinds: запись {item}: нужны name (не повтор), label или path (что-то одно; путь от корня проекта) и stops — {}",
         allowed(Setting::Stops)
     )
 }
@@ -158,6 +158,8 @@ pub fn own_kind(own: &Own) -> String {
 pub const OWN_KINDS: &str = "Свои виды задач";
 
 pub const RULES_CHOSEN: &str = "вы поменяли, где звать вас по видам задач";
+
+pub const RULES_KEPT: &str = "в папке проекта открыта не та ветка, с которой начата очередь: остановки, которые файл проекта ставил раньше, остаются";
 
 pub const KINDS_CHANGED: &str = "свои виды задач и их остановки взяты из настроек заново";
 

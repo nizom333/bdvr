@@ -76,6 +76,9 @@ pub struct How {
     /// Правила, которые человек выбрал для этого проекта на доске: вместо его файла (`call_rules`).
     #[serde(default)]
     pub chosen_rules: Option<Rules>,
+    /// Что из `rules` сказал файл проекта: его правила в чужой ветке могут быть другими (`rerule`).
+    #[serde(default)]
+    pub project_rules: Rules,
     /// `queue.land_groups`. Со значением запуска: `resume` ветку посреди работы не перенаправляет.
     #[serde(default)]
     pub land_groups: bool,
@@ -222,9 +225,13 @@ pub const RULES: &str = "call rules";
 /// правила: остановки файла проекта остаются. Идущей очереди их передают поручением `Demand::Rules`.
 pub fn call_rules(board: &Board, files: &[Layer], chosen: Option<Rules>) -> Result<Rules> {
     board.put(RULES, &chosen)?;
-    let (rules, kept) = settings::rules(files, chosen.as_ref());
-    if let Some(mut how) = board.note::<How>(KEY)? {
-        (how.chosen_rules, how.rules) = (chosen, rules.clone());
+    let how = board.note::<How>(KEY)?;
+    // Какая ветка открыта, здесь не видно: снимает остановки проекта только `resume`.
+    let project = settings::rules_of(files, Origin::Project);
+    let project = how.as_ref().map_or(project.clone(), |how| how.project_rules.with(&project));
+    let (rules, kept) = settings::rules_over(files, chosen.as_ref(), &project);
+    if let Some(mut how) = how {
+        (how.chosen_rules, how.rules, how.project_rules) = (chosen, rules.clone(), project);
         board.put(KEY, &how)?;
     }
     board.tell(Timestamp::now(), None, words::RULES_CHOSEN)?;
@@ -295,7 +302,7 @@ impl How {
             .ok()
             .and_then(|e| settings::written(std::slice::from_ref(&flags), Origin::Flag, e))
             .and_then(|v| v.int());
-        let stops = settings::rules(&files, None).0;
+        let (stops, project_rules) = (settings::rules(&files, None).0, settings::rules_of(&files, Origin::Project));
         let layers: Vec<Layer> = std::iter::once(flags).chain(files).collect();
         let number = |key, otherwise| value(key, &layers).int().unwrap_or(otherwise);
         let text = |key| value(key, &layers).text().map(str::to_owned);
@@ -322,6 +329,7 @@ impl How {
             },
             review: rules(&layers),
             rules: stops,
+            project_rules,
             base: text("queue.base"),
             flow,
             pace: value("queue.pace", &layers).on(),
@@ -362,8 +370,32 @@ impl How {
     /// с выбранного: о спорящих с файлом человека говорит `config::applied`.
     pub fn settle_rules(&mut self, files: &[Layer]) -> Vec<String> {
         let (rules, kept) = settings::rules(files, self.chosen_rules.as_ref());
-        self.rules = rules;
+        (self.rules, self.project_rules) = (rules, settings::rules_of(files, Origin::Project));
         if self.chosen_rules.is_some() { kept } else { Vec::new() }
+    }
+
+    /// Правила по видам при `resume`; `open` — как у `reflow`: из чужой ветки файл проекта остановки только добавляет.
+    pub fn rerule(&mut self, files: &[Layer], open: Option<&str>) -> Vec<String> {
+        let mut said = Vec::new();
+        let (was, before) = (self.rules.clone(), self.project_rules.clone());
+        said.extend(self.settle_rules(files));
+        let both = before.with(&self.project_rules);
+        if self.open.as_deref() != open && both != self.project_rules {
+            self.rules = settings::rules_over(files, self.chosen_rules.as_ref(), &both).0;
+            self.project_rules = both;
+            said.push(words::RULES_KEPT.to_owned());
+        }
+        for kind in Kind::ALL {
+            let [was, now] = [&was, &self.rules].map(|r| r.get(kind).unwrap_or_default());
+            if was != now {
+                let text = |rule: Rule| Value::Text(rule.text().into());
+                said.push(words::changed(kind.key(), &text(was), &text(now)));
+            }
+        }
+        if was.own != self.rules.own {
+            said.push(words::KINDS_CHANGED.to_owned());
+        }
+        said
     }
 
     /// Принимает ли очередь убранные тесты и скиллы сама: только то, что потом увидит ревью всей работы.
@@ -384,8 +416,8 @@ impl How {
 
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
     /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
-    /// `queue.fixes`, `queue.silence`, `queue.stronger`, `stops.*` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок иначе
-    /// не исправить. Отдаёт строки о том, что изменилось. Порядок веток меняет `reflow`.
+    /// `queue.fixes`, `queue.silence`, `queue.stronger` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок иначе
+    /// не исправить. Отдаёт строки о том, что изменилось. Порядок веток меняет `reflow`, правила видов — `rerule`.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
         // Флага у команды нет: берётся нынешняя.
         self.call_command = value("queue.call_command", files).text().map(str::to_owned);
@@ -437,18 +469,6 @@ impl How {
         }
         if self.week_limit != was_limit {
             said.push(words::changed("queue.week_limit", &Value::Int(was_limit), &Value::Int(self.week_limit)));
-        }
-        let was = self.rules.clone();
-        said.extend(self.settle_rules(files));
-        for kind in Kind::ALL {
-            let [was, now] = [&was, &self.rules].map(|r| r.get(kind).unwrap_or_default());
-            if was != now {
-                let text = |rule: Rule| Value::Text(rule.text().into());
-                said.push(words::changed(kind.key(), &text(was), &text(now)));
-            }
-        }
-        if was.own != self.rules.own {
-            said.push(words::KINDS_CHANGED.to_owned());
         }
         // Флагов у них нет: после слишком короткого срока их меняют и продолжают очередь.
         let (now, now_checks) = (patience(files), Checks::of(files));
@@ -568,6 +588,7 @@ fn revise(board: &Board, flag: Option<u8>, files: &[Layer], open: Option<&str>) 
     let Some(mut how) = board.note::<How>(KEY)? else { return Ok(None) };
     let mut said = how.revise(flag, files);
     said.extend(how.reflow(files, open));
+    said.extend(how.rerule(files, open));
     board.put(KEY, &how)?;
     for line in &said {
         board.tell(Timestamp::now(), None, line)?;

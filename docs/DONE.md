@@ -804,6 +804,8 @@
 - [x] Предложения ослабить или усилить правило (bdvr-auto.7, `src/advice.rs`, `src/words/settings.rs`): по принятому без правок предлагают отпустить вид, по частым правкам — звать раньше, рискованные не отпускают, отказ помнят.
 - [x] Итоги ночи и недели, данные (bdvr-auto.14, `src/digest.rs`, `src/summary.rs`, `src/app/queue.rs`): `bdvr digest --json` отдаёт места по часам, строки влитого, доли назначений, принятые с первого раза и неделю подписки, `--week` — за семь дней; проверено `tests/digest.rs` и запуском на доске этого проекта.
       Проверено `tests/advice.rs`; экрана и команды ещё нет.
+- [x] Часы очереди (bdvr-auto.9, `src/hours.rs`, `src/engine.rs`, `src/app/queue.rs`, `desk/src/wake.rs`): вне `queue.hours` новых задач не берут, начатое доводят, срок сказан в ленте и `bdvr status`; с `queue.auto_start` готовое начинается само один раз за часы, зовёт программа в строке меню.
+      Проверено `tests/hours.rs`, `engine`, `driver` и `cli` (два вызова разом начинают одну очередь); экрана расписания ещё нет, `queue.present` пока только хранится.
 - [x] Вкладка «Решила сама» в окне на GPUI (bdvr-auto.8, `native/src/auto/log.rs`, `suggest.rs`, `desk/src/decided.rs`, `src/undo.rs`): решения ночи с причиной и возвратом, предложения принять или отклонить.
       Проверено `native/tests/auto.rs`, `tests/decided.rs`, `tests/advice.rs`, тестом в `desk/src/decided.rs` и `scripts/native-look.sh AutoLog`.
 - [x] Экран «Итоги» в окне на GPUI (bdvr-auto.15, `native/src/digest/`, `desk/src/digest.rs`): ночь и неделя теми же числами, что у `bdvr digest`, ждущее человека решается на месте; проверено `native/tests/digest.rs`, тестом в `desk/src/digest.rs` и `scripts/native-look.sh Digest`.

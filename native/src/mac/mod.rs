@@ -29,6 +29,9 @@ use crate::{commands, last, popped, quick};
 /// Чаще незачем: в покое шаг — несколько `stat` на проект.
 const EVERY: Duration = Duration::from_secs(2);
 
+/// Как часто смотреть, не настали ли часы очереди: в расписании они целые, и минута не заметна.
+const WAKES: Duration = Duration::from_secs(60);
+
 /// Строка меню в Dock: её отдаёт сама GPUI.
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = bdvr, no_json)]
@@ -90,7 +93,7 @@ struct Life {
     logs_in: bool,
     /// Главное окно открыто.
     main: bool,
-    _kept: (Vec<Subscription>, Task<()>),
+    _kept: (Vec<Subscription>, [Task<()>; 2]),
 }
 
 impl Global for Life {}
@@ -122,6 +125,16 @@ pub fn install(home: PathBuf, face: Face, cx: &mut App) {
             cx.background_executor().timer(EVERY).await;
         }
     });
+    // Отдельно от значка: начало очереди идёт секунды, и он бы на это время застыл.
+    let sleeper = home.clone();
+    let wake = cx.spawn(async move |cx| {
+        loop {
+            let home = sleeper.clone();
+            let failed = cx.background_spawn(async move { bdvr_desk::wake::step(&home, "bdvr") }).await;
+            failed.iter().for_each(|why| eprintln!("{why}"));
+            cx.background_executor().timer(WAKES).await;
+        }
+    });
     let logs_in = own().login;
     cx.set_global(Life {
         home,
@@ -133,7 +146,7 @@ pub fn install(home: PathBuf, face: Face, cx: &mut App) {
         calls: notify::Calls::new(),
         logs_in,
         main: false,
-        _kept: (kept, watch),
+        _kept: (kept, [watch, wake]),
     });
     // Настройку могли поправить в файле, пока программа не работала.
     log_in(logs_in, false, cx);

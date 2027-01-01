@@ -17,6 +17,7 @@ use crate::engine::{
 };
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
+use crate::hours::Week;
 use crate::journal::Pulse;
 use crate::kinds::{self, Past};
 use crate::machine::Strain;
@@ -96,6 +97,10 @@ pub trait World: Memory {
     /// ждать его целиком.
     fn brief(&self, d: SignedDuration) -> SignedDuration {
         d
+    }
+    /// Пояс, по которому считают часы очереди: человек мог переехать, пока она идёт.
+    fn zone(&self) -> TimeZone {
+        TimeZone::system()
     }
     /// Как часто перечитывать список. Тестам настоящей программы ждать незачем и здесь: в них всё
     /// отвечает сразу.
@@ -244,6 +249,8 @@ pub struct Options {
     /// `queue.ahead`.
     pub ahead: bool,
     pub ask: bool,
+    /// `queue.hours`.
+    pub hours: Week,
     /// Общей ветки нет: задачи идут по одной, прямо в папке проекта.
     pub alone: bool,
     /// Не начинать новых задач, пока лимит тратится быстрее времени.
@@ -397,7 +404,8 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             return Ok(Outcome::Paused);
         }
         // Ждущая своего часа не даёт компьютеру уснуть: иначе ночной запуск проспали бы, как и срок вопроса.
-        let waits = queue.pause.is_none() && queue.begin.is_some_and(|at| world.now() < at) || !eyes.terms.is_empty();
+        let begins = eyes.shut.is_some() || queue.begin.is_some_and(|at| world.now() < at);
+        let waits = queue.pause.is_none() && begins || !eyes.terms.is_empty();
         world.keep_awake(moving || waits);
         let before = mark(world);
         world.sleep(TICK);
@@ -476,6 +484,8 @@ struct Eyes {
     told: HashSet<String>,
     /// Из-за чего новые задачи ждут сейчас; сказано об этом тоже один раз.
     waits: HashSet<String>,
+    /// До какого часа очередь не берёт готовых задач; `None` — ждать нечего или некому.
+    shut: Option<Timestamp>,
     /// Чего не хватает компьютеру.
     strain: Option<Strain>,
     /// Когда не хватало в последний раз и сказано ли уже об этом.
@@ -540,6 +550,7 @@ impl Eyes {
             phases: HashMap::new(),
             naps: Vec::new(),
             waits: HashSet::new(),
+            shut: None,
             deaf: false,
             dolt_tried: None,
             strain: None,
@@ -810,11 +821,12 @@ impl Eyes {
                     engine.pause();
                     self.quits = world.replaced();
                 }
-                Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget, accept } => {
+                Demand::Resume { parallel, ask, week_limit, patience, hours, budget, day_budget, accept } => {
                     opt.parallel = parallel.map_or(opt.parallel, usize::from);
                     opt.ask = ask.unwrap_or(opt.ask);
                     opt.week_limit = week_limit.unwrap_or(opt.week_limit);
                     opt.patience = patience.unwrap_or(opt.patience);
+                    opt.hours = hours.unwrap_or(opt.hours);
                     engine.set_budget(budget.map(micros), day_budget.map(micros));
                     engine.resume();
                     self.quits = false;
@@ -1062,10 +1074,12 @@ impl Eyes {
             self.read_past(world, engine.queue());
             self.start_over_closed(engine, world)?;
             let before = engine.queue().clone();
-            if !self.rate_first(world, &before) {
+            let shut = opt.hours.closed_until(world.now(), &world.zone());
+            // Оценка стоит денег, а до своих часов очередь ничего не начнёт.
+            if shut.is_none() && !self.rate_first(world, &before) {
                 return Ok(false);
             }
-            let (later, mut delays) = self.later(world, &before, opt);
+            let (later, mut delays) = self.later(world, &before, opt, shut);
             self.strain = world.overloaded();
             let spent = self.spent(world, &before);
             let mut view = self.view(world, &before, opt, later);
@@ -1640,7 +1654,13 @@ impl Eyes {
 
     /// Задачи, за которые пока не браться, — с объяснением, один раз на причину; ждущие готовые — ещё и
     /// задержками.
-    fn later(&mut self, world: &mut impl World, queue: &Queue, opt: Options) -> (HashSet<String>, Vec<Delay>) {
+    fn later(
+        &mut self,
+        world: &mut impl World,
+        queue: &Queue,
+        opt: Options,
+        shut: Option<Timestamp>,
+    ) -> (HashSet<String>, Vec<Delay>) {
         let now = world.now();
         let mut later = HashSet::new();
         let mut why = BTreeMap::new();
@@ -1677,6 +1697,7 @@ impl Eyes {
             // Задачу человека очередь не берёт, поэтому оценивать её незачем: оценщик на ней ошибётся.
             let starts = || !queue.jobs.iter().any(|j| j.issue == row.id) && !later.contains(&row.id);
             if by_model
+                && shut.is_none()
                 && queue.pause.is_none()
                 && starts()
                 && !for_person(is)
@@ -1720,6 +1741,21 @@ impl Eyes {
             let former = self.former.get(&row.id).and_then(|(session, _)| self.state_of(session));
             if waiting.contains(row.id.as_str()) && former.is_none_or(|state| state == State::Done) {
                 delay(&mut delays, reason, &row.id);
+            }
+        }
+        // До своего часа очередь не начнёт ни одной, хоть бы остальное и прошло: названа причина, что кончится
+        // последней. Назначенное на час ждёт его, и об этом уже сказано.
+        let begins = queue.begin.is_some_and(|at| now < at);
+        self.shut = None;
+        if let Some(until) = shut.filter(|_| !begins && !waiting.is_empty()) {
+            delays.retain(|d| d.why.until().is_some_and(|at| at > until));
+            let named: HashSet<String> = delays.iter().flat_map(|d| d.tasks.iter().cloned()).collect();
+            for row in ready.iter().filter(|r| waiting.contains(r.id.as_str()) && !named.contains(&r.id)) {
+                delay(&mut delays, Reason::Hours { until }, &row.id);
+            }
+            if queue.pause.is_none() {
+                self.shut = Some(until);
+                why.insert(format!("часы {until}"), (None, words::off_hours(until)));
             }
         }
         // Сессию остановил сам лимит: задача ждёт сброса, а у другого аккаунта он может быть.
@@ -1768,6 +1804,8 @@ impl Eyes {
             forest: &self.forest,
             listed: self.tasks_at,
             now: world.now(),
+            hours: opt.hours,
+            zone: world.zone(),
             parallel: opt.parallel,
             ahead: opt.ahead,
             ask: opt.ask,

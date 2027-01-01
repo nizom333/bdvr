@@ -12,6 +12,7 @@ use crate::config::{self, Stamp};
 use crate::engine::Patience;
 use crate::flow::Flow;
 use crate::forest::Target;
+use crate::hours::{HOURS, Week};
 use crate::kinds::{Answer, Kind, Rule, Rules};
 use crate::rate::Picks;
 use crate::review;
@@ -61,6 +62,9 @@ pub struct How {
     #[serde(default)]
     pub ahead: bool,
     pub ask: bool,
+    /// `queue.hours`.
+    #[serde(default)]
+    pub hours: Week,
     /// `queue.accept_changes`.
     #[serde(default)]
     pub accept_changes: bool,
@@ -316,6 +320,7 @@ impl How {
             parallel: parallel(&layers),
             ahead: value("queue.ahead", &layers).on(),
             ask: value("queue.ask", &layers).on(),
+            hours: Week::of(HOURS, &layers),
             accept_changes: value("queue.accept_changes", &layers).on(),
             land_groups: value("queue.land_groups", &layers).on(),
             prompt: text("queue.prompt").unwrap_or_default(),
@@ -420,8 +425,8 @@ impl How {
 
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
     /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
-    /// `queue.fixes`, `queue.silence`, `queue.stronger` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок иначе
-    /// не исправить. Отдаёт строки о том, что изменилось. Порядок веток меняет `reflow`, правила видов — `rerule`.
+    /// `queue.fixes`, `queue.silence`, `queue.stronger`, `queue.hours` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок
+    /// иначе не исправить. Отдаёт строки о том, что изменилось. Порядок веток меняет `reflow`, правила видов — `rerule`.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
         // Флага у команды нет: берётся нынешняя.
         self.call_command = value("queue.call_command", files).text().map(str::to_owned);
@@ -466,6 +471,11 @@ impl How {
         }
         if self.ask != was_ask {
             said.push(words::changed("queue.ask", &Value::Bool(was_ask), &Value::Bool(self.ask)));
+        }
+        let hours = Week::of(HOURS, files);
+        let was_hours = std::mem::replace(&mut self.hours, hours);
+        if was_hours != hours {
+            said.push(words::changed(HOURS, &was_hours.value(), &hours.value()));
         }
         if self.accept_changes != was_accept {
             let (was, now) = (Value::Bool(was_accept), Value::Bool(self.accept_changes));

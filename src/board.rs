@@ -21,6 +21,7 @@ use crate::engine::{Cost, Patience, Queue, Raise};
 use crate::finish::Proof;
 use crate::forest::Target;
 use crate::found::Finding;
+use crate::hours::Week;
 use crate::journal::{Journal, Spend};
 use crate::kinds::Rules;
 use crate::machine::Strain;
@@ -143,6 +144,9 @@ pub enum Demand {
         /// `queue.launches`, `queue.fixes` и `queue.silence`.
         #[serde(default)]
         patience: Option<Patience>,
+        /// `queue.hours`; записала прежняя версия или очередь без настроек — `None`.
+        #[serde(default)]
+        hours: Option<Week>,
         /// Новые пределы расходов в долларах.
         #[serde(default)]
         budget: Option<u32>,
@@ -401,6 +405,10 @@ pub enum Reason {
     Session {
         session: String,
     },
+    /// Сейчас не часы очереди (`queue.hours`).
+    Hours {
+        until: Timestamp,
+    },
     /// Число нагрузки сюда не пишется: оно меняется на каждом шаге.
     Machine {
         strain: Strain,
@@ -411,7 +419,10 @@ impl Reason {
     /// Когда причина пройдёт сама; `None` — срока у неё нет.
     pub fn until(&self) -> Option<Timestamp> {
         match self {
-            Self::Spent { until, .. } | Self::WeekLimit { until, .. } | Self::Pace { until, .. } => Some(*until),
+            Self::Spent { until, .. }
+            | Self::WeekLimit { until, .. }
+            | Self::Pace { until, .. }
+            | Self::Hours { until } => Some(*until),
             Self::Disk { .. } | Self::File { .. } | Self::Session { .. } | Self::Machine { .. } => None,
         }
     }

@@ -13,6 +13,7 @@ use bdvr::driver::{self, End, Memory, Options, Outcome, World};
 use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, State, Tried, WholeRun, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
+use bdvr::hours::Week;
 use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::kinds::{Answer, Kind, Past, Rule, Rules, Touched};
 use bdvr::machine::Strain;
@@ -22,6 +23,7 @@ use bdvr::rate::Level;
 use bdvr::report::{Report, Status as Handed};
 use bdvr::spans::Phase;
 use bdvr::words;
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
@@ -225,6 +227,7 @@ const OPT: Options = Options {
     parallel: 1,
     ahead: false,
     ask: false,
+    hours: Week::ALWAYS,
     alone: false,
     pace: false,
     week_limit: 85,
@@ -473,6 +476,10 @@ impl Memory for Fake {
 }
 
 impl World for Fake {
+    fn zone(&self) -> TimeZone {
+        TimeZone::UTC
+    }
+
     fn decided(&mut self, one: Decided) {
         self.decided.push(one);
     }
@@ -973,6 +980,7 @@ fn the_word_to_go_on_is_answered_by_a_list_read_after_it() {
         ask: None,
         week_limit: None,
         patience: None,
+        hours: None,
         budget: None,
         day_budget: None,
         accept: false,
@@ -1414,6 +1422,7 @@ fn answer_after_the_session_was_stopped_still_knows_its_context() {
                 ask: None,
                 week_limit: None,
                 patience: None,
+                hours: None,
                 budget: None,
                 day_budget: None,
                 accept: false,
@@ -1824,6 +1833,7 @@ fn paused_queue_waits_for_the_word_and_lets_the_computer_sleep() {
                 ask: None,
                 week_limit: None,
                 patience: None,
+                hours: None,
                 budget: None,
                 day_budget: None,
                 accept: false,
@@ -1859,6 +1869,7 @@ fn a_spent_budget_is_told_and_a_new_one_goes_on() {
             ask: None,
             week_limit: None,
             patience: None,
+            hours: None,
             budget: Some(5),
             day_budget: None,
             accept: false,
@@ -1963,6 +1974,49 @@ fn delays_are_written_when_they_change_and_emptied_when_nothing_waits() {
     let waits = Delay { why: Reason::WeekLimit { window, limit: 85, until }, tasks: vec!["t-0".into(), "t-1".into()] };
     // Пустая на старте, одна на весь час ожидания и пустая, когда предел отпустил.
     assert_eq!(w.delays, [vec![], vec![waits], vec![]]);
+}
+
+/// Вне часов: одна строка в ленте на срок, задержка со временем, компьютер не засыпает, оценки не платные.
+#[test]
+fn outside_its_hours_the_queue_says_when_it_goes_on() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    let open = w.now.to_zoned_datetime(TimeZone::UTC).hour() + 2;
+    let hours: Week = format!("{open}-{}", open + 1).parse().unwrap();
+    let until = Week::closed_until(hours, w.now, &TimeZone::UTC).unwrap();
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+
+    let out = driver::run(&mut engine, &mut w, Options { hours, ..OPT }).unwrap();
+
+    assert_eq!((out, engine.queue().done.len()), (Outcome::Finished, 2), "{:?}", w.said);
+    let waits = Delay { why: Reason::Hours { until }, tasks: vec!["t-0".into(), "t-1".into()] };
+    assert_eq!(w.delays, [vec![], vec![waits], vec![]]);
+    assert_eq!(told(&w, &words::off_hours(until)), 1, "{:?}", w.said);
+    assert!(w.first_launch.is_some_and(|at| (7200..7500).contains(&at)), "{:?}", w.first_launch);
+}
+
+/// Новые часы доходят до идущей очереди с `resume`.
+#[test]
+fn a_running_queue_hears_new_hours() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    let open = w.now.to_zoned_datetime(TimeZone::UTC).hour() + 2;
+    let hours: Week = format!("{open}-{}", open + 1).parse().unwrap();
+    w.demands = vec![(
+        600,
+        Demand::Resume {
+            parallel: None,
+            ask: None,
+            week_limit: None,
+            patience: None,
+            hours: Some(Week::ALWAYS),
+            budget: None,
+            day_budget: None,
+            accept: false,
+        },
+    )];
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+    assert_eq!(driver::run(&mut engine, &mut w, Options { hours, ..OPT }).unwrap(), Outcome::Finished);
+    let first = w.first_launch.unwrap();
+    assert!((600..900).contains(&first), "{first}");
 }
 
 #[test]
@@ -2176,6 +2230,7 @@ fn resume_moves_the_week_limit_of_a_running_queue() {
         ask: None,
         week_limit: Some(limit),
         patience: None,
+        hours: None,
         budget: None,
         day_budget: None,
         accept: false,
@@ -2527,6 +2582,7 @@ fn a_queue_that_asks_stops_asking_once_told_so() {
             ask: Some(false),
             week_limit: None,
             patience: None,
+            hours: None,
             budget: None,
             day_budget: None,
             accept: false,

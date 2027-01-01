@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
+use crate::hours::{self, Week};
 use crate::kinds::{self, Answer, Own, Rule, Rules, Sign};
 use crate::{engine, flow, keys, rate, review, store, tasks, theme, words};
 
@@ -69,6 +70,8 @@ pub enum Kind {
     Account,
     /// Остановки через запятую или `none`. Проект к остановкам человека только добавляет свои.
     Stops,
+    /// Часы недели (`hours::Week`). Только в файле человека: он на все проекты один.
+    Hours,
     /// Сколько вопрос агента ждёт человека: `wait`, `now` или минуты. Больше — строже.
     Answer,
 }
@@ -364,7 +367,7 @@ impl Entry {
     /// Задаётся только в файле человека: файл проекта не должен запускать за него программы и платные
     /// сессии, уводить на другой аккаунт, менять клавиши и вид его окна.
     pub fn personal(&self) -> bool {
-        matches!(self.kind, Kind::Key | Kind::Account | Kind::Program)
+        matches!(self.kind, Kind::Key | Kind::Account | Kind::Program | Kind::Hours)
             || self.key == RETRO_EVERY
             || self.section == Section::Window
     }
@@ -564,6 +567,27 @@ pub const TABLE: &[Entry] = &[
         key: "queue.account",
         section: Section::Queue,
         kind: Kind::Account,
+        default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
+        key: hours::HOURS,
+        section: Section::Queue,
+        kind: Kind::Hours,
+        default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
+        key: hours::AUTO_START,
+        section: Section::Queue,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: true,
+    },
+    Entry {
+        key: hours::PRESENT,
+        section: Section::Queue,
+        kind: Kind::Hours,
         default: Value::Unset,
         only_stronger: false,
     },
@@ -1230,6 +1254,7 @@ impl Entry {
             Kind::Account => plain_name(text).then(|| Value::Text(Cow::Owned(text.to_owned()))),
             Kind::Key => return keys::parse(self.key, text),
             Kind::Stops => stops(text),
+            Kind::Hours => week(text),
             Kind::Answer => Answer::parse(text).map(answer),
         };
         value.filter(|v| self.allows(v)).ok_or_else(|| words::bad_value(self.key, text, self.kind))
@@ -1250,6 +1275,7 @@ impl Entry {
             Kind::Account => json.as_str().filter(|t| plain_name(t)).map(|t| Value::Text(Cow::Owned(t.to_owned()))),
             Kind::Key => json.as_str().and_then(|t| keys::parse(self.key, t).ok()),
             Kind::Stops => json.as_str().and_then(stops),
+            Kind::Hours => json.as_str().and_then(week),
             Kind::Answer => answer_of(json).map(answer),
         };
         value.filter(|v| self.allows(v))
@@ -1260,8 +1286,10 @@ impl Entry {
         match (self.kind, value) {
             // У этих строже «нет»: проект может только вернуть ожидание человека, а включить удаление — нет.
             (_, Value::Bool(b)) => {
-                let off = matches!(self.key, "queue.accept_changes" | "queue.land_groups" | "queue.stronger")
-                    || self.section == Section::Clean;
+                let off = matches!(
+                    self.key,
+                    "queue.accept_changes" | "queue.land_groups" | "queue.stronger" | hours::AUTO_START
+                ) || self.section == Section::Clean;
                 Some((*b != off).into())
             }
             (Kind::Percent, Value::Int(n)) => usize::try_from(*n).ok().map(|n| usize::MAX - n),
@@ -1289,7 +1317,10 @@ impl Entry {
             (Kind::Branch, Value::Text(t)) => !t.trim().is_empty(),
             (Kind::Program, Value::Text(t)) => t.starts_with('/') || t.starts_with("~/"),
             // Негодные имена сюда не доходят: их отсеял разбор.
-            (Kind::Names | Kind::Folders | Kind::Account | Kind::Stops | Kind::Answer, Value::Text(_)) => true,
+            (
+                Kind::Names | Kind::Folders | Kind::Account | Kind::Stops | Kind::Hours | Kind::Answer,
+                Value::Text(_),
+            ) => true,
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
             (Kind::Model, Value::Text(t)) => names_model(t) && t != rate::NONE,
             (Kind::Advisor, Value::Text(t)) => names_model(t) && t != rate::ACCOUNT,
@@ -1316,6 +1347,11 @@ fn names(text: &str) -> Option<Value> {
 /// Остановки в их обычном порядке и без повторов; `None` — слово незнакомо.
 fn stops(text: &str) -> Option<Value> {
     Rule::parse(text).map(|rule| Value::Text(Cow::Owned(rule.text())))
+}
+
+/// Часы недели в одной записи, как бы их ни набрали.
+fn week(text: &str) -> Option<Value> {
+    text.parse::<Week>().ok().map(|week| Value::Text(Cow::Owned(week.to_string())))
 }
 
 fn answer(answer: Answer) -> Value {

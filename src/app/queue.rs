@@ -40,6 +40,7 @@ use bdvr::flow::{Flow, Land};
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::gate::Gate;
 use bdvr::handoff;
+use bdvr::hours::{self, WOKEN};
 use bdvr::how::{self, How, LOADED, PERSON};
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::kinds::{self, Before, Rules, Touched};
@@ -282,9 +283,10 @@ pub(crate) fn pass_resume(
     }
     let week_limit = how.as_ref().map(|h| h.week_limit);
     let patience = how.as_ref().map(|h| h.patience);
+    let hours = how.as_ref().map(|h| h.hours);
     let accept = how.as_ref().is_some_and(How::accepts);
     let (parallel, ask) = (how.as_ref().map(|h| h.parallel).or(parallel), how.map(|h| h.ask));
-    board.demand(&Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget, accept })
+    board.demand(&Demand::Resume { parallel, ask, week_limit, patience, hours, budget, day_budget, accept })
 }
 
 pub(crate) fn in_background(project: &Path, board: &Board) -> Result<ExitCode> {
@@ -367,6 +369,7 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
         parallel: how.parallel.into(),
         ahead: how.ahead,
         ask: how.ask,
+        hours: how.hours,
         alone: how.no_branch,
         pace: how.pace,
         week_limit: how.week_limit,
@@ -3018,6 +3021,7 @@ pub(crate) fn start(
     budget: Budget,
     dry_run: bool,
     detach: bool,
+    woken: Option<Timestamp>,
 ) -> Result<ExitCode> {
     let tasks = Door::of(home, project)?;
     let mut forest = Forest::new(tasks.list()?);
@@ -3137,9 +3141,12 @@ pub(crate) fn start(
     if !big.is_empty() {
         world.say(None, &words::oversized_list(&big));
     }
-    // Человек сам назвал цель: убранное когда-то из другой очереди эта берёт.
-    world.board.take_dropped(&forest.ids(&target))?;
+    // Человек сам назвал цель: убранное когда-то из другой очереди эта берёт. Начатая без него — нет.
+    let inside = forest.ids(&target);
+    let dropped = if woken.is_some() { world.board.dropped()? } else { BTreeSet::new() };
     let mut queue = Queue::new(target, Timestamp::now());
+    queue.dropped = dropped.intersection(&inside).cloned().collect();
+    queue.begin = woken;
     let mut raised = world.board.raised()?;
     let gone = reclosed(&world.tasks, &world.board, raised.keys())?;
     // Модель, названная теперь при запуске или в настройке уровня сильнее подъёма, отменяет его:
@@ -3153,7 +3160,7 @@ pub(crate) fn start(
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);
     if let Some(plan) = plan {
-        queue.begin = plan.at;
+        queue.begin = plan.at.or(woken);
         world.board.set_plan(None)?;
         if let Some(at) = plan.at.filter(|at| *at > Timestamp::now()) {
             world.say(None, &words::begins(at));
@@ -3165,14 +3172,72 @@ pub(crate) fn start(
         // Последней: пока метка прежняя, оборванное повторится.
         world.tasks.mark_over(&world.board, id)?;
     }
+    // Сначала очередь, потом память: оборвись запуск между ними, об убранном не помнил бы никто.
+    world.board.save(engine.queue())?;
+    world.board.take_dropped(&inside)?;
     if detach {
-        world.board.save(engine.queue())?;
         drop(lock);
         return in_background(project, &world.board);
     }
     let ended = drive(engine, world, &how, false)?;
     drop(lock);
     go_on(root, project, ended)
+}
+
+/// Настали часы очереди: начинает готовое из «Дальше», если человек просил начинать самой. Зовёт её окно раз в
+/// минуту, поэтому всё решается под замком и по отметке на доске: второе окно и повтор ничего не начнут.
+pub(crate) fn wake(root: &Path, home: &Path, project: &Path) -> Result<ExitCode> {
+    let board = Board::open(root, project)?;
+    let Some(_alone) = board.claim("wake")? else { return Ok(ExitCode::SUCCESS) };
+    // Доску заводит и просмотр чужого проекта, а сессии в нём впервые запускает только человек.
+    if board.note::<How>(how::KEY)?.is_none() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let (now, zone) = (Timestamp::now(), TimeZone::system());
+    let Some(since) = hours::turn(&config::layers(home, project).0, board.note(WOKEN)?, now, &zone) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    // Идущая работает и так, а вставшая ждёт слова человека: в эти часы начинать уже нечего.
+    if board.running() || board.queue()?.is_some() {
+        board.put(WOKEN, &since)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Не прочитались — отметки нет, и окно спросит ещё раз.
+    let forest = Forest::new(Door::of(home, project)?.list()?);
+    let target = first_ready(&forest, &board, now)?;
+    // Раньше запуска: упавший не повторяется каждую минуту.
+    board.put(WOKEN, &since)?;
+    let Some(target) = target else {
+        board.tell(now, None, words::NOTHING_TO_WAKE)?;
+        return Ok(ExitCode::SUCCESS);
+    };
+    board.tell(now, None, &words::woken(&target))?;
+    let begin = zone.to_timestamp(since).unwrap_or(now).min(now);
+    let args = TargetArgs {
+        epic: matches!(target, Target::Epic(_)).then(|| target.name().to_owned()),
+        group: matches!(target, Target::Group(_)).then(|| target.name().to_owned()),
+        all: target == Target::Project,
+    };
+    let none = Budget { budget: None, day_budget: None };
+    let begun = start(root, home, project, Vec::new(), args, Asked::default(), none, false, true, Some(begin));
+    if let Err(why) = &begun {
+        // Терминала здесь нет: о неудаче узнают из ленты.
+        board.tell(Timestamp::now(), None, &words::not_woken(&format!("{why:#}")))?;
+    }
+    begun
+}
+
+/// Что начать самой: назначенное человеком, чей час пришёл, иначе первое из «Дальше», где есть что взять сейчас.
+fn first_ready(forest: &Forest, board: &Board, now: Timestamp) -> Result<Option<Target>> {
+    let dropped = board.dropped()?;
+    let ready = |target: &Target| {
+        let for_agent = |id: &str| forest.get(id).is_some_and(|is| !is.labels.iter().any(|l| l == HUMAN_LABEL));
+        let rows = forest.set(target).map(|set| set.0).unwrap_or_default();
+        rows.iter().any(|r| r.ready && !dropped.contains(&r.id) && for_agent(&r.id))
+    };
+    let plan = board.plan()?.filter(|p| p.at.is_none_or(|at| at <= now)).map(|p| p.target);
+    let next = forest.upcoming(None, &dropped).into_iter().map(|(target, ..)| target);
+    Ok(plan.into_iter().chain(next).find(|target| ready(target)))
 }
 
 /// Следующую очередь ведёт новый процесс: замок этого уже отпущен.

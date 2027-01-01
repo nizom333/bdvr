@@ -379,6 +379,9 @@ enum Command {
         #[arg(short, long, conflicts_with = "dry_run")]
         detach: bool,
     },
+    /// Начать готовое самой, если настали часы очереди. Зовёт программа со значком в строке меню
+    #[command(hide = true)]
+    Wake,
     /// Продолжить очередь, которая встала, и вернуть всё, что застряло
     Resume {
         /// Сколько задач делать сразу
@@ -713,7 +716,7 @@ struct TargetArgs {
 }
 
 /// Флаги запуска. Незаданный берётся из настроек `queue.*`, поэтому у них нет умолчаний `clap`.
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Asked {
     /// Сколько задач делать сразу
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=3))]
@@ -929,7 +932,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Run { issues, target, how, budget, dry_run, detach } => {
             here_only("bdvr run")?;
-            return queue::start(&root, &home, &project, issues, target, *how, budget, dry_run, detach);
+            return queue::start(&root, &home, &project, issues, target, *how, budget, dry_run, detach, None);
+        }
+        Command::Wake => {
+            here_only("bdvr wake")?;
+            return queue::wake(&root, &home, &project);
         }
         Command::Resume { parallel, budget, no_review, rounds, detach, stay } => {
             here_only("bdvr resume")?;

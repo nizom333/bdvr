@@ -41,6 +41,7 @@ pub mod gate;
 pub mod group;
 pub mod guard;
 pub mod handoff;
+pub mod hours;
 pub mod how;
 pub mod import;
 pub mod journal;

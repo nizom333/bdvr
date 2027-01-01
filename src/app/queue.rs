@@ -2742,6 +2742,16 @@ impl World for Real {
         self.board.note(&report::note(issue)).ok().flatten()
     }
 
+    fn touched(&mut self, is: &Issue) -> Result<kinds::Past> {
+        let risk = self.board.note::<String>(&rate::risk_note(&is.id))?;
+        Ok(kinds::Past {
+            begun: self.board.note::<Option<Level>>(&rate::level_note(&is.id))?.flatten(),
+            // Метку агент мог снять.
+            risky: risk.is_some_and(|risk| risk != "low"),
+            touched: self.finish(is, Vec::new(), Arc::default())?.so_far()?,
+        })
+    }
+
     fn answer(&mut self, issue: &str, text: &str) -> Result<()> {
         self.tasks.answer(issue, text)
     }

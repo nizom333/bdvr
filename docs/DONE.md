@@ -562,6 +562,8 @@
       Проверено `tests/kinds.rs`, `settings.rs`, `how.rs`, `engine.rs`, `driver.rs`, `finish.rs`, `view.rs` и запуском `bdvr config`.
 - [x] Остановки перед проверкой и перед приёмкой (bdvr-auto.2, слова `check` и `accept` в `stops.*`, `kinds::Before`, `src/finish.rs`, `src/forecast.rs`, `src/view.rs`): согласие названо шагом, поэтому разрешение проверить не разрешает влить.
       Проверено `tests/kinds.rs`, `finish.rs`, `engine.rs`, `view.rs`, `forecast.rs` и тестом `stops_before_the_check_and_the_acceptance_are_let_go_one_by_one` в `tests/cli.rs`.
+- [x] Вопрос без ответа решает сам агент (bdvr-auto.3, ключи `answers.*`, `kinds::decides`, `Engine::deadline`, `Words::Decide`, `driver.rs`): по умолчанию ждёт человека, рискованный — пока не разрешил ключ его вида, ответ человека до последней секунды сильнее.
+      Проверено `tests/kinds.rs`, `settings.rs`, `how.rs`, `engine.rs`, `driver.rs`, `finish.rs`, `journal.rs` и тестом `a_question_without_an_answer_is_given_back_to_its_agent` в `tests/cli.rs`.
 
 ## Меньше токенов (bdvr-7cp)
 

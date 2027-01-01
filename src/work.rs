@@ -834,6 +834,36 @@ impl Work {
         Ok(Touched { paths: paths.into_iter().collect(), checks: !self.cut_tests(tips)?.0.is_empty() })
     }
 
+    /// Что задача изменила к этой минуте, вместе с незакоммиченным. Считается от общего начала: пока она
+    /// работала, общая ветка могла уйти вперёд, а чужие правки ей не в счёт.
+    pub fn so_far(&self, issue: &str) -> Result<Touched> {
+        let tips = self.tips(issue)?;
+        let base = self.git(&self.project, &["merge-base", &tips.into, &tips.task])?.trim().to_owned();
+        let at = self.dir(issue);
+        if !at.exists() {
+            return self.shape(&Tips { into: base, ..tips });
+        }
+        let task = self.snapshot(&at)?;
+        let mut touched = self.shape(&Tips { into: base, task })?;
+        touched.paths.extend(self.new_files(&at)?);
+        Ok(touched)
+    }
+
+    /// Коммит с тем, что лежит в папке. Ни ветку, ни файлы, ни список `git stash` не меняет.
+    pub fn snapshot(&self, at: &Path) -> Result<String> {
+        let made = self.git(at, &["stash", "create"])?.trim().to_owned();
+        if !made.is_empty() {
+            return Ok(made);
+        }
+        Ok(self.git(at, &["rev-parse", "HEAD"])?.trim().to_owned())
+    }
+
+    /// Новые файлы, которых git ещё не знает, от корня репозитория.
+    pub fn new_files(&self, at: &Path) -> Result<Vec<String>> {
+        let list = self.git(at, &["ls-files", "-z", "--others", "--exclude-standard", "--full-name"])?;
+        Ok(list.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect())
+    }
+
     /// Файлы, которые с общего начала изменили и задача, и общая ветка. Тексты не в счёт: тестов
     /// они не ломают, а README правит почти каждая задача.
     fn both(&self, tips: &Tips) -> Result<Vec<String>> {

@@ -11,7 +11,7 @@ use crate::finish::Flaw;
 use crate::flaky;
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
-use crate::kinds::{self, Rules};
+use crate::kinds::{self, Kind, Past, Rules};
 use crate::machine::Strain;
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::plan::{self, Plan};
@@ -309,6 +309,14 @@ pub enum Words {
     Answer(String),
     /// Ответ появился в комментариях; кто его написал, неизвестно.
     Hint,
+    /// Человек на вопрос не ответил: агент решает сам.
+    Decide {
+        question: String,
+        /// Когда спросил.
+        asked: Timestamp,
+        /// О чём решать всё равно человеку.
+        reserved: Vec<Kind>,
+    },
     /// Компьютер спал, и после сна сессия не ожила.
     Slept,
     /// Работа не прошла проверку.
@@ -513,6 +521,9 @@ pub struct Queue {
     /// Чем кончилась проверка последнего сохранённого в каждой из них.
     #[serde(default)]
     pub trials: BTreeMap<String, Trial>,
+    /// Вопросы, которые агенту уже велели решить самому: спросивший о том же снова ждёт человека.
+    #[serde(default)]
+    pub decided: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     pub whole: WholeRun,
 }
@@ -588,6 +599,7 @@ impl Queue {
             rules: Rules::default(),
             coded: BTreeSet::new(),
             trials: BTreeMap::new(),
+            decided: BTreeMap::new(),
             whole: WholeRun::Never,
         }
     }
@@ -660,6 +672,7 @@ impl Queue {
         self.coded.remove(issue);
         self.mine.remove(issue);
         self.trials.remove(issue);
+        self.decided.remove(issue);
     }
 
     /// Человек сделал то, без чего очередь дальше не шла.
@@ -898,6 +911,8 @@ pub struct Engine {
     drafting: BTreeSet<String>,
     /// Что из сохранённого человеком сейчас проверяют: задача и отпечаток.
     trying: Option<(String, u64)>,
+    /// Вопросы, чей срок вышел: задача и текст. На диск не пишется: после перезапуска срок сверят заново.
+    due: HashMap<String, String>,
 }
 
 impl Engine {
@@ -918,6 +933,7 @@ impl Engine {
             held: BTreeMap::new(),
             drafting: BTreeSet::new(),
             trying: None,
+            due: HashMap::new(),
         }
     }
 
@@ -1104,11 +1120,62 @@ impl Engine {
     /// Ждёт ли задача ответа человека: вопрос агента, работа, не прошедшая проверку, или план.
     pub fn takes_answer(&self, issue: &str) -> bool {
         !self.queue.mine.contains(issue)
-            && self.queue.parked(issue).is_some_and(|p| match p.why {
-                Why::Question { .. } | Why::Check { .. } => true,
-                Why::Plan { left, .. } => left > 0,
-                _ => false,
-            })
+            && (self.undelivered(issue)
+                || self.queue.parked(issue).is_some_and(|p| match p.why {
+                    Why::Question { .. } | Why::Check { .. } => true,
+                    Why::Plan { left, .. } => left > 0,
+                    _ => false,
+                }))
+    }
+
+    /// Решили, что агент ответит сам, но ему этого ещё не сказали: слово человека пока сильнее.
+    fn undelivered(&self, issue: &str) -> bool {
+        let q = &self.queue;
+        let words = q.job(issue).filter(|j| j.stopped).map(|j| &j.words);
+        // Её саму могли отложить по другой причине: лимит, сбой.
+        matches!(words.or_else(|| q.parked(issue).map(|p| &p.words)), Some(Words::Decide { .. }))
+    }
+
+    /// Правила сменились: сроки вопросов считаются заново, и у тех, кому велели решать, но ещё не сказали.
+    fn recall(&mut self) {
+        self.due.clear();
+        let jobs = self.queue.jobs.iter_mut().filter(|j| j.stopped).map(|j| &mut j.words);
+        for words in jobs.chain(self.queue.parked.iter_mut().map(|p| &mut p.words)) {
+            if matches!(words, Words::Decide { .. }) {
+                // Сам вопрос ещё в комментариях: перед побудкой его прочтут и отложат задачу снова.
+                *words = Words::GoOn;
+            }
+        }
+    }
+
+    /// До какого времени вопрос задачи ждёт человека; `None` — без срока.
+    pub fn deadline(&self, issue: &str, forest: &Forest, past: &Past) -> Option<Timestamp> {
+        let q = &self.queue;
+        let p = q.parked(issue).filter(|p| p.session.is_some() && !q.mine.contains(issue))?;
+        let Why::Question { text } = &p.why else { return None };
+        // На паузе человек здесь сам, а повтор решённого вопроса значит, что без него не обойтись.
+        if q.pause.is_some() || q.decided.get(issue).is_some_and(|all| all.contains(text)) {
+            return None;
+        }
+        let minutes = kinds::decides(forest.get(issue)?, q.always, &q.rules, past, text)?;
+        Some(p.since + SignedDuration::from_mins(minutes.into()))
+    }
+
+    /// Вопросы, чей срок вышел: ближайший шаг вернёт их агентам, когда будет место.
+    pub fn overdue(&mut self, due: HashMap<String, String>) {
+        self.due = due;
+    }
+
+    /// Просьба решить самому сейчас уйдёт агенту: второй раз о том же его не попросят.
+    pub fn delegated(&mut self, issue: &str, question: &str) {
+        self.queue.decided.entry(issue.to_owned()).or_default().insert(question.to_owned());
+    }
+
+    /// Пока ждали места, у задачи появился другой вопрос: его срок считается заново.
+    pub fn asked_anew(&mut self, issue: &str, text: String, now: Timestamp) {
+        if let Some(job) = self.queue.job(issue).cloned() {
+            self.park(issue, job.session, Why::Question { text }, now);
+        }
     }
 
     /// Можно ли вернуть задачу: отложена, а не ждёт ответа. Ту, что пишет человек, сдают или отдают агенту.
@@ -1299,6 +1366,11 @@ impl Engine {
         if !self.takes_answer(issue) {
             return false;
         }
+        if self.undelivered(issue) {
+            let job = self.queue.jobs.iter_mut().find(|j| j.issue == issue).map(|j| &mut j.words);
+            let held = self.queue.parked.iter_mut().find(|p| p.issue == issue).map(|p| &mut p.words);
+            return job.or(held).map(|old| *old = words).is_some();
+        }
         let Some(p) = self.queue.parked.iter_mut().find(|p| p.issue == issue) else { return false };
         if let (Why::Plan { .. }, Words::Answer(remark)) = (&p.why, &words) {
             self.queue.plans.entry(issue.to_owned()).or_default().remarks.push(remark.clone());
@@ -1356,11 +1428,13 @@ impl Engine {
     /// Остановки по видам задач поменяли.
     pub fn call_rules(&mut self, rules: Rules) {
         self.queue.rules = rules;
+        self.recall();
     }
 
     /// Человек поменял «Звать меня»; `always` — нужен перед каждым планом и слиянием.
     pub fn call_always(&mut self, always: bool) {
         self.queue.always = always;
+        self.recall();
     }
 
     /// План, который пора составить.
@@ -1634,11 +1708,20 @@ impl Engine {
             Why::Limit { until } | Why::Server { until } => until <= v.now && !self.holds(p.session.as_ref(), v),
             Why::Ready => !self.holds(p.session.as_ref(), v),
             Why::Recheck => true,
+            Why::Question { ref text } => {
+                let overdue = self.due.get(&p.issue) == Some(text) && self.queue.pause.is_none();
+                overdue && !self.holds(p.session.as_ref(), v)
+            }
             _ => false,
         };
         // Сданное человеком места сессии не ждёт.
         if due && (self.vacant(v) || self.queue.mine.contains(&p.issue)) {
             self.unpark(p, v.now, !matches!(p.why, Why::Recheck));
+            self.due.remove(&p.issue);
+            let reserved = self.queue.rules.reserved();
+            if let (Why::Question { text }, Some(job)) = (&p.why, self.queue.job_mut(&p.issue)) {
+                job.words = Words::Decide { question: text.clone(), asked: p.since, reserved };
+            }
         }
     }
 
@@ -2017,7 +2100,7 @@ impl Engine {
             }
         }
         // Вопрос мог остаться и у той, чей ход оборвали лимит, потолок или человек.
-        if !matches!(job.words, Words::Answer(_) | Words::Hint | Words::Given(_))
+        if !matches!(job.words, Words::Answer(_) | Words::Hint | Words::Given(_) | Words::Decide { .. })
             && let Some(d) = self.asks(job, v.now)
         {
             return d;
@@ -2360,7 +2443,7 @@ fn outgrown(session: &str, words: &Words, v: &View) -> Option<u64> {
 
 /// Работу вернули с замечаниями или человек ответил: эти слова есть только у очереди.
 fn returned(words: &Words) -> bool {
-    matches!(words, Words::Fix(_) | Words::Answer(_) | Words::Hint | Words::Given(_))
+    matches!(words, Words::Fix(_) | Words::Answer(_) | Words::Hint | Words::Given(_) | Words::Decide { .. })
 }
 
 /// Что считать готовым, не записано.

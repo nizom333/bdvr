@@ -13,6 +13,7 @@ use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, Stat
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
+use bdvr::kinds::{Answer, Kind, Past, Rule, Rules, Touched};
 use bdvr::machine::Strain;
 use bdvr::model::{Issue, Status};
 use bdvr::pace::{Limits, Span, Window};
@@ -71,6 +72,11 @@ struct Fake {
     list_fails: bool,
     /// Поручения и секунда, на которой человек их оставил.
     demands: Vec<(i64, Demand)>,
+    /// Что изменила спросившая задача; `None` — git не отвечает. И сколько раз об этом спросили.
+    past: Option<Past>,
+    looks: u32,
+    /// Ответ, который человек дал, когда решать уже велели агенту, но ещё не сказали ему.
+    late: Option<Demand>,
     remembered: BTreeSet<String>,
     finished: Vec<String>,
     pulses: HashMap<String, Pulse>,
@@ -248,6 +254,9 @@ impl Fake {
             wakes: 0,
             list_fails: false,
             demands: Vec::new(),
+            past: Some(Past::default()),
+            looks: 0,
+            late: None,
             remembered: BTreeSet::new(),
             finished: Vec::new(),
             pulses: HashMap::new(),
@@ -348,7 +357,9 @@ impl Fake {
                 Plan::ClosesAfterRetry => self.wakes > MAX_NUDGES as usize,
                 Plan::NeverCloses | Plan::Ready | Plan::ReadyBusy | Plan::Refused => false,
                 Plan::Asks => age >= SignedDuration::from_mins(5),
-                Plan::Questions => self.words.iter().any(|w| matches!(w, Words::Answer(_) | Words::Hint)),
+                Plan::Questions => {
+                    self.words.iter().any(|w| matches!(w, Words::Answer(_) | Words::Hint | Words::Decide { .. }))
+                }
                 Plan::Limited => self.words.contains(&Words::Halted),
                 Plan::Hangs => continue,
             };
@@ -688,6 +699,10 @@ impl World for Fake {
     fn question(&mut self, issue: &str) -> Result<Option<String>> {
         Ok(self.questions.get(issue).cloned())
     }
+    fn touched(&mut self, _: &Issue) -> Result<Past> {
+        self.looks += 1;
+        self.past.clone().ok_or_else(|| anyhow!("git молчит"))
+    }
     fn answer(&mut self, issue: &str, text: &str) -> Result<()> {
         self.questions.remove(issue);
         self.answers.push(text.to_owned());
@@ -835,6 +850,11 @@ impl World for Fake {
         Some(if self.cramped.contains(&self.secs()) { 1_200_000_000 } else { 100_000_000_000 })
     }
     fn save(&mut self, queue: &Queue) -> Result<()> {
+        if queue.jobs.iter().any(|j| matches!(j.words, Words::Decide { .. }))
+            && let Some(demand) = self.late.take()
+        {
+            self.demands.push((0, demand));
+        }
         self.reviewed.extend(queue.reviewing.iter().cloned());
         if self.reviews.last().map_or(!queue.reviewing.is_empty(), |last| *last != queue.reviewing) {
             self.reviews.push(queue.reviewing.clone());
@@ -1217,6 +1237,103 @@ fn answer_goes_to_the_session_that_asked() {
     assert_eq!((out, q.done.len()), (Outcome::Finished, 2));
     assert_eq!((w.words, w.answers), (vec![Words::Answer("синий".into())], vec!["синий".to_owned()]));
     assert!(w.said.iter().any(|s| s.contains("спрашивает: синий?")), "{:?}", w.said);
+}
+
+/// Вопросы средних задач агент решает сам через столько минут.
+fn decides_after(minutes: u32) -> Rules {
+    let mut rules = Rules::default();
+    rules.set(Kind::Medium, Rule { answer: Some(Answer::After(minutes)), ..Rule::default() });
+    rules
+}
+
+fn run_with(w: &mut Fake, rules: Rules) -> (Outcome, Queue) {
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+    engine.call_rules(rules);
+    let out = driver::run(&mut engine, w, OPT).unwrap();
+    (out, engine.queue().clone())
+}
+
+fn told_to_decide(w: &Fake) -> usize {
+    w.words.iter().filter(|w| matches!(w, Words::Decide { question, .. } if question.starts_with("синий?"))).count()
+}
+
+#[test]
+fn a_question_nobody_answers_goes_back_to_its_agent_to_decide() {
+    let mut w = Fake::new(&[Plan::Questions]);
+    let options = ["синий", "красный"];
+    let report: Report = serde_json::from_value(json!({
+        "at": w.now, "status": "question", "why": [], "changed": [], "verified": [], "not_verified": [], "question": "синий?", "options": options
+    }))
+    .unwrap();
+    // Варианты пишутся в комментарий вместе с вопросом.
+    w.questions.insert("t-0".into(), report.asked());
+    w.reports.insert("t-0".into(), report);
+    let (out, _) = run_with(&mut w, decides_after(30));
+    assert_eq!((out, w.wakes, told_to_decide(&w)), (Outcome::Finished, 1, 1), "{:?}", w.said);
+    assert_eq!(w.looks, 1, "git спрашивают один раз на вопрос");
+    let [comment] = &w.answers[..] else { panic!("{:?}", w.answers) };
+    for part in ["Человек не ответил за 30 минут", "«синий»", "DECISION:", "«Решать вам:»"]
+    {
+        assert!(comment.contains(part), "{part}: {comment}");
+    }
+    assert_eq!(told(&w, "агент решит сам"), 1, "{:?}", w.said);
+    assert_eq!(told(&w, "Человек не ответил за 30 минут: агент решает сам; он советовал: синий"), 1, "{:?}", w.said);
+}
+
+#[test]
+fn an_answer_of_the_person_wins_up_to_the_last_moment() {
+    // Срок наступает где-то здесь: ответ на любой секунде рядом с ним доходит один.
+    let mut w = Fake::new(&[Plan::Questions]);
+    run_with(&mut w, decides_after(1));
+    let over = w.secs();
+    let (mut person, mut own) = (0, 0);
+    for at in (over - 60..over + 10).step_by(2) {
+        let mut w = Fake::new(&[Plan::Questions]);
+        w.demands = vec![(at, Demand::Answer { issue: "t-0".into(), text: "красный".into() })];
+        let (out, _) = run_with(&mut w, decides_after(1));
+        assert_eq!((out, w.wakes, w.words.len(), w.answers.len()), (Outcome::Finished, 1, 1, 1), "{at}: {:?}", w.said);
+        match &w.words[0] {
+            Words::Answer(text) => person += usize::from(text == "красный" && w.answers == ["красный"]),
+            _ => own += 1,
+        }
+    }
+    assert_eq!(person + own, 35);
+    assert!(person > 0 && own > 0, "{person} {own}");
+}
+
+#[test]
+fn an_answer_given_while_the_agent_is_being_told_to_decide_still_wins() {
+    let mut w = Fake::new(&[Plan::Questions]);
+    w.late = Some(Demand::Answer { issue: "t-0".into(), text: "красный".into() });
+    let (out, _) = run_with(&mut w, decides_after(1));
+    assert!(w.late.is_none(), "ответ пришёл между решением и побудкой");
+    assert_eq!(
+        (out, w.words, w.answers),
+        (Outcome::Finished, vec![Words::Answer("красный".into())], vec!["красный".into()])
+    );
+}
+
+#[test]
+fn a_question_decided_at_once_does_not_call_the_person() {
+    let mut w = Fake::new(&[Plan::Questions]);
+    let (out, _) = run_with(&mut w, decides_after(0));
+    assert_eq!((out, told_to_decide(&w)), (Outcome::Finished, 1), "{:?}", w.said);
+    assert!(w.called.is_empty(), "{:?}", w.called);
+    assert!(w.answers[0].starts_with("По правилу этого вида задач ответа человека не ждут"), "{:?}", w.answers);
+}
+
+#[test]
+fn a_question_of_a_risky_task_and_one_git_cannot_judge_wait_for_the_person() {
+    let moved = Touched { paths: vec!["db/migrations/1.sql".into()], checks: false };
+    for past in [Some(Past { touched: moved, ..Past::default() }), None] {
+        let mut w = Fake::new(&[Plan::Questions]);
+        w.past = past;
+        w.demands = vec![(20_000, Demand::Answer { issue: "t-0".into(), text: "красный".into() })];
+        let (out, _) = run_with(&mut w, decides_after(30));
+        assert_eq!(out, Outcome::Finished, "{:?}", w.said);
+        assert_eq!((w.words, w.answers), (vec![Words::Answer("красный".into())], vec!["красный".to_owned()]));
+        assert!(w.looks < 400, "не чаще раза в минуту: {}", w.looks);
+    }
 }
 
 #[test]

@@ -2636,6 +2636,26 @@ fn a_question_calls_the_person_once_and_quiet_calls_nobody() {
 }
 
 #[test]
+fn a_question_without_an_answer_is_given_back_to_its_agent() {
+    let s = Stand::new("decides");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:medium"]}]"#,
+    );
+    s.file("asked", "");
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file("home/.config/bdvr/config.json", r#"{"answers":{"medium":"now"}}"#);
+    let out = s.run(&["run", "--group", "rel"]);
+    let (said, read) = (text(&out), |name| fs::read_to_string(s.root.join(name)).unwrap_or_default());
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("агент решает сам"), "{said}");
+    let (calls, written) = (read("calls"), read("written"));
+    assert_eq!(calls.matches("Nobody answered your question on the task `shop-1`: какой цвет?").count(), 1, "{calls}");
+    assert_eq!(written.matches(" ANSWER: ").count(), 1, "{written}");
+    assert!(written.contains("это пишет очередь. Агент, реши сам"), "{written}");
+}
+
+#[test]
 fn the_persons_own_command_gets_the_call_and_its_output_is_shown_nowhere() {
     let one = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#;
     let ran = |name: &str, state: &str, command: &str, args: &[&str]| {

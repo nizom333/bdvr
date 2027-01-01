@@ -184,9 +184,11 @@ fn a_risky_question_waits_until_its_own_kind_allows_it() {
         (Kind::Money, "Оплату проводить сразу?"),
         (Kind::Money, "Пускать ли без пароля?"),
         (Kind::Money, "Should the login expire?"),
+        (Kind::Money, "Сколько живёт userSession?"),
         (Kind::Database, "Менять схему таблицы заказов?"),
         (Kind::Database, "Удалить старые записи пользователей?"),
         (Kind::Database, "Drop the old rows?"),
+        (Kind::Database, "Вызывать ли dropTable при установке?"),
         (Kind::Checks, "Тест падает: убрать его или чинить?"),
         (Kind::Checks, "Отключить проверку формата?"),
         (Kind::Checks, "Skip the failing test?"),
@@ -219,7 +221,10 @@ fn a_task_the_person_leads_by_steps_and_a_question_left_to_them_wait() {
         assert_eq!(decides(&task(json!({ "labels": labels })), &all, COLOUR), minutes, "{labels}");
     }
     assert_eq!(kinds::decides(&task(json!({})), true, &all, &Past::default(), COLOUR), None, "«звать всегда»");
-    assert_eq!(decides(&task(json!({})), &all, "Решать вам: синяя или зелёная?"), None);
+    for mark in ["Решать вам:", "«Решать вам:»", "**решать вам**:", "\n> Решать вам —"]
+    {
+        assert_eq!(decides(&task(json!({})), &all, &format!("{mark} синяя или зелёная?")), None, "{mark}");
+    }
 }
 
 #[test]

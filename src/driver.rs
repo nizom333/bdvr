@@ -17,6 +17,7 @@ use crate::engine::{
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
+use crate::kinds::Past;
 use crate::machine::Strain;
 use crate::model::Issue;
 use crate::pace::{Cause, Limits};
@@ -28,6 +29,11 @@ use crate::spans::Phase;
 use crate::words;
 
 const TICK: Duration = Duration::from_secs(2);
+
+/// Когда снова смотреть, что изменила спросившая задача, если git не ответил.
+const LOOK_AGAIN: SignedDuration = SignedDuration::from_mins(1);
+
+const ANSWERED: &str = "на вопрос ответили в комментариях";
 const TASKS_EVERY: SignedDuration = SignedDuration::from_secs(10);
 const SESSIONS_EVERY: SignedDuration = SignedDuration::from_secs(5);
 const LIMITS_EVERY: SignedDuration = SignedDuration::from_mins(10);
@@ -121,7 +127,9 @@ pub trait World: Memory {
     fn question(&mut self, issue: &str) -> Result<Option<String>>;
     /// Последний отчёт задачи, сданный командой `bdvr report`.
     fn report(&mut self, issue: &str) -> Option<Report>;
-    /// Записать ответ человека к задаче.
+    /// Что о задаче известно сверх её описания: по этому решают, вправе ли агент ответить на вопрос сам.
+    fn touched(&mut self, is: &Issue) -> Result<Past>;
+    /// Записать ответ на вопрос задачи.
     fn answer(&mut self, issue: &str, text: &str) -> Result<()>;
     /// Поручения человека, которые ещё не выполнены.
     fn demands(&mut self) -> Result<Vec<(i64, Demand)>>;
@@ -368,6 +376,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             }
             eyes.record(engine, world, &before)?;
         }
+        eyes.time_questions(engine, world);
         eyes.call(engine, world)?;
         if engine.reviews(eyes.reviewing(engine.queue())) {
             world.save(engine.queue())?;
@@ -384,8 +393,8 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         if queue.pause.is_some() && leaves && !moving {
             return Ok(Outcome::Paused);
         }
-        // Ждущая своего часа не даёт компьютеру уснуть: иначе ночной запуск проспали бы.
-        let waits = queue.pause.is_none() && queue.begin.is_some_and(|at| world.now() < at);
+        // Ждущая своего часа не даёт компьютеру уснуть: иначе ночной запуск проспали бы, как и срок вопроса.
+        let waits = queue.pause.is_none() && queue.begin.is_some_and(|at| world.now() < at) || !eyes.terms.is_empty();
         world.keep_awake(moving || waits);
         let before = mark(world);
         world.sleep(TICK);
@@ -449,6 +458,10 @@ struct Eyes {
     calm: HashSet<String>,
     /// Сколько комментариев было у спросившей задачи, когда их читали.
     talks: HashMap<String, u64>,
+    /// Что изменила спросившая задача: вопрос, когда смотрели и ответ, если он был.
+    looks: HashMap<String, (String, Timestamp, Option<Past>)>,
+    /// Вопросы, которым назван срок, и сам срок.
+    terms: HashMap<(String, String), Timestamp>,
     /// Задачи, чью работу сейчас проверяют и вливают.
     checking: HashSet<String>,
     /// Оценённые раньше кода ради правил по видам.
@@ -516,6 +529,8 @@ impl Eyes {
             slept: None,
             calm: HashSet::new(),
             talks: HashMap::new(),
+            looks: HashMap::new(),
+            terms: HashMap::new(),
             told: HashSet::new(),
             checking: HashSet::new(),
             sized: HashSet::new(),
@@ -928,13 +943,97 @@ impl Eyes {
                 Some(None) => {
                     self.talks.remove(&issue);
                     engine.answered(&issue, Words::Hint);
-                    world.say(Some(&issue), "на вопрос ответили в комментариях");
+                    world.say(Some(&issue), ANSWERED);
                     world.save(engine.queue())?;
                 }
                 None => {}
             }
         }
         Ok(())
+    }
+
+    /// Сверяет сроки вопросов. Вышедшие движок вернёт агентам на следующем шаге: до него ещё раз прочтут
+    /// поручения и комментарии, и ответ человека окажется первым.
+    fn time_questions(&mut self, engine: &mut Engine, world: &mut impl World) {
+        let asked = engine.queue().parked.iter().filter_map(|p| match &p.why {
+            Why::Question { text } => Some((p.issue.clone(), text.clone())),
+            _ => None,
+        });
+        let asked: Vec<_> = asked.collect();
+        let now = world.now();
+        let (mut due, mut terms) = (HashMap::new(), HashMap::new());
+        for (issue, text) in asked {
+            // Сначала без git: чаще всего ответ виден уже по самой задаче и вопросу.
+            if engine.deadline(&issue, &self.forest, &Past::default()).is_none() {
+                continue;
+            }
+            let Some(past) = self.look(world, &issue, &text, now) else { continue };
+            let Some(at) = engine.deadline(&issue, &self.forest, &past) else { continue };
+            if at <= now {
+                due.insert(issue.clone(), text.clone());
+            } else if self.terms.get(&(issue.clone(), text.clone())) != Some(&at) {
+                world.say(Some(&issue), &words::decides_at(at));
+            }
+            terms.insert((issue, text), at);
+        }
+        self.terms = terms;
+        engine.overdue(due);
+    }
+
+    /// Что изменила спросившая задача; `None` — не прочиталось, и вопрос ждёт человека.
+    fn look(&mut self, world: &mut impl World, issue: &str, text: &str, now: Timestamp) -> Option<Past> {
+        let kept = self
+            .looks
+            .get(issue)
+            .filter(|(asked, at, past)| asked == text && (past.is_some() || now.duration_since(*at) < LOOK_AGAIN));
+        if let Some((_, _, past)) = kept {
+            return past.clone();
+        }
+        let answer = self.forest.get(issue).map(|is| world.touched(is))?;
+        let past = self.heard(world, "изменения задачи", answer);
+        self.looks.insert(issue.to_owned(), (text.to_owned(), now, past.clone()));
+        past
+    }
+
+    /// Записывает, что вопрос решит агент, — если человек не опередил. `None` — ответ человека уже пришёл или
+    /// задача не читается: сейчас агента не будить. `false` — слова к сессии сменились, движок решит заново.
+    fn delegate(
+        &mut self,
+        engine: &mut Engine,
+        world: &mut impl World,
+        issue: &str,
+        words: &Words,
+    ) -> Result<Option<bool>> {
+        let Words::Decide { question, asked, reserved } = words else { return Ok(Some(true)) };
+        let of_person = |(_, demand): &(i64, Demand)| matches!(demand, Demand::Answer { issue: id, .. } if id == issue);
+        if world.demands()?.iter().any(of_person) {
+            return Ok(None);
+        }
+        let answer = world.question(issue);
+        let Some(now) = self.heard(world, "комментарии", answer) else { return Ok(None) };
+        let before = engine.queue().clone();
+        match now {
+            None => {
+                engine.answered(issue, Words::Hint);
+                world.say(Some(issue), ANSWERED);
+            }
+            Some(new) if new != *question => engine.asked_anew(issue, new, world.now()),
+            Some(_) => {
+                engine.delegated(issue, question);
+                world.save(engine.queue())?;
+                let report = world.report(issue);
+                let advised = report.as_ref().and_then(|r| r.options_for(question).first()).map(String::as_str);
+                let waited = world.now().duration_since(*asked);
+                let written = world.answer(issue, &words::decide_yourself(waited, advised, reserved));
+                if self.heard(world, "ответ", written).is_none() {
+                    return Ok(None);
+                }
+                world.say(Some(issue), &words::decides_itself(waited, advised));
+                return Ok(Some(true));
+            }
+        }
+        self.record(engine, world, &before)?;
+        Ok(Some(false))
     }
 
     /// Выполняет решения движка, пока ему есть что решать; `true` — всё сделано.
@@ -1039,6 +1138,11 @@ impl Eyes {
                 }
                 Decision::Renew { issue, session, words, flaw, context } => {
                     let Some(is) = self.forest.get(&issue).cloned() else { return Ok(false) };
+                    match self.delegate(engine, world, &issue, &words)? {
+                        None => return Ok(false),
+                        Some(false) => continue,
+                        Some(true) => {}
+                    }
                     tell_returned(world, &issue, &words);
                     let raised = engine.queue().raised.get(&issue).cloned();
                     let start =
@@ -1051,6 +1155,11 @@ impl Eyes {
                     self.settle(engine, world, &issue, said, answer)?;
                 }
                 Decision::Wake { issue, session, words } => {
+                    match self.delegate(engine, world, &issue, &words)? {
+                        None => return Ok(false),
+                        Some(false) => continue,
+                        Some(true) => {}
+                    }
                     tell_returned(world, &issue, &words);
                     let before = mark(world);
                     let answer = world.wake(&issue, &session, &words);
@@ -1245,7 +1354,13 @@ impl Eyes {
     fn call(&mut self, engine: &mut Engine, world: &mut impl World) -> Result<()> {
         let queue = engine.queue();
         let mut calls: Vec<(Option<String>, String, String)> = Vec::new();
-        for p in queue.parked.iter().filter(|p| !p.why.returns() && !p.why.writes()) {
+        // Срок уже вышел — значит, правило велит агенту решать сразу: отвлекать человека незачем.
+        let now = world.now();
+        let due = |p: &Parked| match &p.why {
+            Why::Question { text } => self.terms.get(&(p.issue.clone(), text.clone())).is_some_and(|at| *at <= now),
+            _ => false,
+        };
+        for p in queue.parked.iter().filter(|p| !p.why.returns() && !p.why.writes() && !due(p)) {
             let whole = words::trouble(&p.why);
             let why = words::line(&whole);
             // О новом плане зовут снова, а в уведомление его пункты не помещаются.

@@ -432,7 +432,7 @@ pub fn before(step: Before, is: &Issue, always: bool, rules: &Rules, begun: Opti
 /// Через сколько минут без ответа агент решит вопрос `asked` сам; `None` — только человек. Задачу, которую
 /// человек ведёт по шагам или ждёт перед слиянием, и «всегда» правило вида не отменяет.
 pub fn decides(is: &Issue, always: bool, rules: &Rules, past: &Past, asked: &str) -> Option<u32> {
-    if rate::stops(is, always) || asked.trim_start().starts_with(words::YOURS) {
+    if rate::stops(is, always) || left_to_person(asked) {
         return None;
     }
     let (mut kinds, own) = rules.fitting(is, past.begun, &past.touched);
@@ -450,10 +450,10 @@ pub fn decides(is: &Issue, always: bool, rules: &Rules, past: &Past, asked: &str
 
 // По каким словам виден риск вопроса: до трёх букв — слово целиком, длиннее — его начало. Лишнее совпадение
 // лишь оставит вопрос человеку.
-const MONEY: &str = "деньг денег денеж оплат оплач плате платн платит плати стоимост тариф подписк биллинг рубл доллар \
+const MONEY: &str = "деньг денег денеж оплат оплач сесси списан списат плате платн платит плати стоимост тариф подписк биллинг рубл доллар \
     скидк возврат логин парол авториз аутентиф доступ токен секрет ключ роль роли админ учетн \
     money pay paid payment price pricing bill invoice refund charg subscri discount login logout signin signup \
-    password passwd auth access secret token credential permission role admin key keys";
+    password passwd session auth access secret token credential permission role admin key keys";
 /// «Входные данные» — не вход, «центр» — не цена, «счётчик» — не счёт: эти слова сверяются целиком.
 const WHOLE: &str =
     "вход входа входу входе входом права прав правам правами цена цене цены цену ценой счет счета счету";
@@ -464,9 +464,25 @@ const CHECKS: &str = "тест провер линт критери test check l
 const WEAKEN: &str = "ослаб убра убер убир отключ выключ пропус снят сним сниз смягч игнор замен измен поменя менят обойти \
     обход закоммент без skip disabl weak ignor relax loos lower chang replac bypass comment without off xfail";
 
+/// Агент сам оставил вопрос человеку. Метку он может взять в кавычки или выделить: ждать надо и тогда.
+fn left_to_person(asked: &str) -> bool {
+    let letters = |text: &str| text.to_lowercase().split(|c: char| !c.is_alphanumeric()).collect::<String>();
+    letters(asked.trim_start().lines().next().unwrap_or_default()).starts_with(&letters(words::YOURS))
+}
+
 /// О каких рискованных видах спрашивают.
 fn about(asked: &str) -> Vec<Kind> {
-    let text = asked.to_lowercase().replace('ё', "е");
+    // `dropTable` — два слова.
+    let mut apart = String::with_capacity(asked.len());
+    let mut small = false;
+    for c in asked.chars() {
+        if small && c.is_uppercase() {
+            apart.push(' ');
+        }
+        small = c.is_lowercase();
+        apart.push(c);
+    }
+    let text = apart.to_lowercase().replace('ё', "е");
     let all: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let has = |starts: &str| {
         let starts: Vec<&str> = starts.split_whitespace().collect();

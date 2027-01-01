@@ -8,6 +8,7 @@ use bdvr::board::{Board, Total};
 use bdvr::engine::Words;
 use bdvr::finish::Flaw;
 use bdvr::journal::{Advisor, Call, Halt, HaltKind, Journal, Paid, Spend};
+use bdvr::kinds::Kind;
 use bdvr::stop::{self, Mark};
 use bdvr::study::{Cause, Output, Part, Purpose, Spent, Tool};
 use bdvr::words;
@@ -547,6 +548,12 @@ fn every_message_of_the_queue_is_known_by_its_text() {
         (Words::Halted, Cause::Halted),
         (Words::Answer("да".into()), Cause::Answer),
         (Words::Hint, Cause::Hint),
+        (
+            Words::Decide {
+                question: "синий,\nда?".into(), asked: Timestamp::UNIX_EPOCH, reserved: vec![Kind::Money]
+            },
+            Cause::Unanswered,
+        ),
         (fix(Flaw::Uncommitted { files: files() }), Cause::Uncommitted),
         (fix(Flaw::Conflict { files: files() }), Cause::Conflict),
         (fix(Flaw::NewCode { files: files() }), Cause::NewCode),
@@ -555,7 +562,9 @@ fn every_message_of_the_queue_is_known_by_its_text() {
         (fix(Flaw::Check { code: Some(1), tail: String::new(), minutes: 20, both: String::new() }), Cause::Check),
         (fix(Flaw::Accept { what: files(), both: String::new() }), Cause::Accept),
     ] {
-        assert_eq!(words::woke(&words::wake("x-1", &said)), cause, "{said:?}");
+        let told = words::wake("x-1", &said);
+        assert_eq!(words::woke(&told), cause, "{said:?}");
+        assert!(!matches!(said, Words::Decide { .. }) || !told.contains('\n'), "{told}");
         if !matches!(said, Words::GoOn | Words::Halted) {
             let returned = matches!(said, Words::Fix(_));
             let task = |handed| {

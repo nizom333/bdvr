@@ -1957,6 +1957,27 @@ fn the_list_of_a_project_in_a_subfolder_counts_from_that_folder() {
 }
 
 #[test]
+fn what_a_task_changed_so_far_counts_uncommitted_work_and_not_that_of_others() {
+    let p = Project::new();
+    p.shared(&[("tests/a_test.rs", "1\n"), ("tests/b_test.rs", "1\n")]);
+    let at = p.task(&[("src/a.rs", "1\n")]);
+    // Пока задача шла, в общую ветку влили чужое.
+    p.shared(&[("db/migrations/9.sql", "1\n"), ("tests/c_test.rs", "1\n")]);
+    let work = p.work();
+    assert_eq!(work.so_far("t-1").unwrap(), Touched { paths: vec!["src/a.rs".into()], checks: false });
+
+    fs::remove_file(at.join("tests/a_test.rs")).unwrap();
+    fs::create_dir_all(at.join("db/migrations")).unwrap();
+    fs::write(at.join("db/migrations/1.sql"), "1\n").unwrap();
+    let before = git(&at, &["status", "--porcelain"]);
+    let touched = work.so_far("t-1").unwrap();
+    assert_eq!(touched.paths, ["src/a.rs", "tests/a_test.rs", "db/migrations/1.sql"]);
+    assert!(touched.checks, "тест удалён, хоть и не закоммичен");
+    assert_eq!(git(&at, &["status", "--porcelain"]), before, "копия осталась как была");
+    assert!(git(&at, &["stash", "list"]).is_empty());
+}
+
+#[test]
 fn cut_tests_cannot_be_hidden() {
     let p = Project::new();
     p.shared(&[

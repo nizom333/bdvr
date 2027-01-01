@@ -11,7 +11,7 @@ use bdvr::engine::{
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::journal::{Halt, HaltKind, Pulse};
-use bdvr::kinds::Before;
+use bdvr::kinds::{Answer, Before, Kind, Past, Rule, Rules};
 use bdvr::machine::Strain;
 use bdvr::rate::Level;
 use bdvr::words;
@@ -302,6 +302,64 @@ fn question_gives_the_place_to_the_next_task() {
     let f = wide(&[("a", "in_progress"), ("b", "closed")]);
     e.sessions(busy(&[]), now);
     assert_eq!(e.step(&view(&f, now, 1)), wake("a", Words::Answer("да".into())), "начатая — раньше новых");
+}
+
+#[test]
+fn an_overdue_question_is_decided_once_and_the_person_may_still_step_in() {
+    let mut e = engine();
+    let mut rules = Rules::default();
+    rules.set(Kind::Medium, Rule { answer: Some(Answer::After(10)), ..Rule::default() });
+    e.call_rules(rules.clone());
+    let f = wide(&[("a", "in_progress"), ("b", "closed"), ("c", "closed"), ("d", "closed"), ("e", "closed")]);
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    let ask = |e: &mut Engine, now| {
+        e.sessions(state("qa", State::Done), now);
+        e.step(&view(&f, now, 1));
+        let now = now + QUIET;
+        e.sessions(state("qa", State::Done), now);
+        assert_eq!(e.step(&view(&f, now, 1)), Decision::ReadTalk { issue: "a".into() });
+        e.talk("a", Some("синий?".into()));
+        let next = e.step(&view(&f, now, 1));
+        assert!(matches!(why(e, "a"), Some(Why::Question { .. })), "{next:?} {:?}", e.queue());
+        now
+    };
+    let now = ask(&mut e, t(60));
+    let past = Past::default();
+    assert_eq!(e.deadline("a", &f, &past), Some(now + SignedDuration::from_mins(10)));
+    let over = now + SignedDuration::from_mins(10);
+    e.sessions(busy(&[]), over);
+    assert_ne!(e.step(&view(&f, over, 1)), wake("a", Words::GoOn), "сам движок срока не назначает");
+    assert!(why(&e, "a").is_some());
+
+    let due = || HashMap::from([("a".to_owned(), "синий?".to_owned())]);
+    let decide = Words::Decide { question: "синий?".into(), asked: now, reserved: Kind::RISKY.to_vec() };
+    // Чужой текст — другой вопрос.
+    e.overdue(HashMap::from([("a".to_owned(), "красный?".to_owned())]));
+    e.step(&view(&f, over, 1));
+    assert!(why(&e, "a").is_some());
+
+    let copy = |e: &Engine| {
+        let mut copy = Engine::new(e.queue().clone());
+        copy.sessions(busy(&[]), over);
+        copy
+    };
+    let mut other = copy(&e);
+    other.overdue(due());
+    assert_eq!(other.step(&view(&f, over, 1)), wake("a", decide.clone()));
+    // Ещё не сказали: человек успевает ответить, а новое правило — отменить.
+    let mut ruled = copy(&other);
+    assert!(other.takes_answer("a") && other.answered("a", Words::Answer("да".into())));
+    assert_eq!(other.step(&view(&f, over, 1)), wake("a", Words::Answer("да".into())));
+    ruled.call_rules(Rules::default());
+    assert_eq!(ruled.step(&view(&f, over, 1)), Decision::ReadTalk { issue: "a".into() });
+
+    e.overdue(due());
+    assert_eq!(e.step(&view(&f, over, 1)), wake("a", decide));
+    e.delegated("a", "синий?");
+    e.launched("a", "qa".into(), over);
+    assert!(!e.takes_answer("a"), "уже сказали: второго ответа нет");
+    ask(&mut e, over + LAUNCH_GRACE);
+    assert_eq!(e.deadline("a", &f, &past), None, "о том же второй раз решает человек");
 }
 
 #[test]

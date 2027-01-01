@@ -781,6 +781,20 @@ impl Finish {
         record(&self.logs, files, Some(git(&["log", "--oneline", "--no-decorate", "--no-merges", &range])));
     }
 
+    /// Что задача изменила к этой минуте, вместе с незакоммиченным.
+    pub fn so_far(&self) -> Result<Touched> {
+        if let Some(work) = &self.work {
+            return work.so_far(&self.issue);
+        }
+        if places::git(&self.project, &["rev-parse", "HEAD"]).is_empty() {
+            return self.touched_alone("");
+        }
+        let work = Work::at(&self.project);
+        let mut touched = self.touched_alone(&work.snapshot(&self.project)?)?;
+        touched.paths.extend(work.new_files(&self.project)?);
+        Ok(touched)
+    }
+
     /// Что задача изменила без общей ветки; `head` пуст в папке без git — там судят только по самой задаче.
     fn touched_alone(&self, head: &str) -> Result<Touched> {
         if head.is_empty() {

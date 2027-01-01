@@ -214,6 +214,7 @@ fn cause(c: Cause) -> &'static str {
         Cause::Halted => "продолжение после обрыва",
         Cause::Answer => "ответ человека",
         Cause::Hint => "ответ в комментариях",
+        Cause::Unanswered => "вопрос без ответа",
         Cause::Compaction => "сжатие контекста",
         Cause::Uncommitted => "возврат: незакоммиченное",
         Cause::Conflict => "возврат: конфликт слияния",

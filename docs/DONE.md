@@ -828,4 +828,5 @@
       Проверено `tests/kinds.rs`, `driver`, `how`, `settings` и тестом `a_question_without_an_answer_is_given_back_to_its_agent` в `tests/cli.rs`.
 - [x] Плавающий провал полного прогона (bdvr-auto.24, `src/board.rs`): `Board::hold` пробует занятый замок до полусекунды, потому что отпущенный ещё миг держит запускаемая рядом программа, и уборка оставляла доску.
       Проверено `tests/board.rs` и `tests/clean.rs`.
-- [x] Окно не затирает то, что очередь записала перед концом (bdvr-auto.25, `src/board.rs`, `clippy.toml`): `Board::hold` снова пробует замок один раз, а ждёт его только уборка через `Board::hold_waiting`. Проверено `desk/src/act.rs` (порядок, начало и отмена при ведущем, что отпускает замок посреди действия) и `tests/board.rs`, `tests/clean.rs`.
+- [x] Окно не затирает то, что очередь записала перед концом (bdvr-auto.25, `src/board.rs`, `clippy.toml`): `Board::hold` снова пробует замок один раз, а ждёт его только уборка через `Board::hold_waiting`.
+  Проверено `desk/src/act.rs` (порядок, начало и отмена при ведущем, что отпускает замок посреди действия) и `tests/board.rs`, `tests/clean.rs`.

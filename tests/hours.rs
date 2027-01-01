@@ -77,7 +77,7 @@ fn a_clock_change_and_a_move_do_not_shift_the_hours() {
         let opens = week("23-9").closed_until(now, &berlin).unwrap();
         assert_eq!(opens, at(&evening.replace("T20", "T23"), &berlin));
     }
-    assert_eq!(week("23-9").closed_until(at("2027-03-28T09:00", &berlin), &berlin).is_some(), true);
+    assert!(week("23-9").closed_until(at("2027-03-28T09:00", &berlin), &berlin).is_some());
     assert_eq!(week("23-9").closed_until(at("2027-03-28T08:59", &berlin), &berlin), None);
     // Часа, который перевод пропустил, в этот день нет, а начатый им отрезок начинается сразу после.
     let night = at("2027-03-28T01:30", &berlin);

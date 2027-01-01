@@ -6,6 +6,7 @@
 //! говорит через `board`.
 
 pub mod accept;
+pub mod advice;
 pub mod arch;
 pub mod bd;
 pub mod bench;

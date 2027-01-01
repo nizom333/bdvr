@@ -800,3 +800,6 @@
       Проверено `native/tests/auto.rs`, тестами в `desk/src/auto.rs` и `scripts/native-look.sh AutoWhen`.
 - [x] Что очередь решила сама (bdvr-auto.6, `src/decided.rs`, `src/words/queue.rs`, `src/app/queue.rs`): каждое решение без человека — одна запись с причиной, `bdvr digest` показывает их с командой возврата, пока он возможен; `bdvr flaky --task` заводит задачу о мигнувшей проверке.
       Проверено `tests/decided.rs`, `tests/driver.rs`, `tests/finish.rs`, `tests/cli.rs`.
+
+- [x] Предложения ослабить или усилить правило (bdvr-auto.7, `src/advice.rs`, `src/words/settings.rs`): по принятому без правок предлагают отпустить вид, по частым правкам — звать раньше, рискованные не отпускают, отказ помнят.
+      Проверено `tests/advice.rs`; экрана и команды ещё нет.

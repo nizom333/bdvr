@@ -38,6 +38,9 @@ const RENEWED: &str = "and do not start the task over.\n";
 
 const HAD_HANDED: &str = "It had handed its work in with the line READY.";
 
+/// С этих слов агент начинает вопрос, который оставляет человеку: сам он его больше не решает.
+pub const YOURS: &str = "Решать вам:";
+
 const ANSWERED: &str = "The earlier session asked a question and somebody answered it:";
 
 /// Строка «Что делает агент»: одно действие из журнала сессии.

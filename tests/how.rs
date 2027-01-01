@@ -6,7 +6,7 @@ use bdvr::engine::{Patience, Queue};
 use bdvr::flow::{Flow, Land, Push};
 use bdvr::forest::Target;
 use bdvr::how::{self, How, Uncalled};
-use bdvr::kinds::{Kind, Rules};
+use bdvr::kinds::{Answer, Kind, Rules};
 use bdvr::settings::{self, Checks, Layer, Origin, Value};
 use jiff::Timestamp;
 
@@ -382,6 +382,20 @@ fn rules_chosen_on_the_board_replace_the_file_of_the_person_but_not_of_the_proje
     board.save(&queue).unwrap();
     how::send_rules(&board, &how).unwrap();
     assert!(matches!(&board.demands().unwrap()[..], [(_, Demand::Rules { rules })] if *rules == how.rules));
+}
+
+#[test]
+fn a_changed_answer_to_questions_is_named_and_another_branch_does_not_shorten_it() {
+    let file = |origin, answer: &str| settings::layer(origin, &format!(r#"{{"answers":{{"hard":"{answer}"}}}}"#)).0;
+    let files = |project, person| vec![file(Origin::Project, project), file(Origin::Person, person)];
+    let mut how = How::new(flags(&[]), files("60", "now"));
+    let hard = |how: &How| how.rules.get(Kind::Hard).and_then(|rule| rule.answer);
+    assert_eq!(hard(&how), Some(Answer::After(60)));
+
+    how.rerule(&files("5", "now"), Some("other"));
+    assert_eq!(hard(&how), Some(Answer::After(60)), "файл проекта из чужой ветки");
+    assert_eq!(how.rerule(&files("5", "now"), None), ["настройка answers.hard: было 60, стало 5"]);
+    assert_eq!(how.rerule(&files("5", "wait"), None).first().unwrap(), "настройка answers.hard: было 5, стало wait");
 }
 
 #[test]

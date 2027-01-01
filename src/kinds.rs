@@ -7,7 +7,55 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Issue;
 use crate::rate::{self, Level};
-use crate::{forest, work};
+use crate::{forest, words, work};
+
+/// Ждать ли ответа человека на вопрос агента. Чем больше, тем строже.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum Answer {
+    /// Столько минут; дальше агент решает сам. Ноль — сразу.
+    After(u32),
+    Wait,
+}
+
+/// Слова настройки; остальное — минуты.
+pub const WAIT: &str = "wait";
+const NOW: &str = "now";
+/// Неделя: дольше — это уже «ждать».
+pub const LONGEST: u32 = 7 * 24 * 60;
+
+impl Answer {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            WAIT => Some(Self::Wait),
+            NOW => Some(Self::After(0)),
+            n => n.parse().ok().filter(|n| *n <= LONGEST).map(Self::After),
+        }
+    }
+}
+
+impl std::fmt::Display for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Wait => f.write_str(WAIT),
+            Self::After(0) => f.write_str(NOW),
+            Self::After(n) => write!(f, "{n}"),
+        }
+    }
+}
+
+impl From<Answer> for String {
+    fn from(answer: Answer) -> Self {
+        answer.to_string()
+    }
+}
+
+impl From<String> for Answer {
+    fn from(text: String) -> Self {
+        // Слово следующей версии: не поняв его, за человека не решают.
+        Self::parse(&text).unwrap_or(Self::Wait)
+    }
+}
 
 /// Остановки одного вида. Запись читают и прежние, и следующие версии: незнакомое поле пропускается,
 /// недостающее — «не останавливать».
@@ -22,6 +70,8 @@ pub struct Rule {
     pub accept: bool,
     /// Перед слиянием.
     pub merge: bool,
+    /// Что делать с вопросом агента; `None` — не сказано.
+    pub answer: Option<Answer>,
 }
 
 /// Слово настройки «остановок нет».
@@ -98,10 +148,15 @@ impl Rule {
 
     /// Как записано в настройках.
     pub fn text(self) -> String {
-        if self == Self::default() { NONE.into() } else { self.words().join(",") }
+        if self.stops() { self.words().join(",") } else { NONE.into() }
     }
 
-    /// Остановки обоих.
+    /// Есть ли хоть одна остановка.
+    pub fn stops(self) -> bool {
+        self.has().iter().any(|(_, on)| *on)
+    }
+
+    /// Остановки обоих и более строгий ответ на вопросы.
     #[must_use]
     pub fn join(self, other: Self) -> Self {
         Self {
@@ -109,6 +164,7 @@ impl Rule {
             check: self.check || other.check,
             accept: self.accept || other.accept,
             merge: self.merge || other.merge,
+            answer: self.answer.max(other.answer),
         }
     }
 
@@ -120,12 +176,14 @@ impl Rule {
             check: self.check && !other.check,
             accept: self.accept && !other.accept,
             merge: self.merge && !other.merge,
+            answer: None,
         }
     }
 }
 
 /// Виды, которые очередь узнаёт сама.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Simple,
     Medium,
@@ -154,6 +212,22 @@ impl Kind {
             Self::Checks => "stops.checks",
         }
     }
+
+    /// Ключ настройки о вопросах агента.
+    pub fn answer_key(self) -> &'static str {
+        match self {
+            Self::Simple => "answers.simple",
+            Self::Medium => "answers.medium",
+            Self::Hard => "answers.hard",
+            Self::Bug => "answers.bug",
+            Self::Money => "answers.money",
+            Self::Database => "answers.database",
+            Self::Checks => "answers.checks",
+        }
+    }
+
+    /// О чём без разрешения именно этого вида за человека не решают.
+    pub const RISKY: [Self; 3] = [Self::Money, Self::Database, Self::Checks];
 }
 
 /// Признак своего вида.
@@ -191,6 +265,16 @@ pub struct Touched {
     pub checks: bool,
 }
 
+/// Что о задаче уже известно сверх её описания.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Past {
+    /// С какой сложностью её запускали.
+    pub begun: Option<Level>,
+    /// Запускали с риском: метку агент мог снять.
+    pub risky: bool,
+    pub touched: Touched,
+}
+
 impl Rules {
     /// Правило вида; `None` — о нём ничего не сказано.
     pub fn get(&self, kind: Kind) -> Option<Rule> {
@@ -201,21 +285,51 @@ impl Rules {
         self.known.insert(kind.key().into(), rule);
     }
 
-    /// Правила человека и поверх них проекта: проект только добавляет остановки.
+    /// Правила человека и поверх них проекта: проект только добавляет остановки, а ждать ответа может
+    /// лишь дольше.
     #[must_use]
     pub fn with(&self, project: &Self) -> Self {
+        self.merged(project, |own, theirs| match (own, theirs) {
+            // Решать за человека, который об этом не сказал, проект не разрешает.
+            (None, Some(Answer::After(_))) => None,
+            _ => own.max(theirs),
+        })
+    }
+
+    /// Самое строгое из двух правил одного источника.
+    #[must_use]
+    pub fn strictest(&self, other: &Self) -> Self {
+        self.merged(other, Ord::max)
+    }
+
+    fn merged(&self, other: &Self, answer: impl Fn(Option<Answer>, Option<Answer>) -> Option<Answer>) -> Self {
+        let both = |was: Rule, new: Rule| Rule { answer: answer(was.answer, new.answer), ..was.join(new) };
         let mut all = self.clone();
-        for (key, rule) in &project.known {
+        for (key, rule) in &other.known {
             let was = all.known.entry(key.clone()).or_default();
-            *was = was.join(*rule);
+            *was = both(*was, *rule);
         }
-        for new in &project.own {
+        for new in &other.own {
             match all.own.iter_mut().find(|o| o.name == new.name && o.sign == new.sign) {
-                Some(same) => same.rule = same.rule.join(new.rule),
-                None => all.own.push(new.clone()),
+                Some(same) => same.rule = both(same.rule, new.rule),
+                None => all.own.push(Own { rule: both(Rule::default(), new.rule), ..new.clone() }),
             }
         }
         all
+    }
+
+    /// Где файл проекта хотел бы ждать человека меньше, чем велел он сам: вид и что осталось.
+    pub fn softer(&self, project: &Self) -> Vec<(String, Answer)> {
+        let left = |own: Option<Rule>, new: Rule| {
+            let own = own.and_then(|rule| rule.answer).unwrap_or(Answer::Wait);
+            new.answer.filter(|new| *new < own).map(|_| own)
+        };
+        let known = project.known.iter().map(|(key, rule)| (key, left(self.known.get(key).copied(), *rule)));
+        let own = project.own.iter().map(|new| {
+            let same = self.own.iter().find(|o| o.name == new.name && o.sign == new.sign);
+            (&new.name, left(same.map(|o| o.rule), new.rule))
+        });
+        known.chain(own).filter_map(|(name, left)| Some((name.clone(), left?))).collect()
     }
 
     /// Остановки человека, которые файл проекта хотел бы снять: вид и что осталось.
@@ -230,7 +344,7 @@ impl Rules {
 
     /// Ни одно правило ничего не останавливает.
     pub fn idle(&self) -> bool {
-        self.known.values().chain(self.own.iter().map(|o| &o.rule)).all(|rule| *rule == Rule::default())
+        self.known.values().chain(self.own.iter().map(|o| &o.rule)).all(|rule| !rule.stops())
     }
 
     /// Нужна ли оценка сложности и риска раньше кода: без неё неизвестно, показывать ли план.
@@ -246,11 +360,23 @@ impl Rules {
         if self.idle() || rate::moded(is) {
             return Rule::default();
         }
+        let (known, own) = self.fitting(is, begun, touched);
+        let known = known.into_iter().filter_map(|kind| self.get(kind));
+        known.chain(own).fold(Rule::default(), Rule::join)
+    }
+
+    /// Виды задачи и правила своих видов, что к ней подошли.
+    fn fitting(&self, is: &Issue, begun: Option<Level>, touched: &Touched) -> (Vec<Kind>, Vec<Rule>) {
         let mut paths = forest::changing(&is.description);
         paths.extend(touched.paths.iter().cloned());
-        let known = kinds(is, begun, &paths, touched.checks).into_iter().filter_map(|kind| self.get(kind));
         let own = self.own.iter().filter(|o| o.sign.fits(is, &paths)).map(|o| o.rule);
-        known.chain(own).fold(Rule::default(), Rule::join)
+        (kinds(is, begun, &paths, touched.checks), own.collect())
+    }
+
+    /// О чём агенту, который решает сам, всё равно решать нельзя.
+    pub fn reserved(&self) -> Vec<Kind> {
+        let allowed = |kind: &Kind| matches!(self.get(*kind).and_then(|r| r.answer), Some(Answer::After(_)));
+        Kind::RISKY.into_iter().filter(|kind| !allowed(kind)).collect()
     }
 }
 
@@ -301,4 +427,57 @@ pub fn before(step: Before, is: &Issue, always: bool, rules: &Rules, begun: Opti
         Before::Accept => rule.accept,
         Before::Merge => rate::stops(is, always) || rule.merge,
     }
+}
+
+/// Через сколько минут без ответа агент решит вопрос `asked` сам; `None` — только человек. Задачу, которую
+/// человек ведёт по шагам или ждёт перед слиянием, и «всегда» правило вида не отменяет.
+pub fn decides(is: &Issue, always: bool, rules: &Rules, past: &Past, asked: &str) -> Option<u32> {
+    if rate::stops(is, always) || asked.trim_start().starts_with(words::YOURS) {
+        return None;
+    }
+    let (mut kinds, own) = rules.fitting(is, past.begun, &past.touched);
+    kinds.extend(past.risky.then_some(Kind::Money));
+    kinds.extend(about(asked));
+    let said = |kind: &Kind| {
+        let answer = rules.get(*kind).and_then(|rule| rule.answer);
+        answer.or(Kind::RISKY.contains(kind).then_some(Answer::Wait))
+    };
+    match kinds.iter().map(said).chain(own.iter().map(|rule| rule.answer)).max()?? {
+        Answer::After(minutes) => Some(minutes),
+        Answer::Wait => None,
+    }
+}
+
+// По каким словам виден риск вопроса: до трёх букв — слово целиком, длиннее — его начало. Лишнее совпадение
+// лишь оставит вопрос человеку.
+const MONEY: &str = "деньг денег денеж оплат оплач плате платн платит плати стоимост тариф подписк биллинг рубл доллар \
+    скидк возврат логин парол авториз аутентиф доступ токен секрет ключ роль роли админ учетн \
+    money pay paid payment price pricing bill invoice refund charg subscri discount login logout signin signup \
+    password passwd auth access secret token credential permission role admin key keys";
+/// «Входные данные» — не вход, «центр» — не цена, «счётчик» — не счёт: эти слова сверяются целиком.
+const WHOLE: &str =
+    "вход входа входу входе входом права прав правам правами цена цене цены цену ценой счет счета счету";
+const DATABASE: &str = "база базу базы базе базой баз бд миграц таблиц схем колонк sql postgres mysql sqlite database db \
+    migrat table schema column";
+const DELETE: &str = "удал стер стир сотри очист почист снес затер drop delet remov eras wipe truncat purg clear clean";
+const CHECKS: &str = "тест провер линт критери test check lint clippy criteri spec assert ci";
+const WEAKEN: &str = "ослаб убра убер убир отключ выключ пропус снят сним сниз смягч игнор замен измен поменя менят обойти \
+    обход закоммент без skip disabl weak ignor relax loos lower chang replac bypass comment without off xfail";
+
+/// О каких рискованных видах спрашивают.
+fn about(asked: &str) -> Vec<Kind> {
+    let text = asked.to_lowercase().replace('ё', "е");
+    let all: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let has = |starts: &str| {
+        let starts: Vec<&str> = starts.split_whitespace().collect();
+        let fits = |word: &str, start: &str| word == start || start.chars().count() > 3 && word.starts_with(start);
+        all.iter().any(|word| starts.iter().any(|start| fits(word, start)))
+    };
+    let whole = WHOLE.split(' ').any(|word| all.contains(&word));
+    let signs = [
+        (Kind::Money, whole || has(MONEY)),
+        (Kind::Database, has(DATABASE) || has(DELETE)),
+        (Kind::Checks, has(CHECKS) && (has(WEAKEN) || has(DELETE))),
+    ];
+    signs.into_iter().filter(|(_, on)| *on).map(|(kind, _)| kind).collect()
 }

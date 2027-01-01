@@ -3,7 +3,7 @@ use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::kinds::{Kind, Own, Rule, Sign};
+use crate::kinds::{Answer, Kind, Own, Rule, Sign};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
 
 use super::*;
@@ -88,6 +88,10 @@ pub fn allowed(kind: Setting) -> String {
              проверкой, приёмкой и слиянием"
                 .to_owned()
         }
+        Setting::Answer => {
+            "wait — ждать вас, now — агент решает сам сразу, или минуты до его решения, не больше недели (10080)"
+                .to_owned()
+        }
         Setting::Key => "один знак: латинская буква, цифра или знак; h j k l, q и пробел служебные".to_owned(),
     }
 }
@@ -119,8 +123,9 @@ pub const NOT_KINDS: &str = "kinds — не список";
 
 pub fn bad_kind(item: &str) -> String {
     format!(
-        "kinds: запись {item}: нужны name (не повтор), label или path (что-то одно; путь от корня проекта) и stops — {}",
-        allowed(Setting::Stops)
+        "kinds: запись {item}: нужны name (не повтор), label или path (что-то одно; путь от корня проекта) и stops или answer. stops: {}; answer: {}",
+        allowed(Setting::Stops),
+        allowed(Setting::Answer)
     )
 }
 
@@ -140,6 +145,33 @@ fn stops(rule: Rule) -> String {
         None => "остановок нет".into(),
         Some((last, [])) => (*last).into(),
         Some((last, rest)) => format!("{} и {last}", rest.join(", ")),
+    }
+}
+
+/// Сколько вопрос агента ждёт человека.
+fn answer(answer: Answer) -> String {
+    match answer {
+        Answer::Wait => "вопросы ждут вас".into(),
+        Answer::After(0) => "вопросы агент решает сам сразу".into(),
+        Answer::After(n) => format!("вопросы агент решает сам через {}", minutes(n)),
+    }
+}
+
+pub fn minutes(n: u32) -> String {
+    format!("{n} {}", many(n.into(), ["минуту", "минуты", "минут"]))
+}
+
+/// Файл проекта хочет ждать ответа меньше, чем велел человек. `left` — что осталось.
+pub fn answer_kept(name: &str, left: Answer) -> String {
+    let name = kind_name(name);
+    match left {
+        Answer::After(n) => format!(
+            "файл проекта не сокращает ожидание вашего ответа для вида «{name}»: {}. Сократить его можете только вы",
+            minutes(n)
+        ),
+        Answer::Wait => format!(
+            "файл проекта не разрешает агенту решать вопросы за вас для вида «{name}». Разрешить это можете только вы"
+        ),
     }
 }
 
@@ -163,7 +195,8 @@ pub fn own_kind(own: &Own) -> String {
         Sign::Label(label) => format!("метка {label}"),
         Sign::Path(path) => format!("путь {path}"),
     };
-    format!("{}: {sign} — {}", own.name, stops(own.rule))
+    let questions = own.rule.answer.map(|a| format!("; {}", answer(a))).unwrap_or_default();
+    format!("{}: {sign} — {}{questions}", own.name, stops(own.rule))
 }
 
 pub const OWN_KINDS: &str = "Свои виды задач";
@@ -332,6 +365,27 @@ pub fn setting_help(key: &str) -> &'static str {
         "stops.checks" => {
             "убранные тесты, настройки проверок и скиллы: code — показать план до кода, check, accept, merge — ждать вас перед проверкой, приёмкой, слиянием; проект может только добавить"
         }
+        "answers.simple" => {
+            "простые задачи: сколько вопрос агента ждёт вас — wait, now или минуты; потом агент решает сам; проект может только дольше"
+        }
+        "answers.medium" => {
+            "средние и неоценённые задачи: сколько вопрос агента ждёт вас — wait, now или минуты; потом агент решает сам; проект может только дольше"
+        }
+        "answers.hard" => {
+            "сложные задачи: сколько вопрос агента ждёт вас — wait, now или минуты; потом агент решает сам; проект может только дольше"
+        }
+        "answers.bug" => {
+            "баги: сколько вопрос агента ждёт вас — wait, now или минуты; потом агент решает сам; проект может только дольше"
+        }
+        "answers.money" => {
+            "деньги и вход, в задаче или в самом вопросе: сколько вопрос агента ждёт вас — wait, now или минуты; потом агент решает сам; проект может только дольше"
+        }
+        "answers.database" => {
+            "база и удаление данных, в задаче или в самом вопросе: сколько вопрос агента ждёт вас — wait, now или минуты; потом агент решает сам; проект может только дольше"
+        }
+        "answers.checks" => {
+            "ослабление проверок, в задаче или в самом вопросе: сколько вопрос агента ждёт вас — wait, now или минуты; потом агент решает сам; проект может только дольше"
+        }
         "git.land" => {
             "кто вливает готовое: auto — очередь сразу, ask — сначала смотрите вы, pr — через pull request; проект: только строже"
         }
@@ -466,6 +520,13 @@ pub fn setting_title(key: &str) -> &'static str {
         "stops.money" => "Деньги и вход",
         "stops.database" => "База данных",
         "stops.checks" => "Тронуты проверки",
+        "answers.simple" => "Вопросы: простые",
+        "answers.medium" => "Вопросы: средние",
+        "answers.hard" => "Вопросы: сложные",
+        "answers.bug" => "Вопросы: баги",
+        "answers.money" => "Вопросы: деньги и вход",
+        "answers.database" => "Вопросы: база данных",
+        "answers.checks" => "Вопросы: проверки",
         "git.land" => "Кто вливает готовое",
         "git.push" => "Отправка на сервер",
         "git.release" => "Ветка выпусков",

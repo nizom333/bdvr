@@ -1,12 +1,12 @@
 //! Правила «когда звать» по видам задач: какого вида задача и где её остановить.
 
-use bdvr::kinds::{self, Before, Kind, Own, Rule, Rules, Sign, Touched};
+use bdvr::kinds::{self, Answer, Before, Kind, Own, Past, Rule, Rules, Sign, Touched};
 use bdvr::model::Issue;
 use bdvr::rate::Level;
 use serde_json::{Value, json};
 
-const CODE: Rule = Rule { code: true, check: false, accept: false, merge: false };
-const MERGE: Rule = Rule { code: false, check: false, accept: false, merge: true };
+const CODE: Rule = Rule { code: true, check: false, accept: false, merge: false, answer: None };
+const MERGE: Rule = Rule { code: false, check: false, accept: false, merge: true, answer: None };
 
 fn task(more: Value) -> Issue {
     let mut all = json!({"id": "a", "title": "a", "status": "open"});
@@ -139,4 +139,127 @@ fn consent_to_one_step_is_not_consent_to_another() {
         assert_eq!(taken, Before::ALL.map(|other| (other == step).then_some("ab12")));
         assert_eq!(step.agreed("tests/a.rs"), None, "согласие убрать тест");
     }
+}
+
+fn says(answer: Answer) -> Rule {
+    Rule { answer: Some(answer), ..Rule::default() }
+}
+
+/// Через сколько минут агент решит вопрос сам; `None` — ждёт человека.
+fn decides(is: &Issue, rules: &Rules, asked: &str) -> Option<u32> {
+    kinds::decides(is, false, rules, &Past::default(), asked)
+}
+
+const COLOUR: &str = "Кнопка синяя или зелёная? Советую синюю";
+
+#[test]
+fn a_question_waits_for_the_person_until_the_rule_of_the_kind_says_otherwise() {
+    let hard = task(json!({"labels": ["complexity:hard"]}));
+    let after = |n| rules(&[(Kind::Hard, says(Answer::After(n)))]);
+    assert_eq!(decides(&hard, &Rules::default(), COLOUR), None);
+    assert_eq!(decides(&hard, &after(30), COLOUR), Some(30));
+    assert_eq!(decides(&hard, &after(0), COLOUR), Some(0), "сразу");
+    assert_eq!(decides(&task(json!({"labels": ["complexity:simple"]})), &after(0), COLOUR), None, "другой вид");
+
+    // Нескольких видов — по самому строгому из сказанного.
+    let bug = task(json!({"labels": ["complexity:hard"], "issue_type": "bug"}));
+    assert_eq!(decides(&bug, &after(10), COLOUR), Some(10), "о багах не сказано");
+    let mut both = after(10);
+    both.set(Kind::Bug, says(Answer::After(60)));
+    assert_eq!(decides(&bug, &both, COLOUR), Some(60));
+    both.set(Kind::Bug, says(Answer::Wait));
+    assert_eq!(decides(&bug, &both, COLOUR), None);
+}
+
+#[test]
+fn a_risky_question_waits_until_its_own_kind_allows_it() {
+    let plain = || task(json!({}));
+    let allowed = |risky: Option<Kind>| {
+        let mut all = rules(&[(Kind::Medium, says(Answer::After(5)))]);
+        risky.into_iter().for_each(|kind| all.set(kind, says(Answer::After(20))));
+        all
+    };
+    let asked = [
+        (Kind::Money, "Сколько брать за подписку?"),
+        (Kind::Money, "Оплату проводить сразу?"),
+        (Kind::Money, "Пускать ли без пароля?"),
+        (Kind::Money, "Should the login expire?"),
+        (Kind::Database, "Менять схему таблицы заказов?"),
+        (Kind::Database, "Удалить старые записи пользователей?"),
+        (Kind::Database, "Drop the old rows?"),
+        (Kind::Checks, "Тест падает: убрать его или чинить?"),
+        (Kind::Checks, "Отключить проверку формата?"),
+        (Kind::Checks, "Skip the failing test?"),
+    ];
+    for (kind, text) in asked {
+        assert_eq!(decides(&plain(), &allowed(None), text), None, "{text}");
+        assert_eq!(decides(&plain(), &allowed(Some(kind)), text), Some(20), "{text}");
+    }
+    for text in [COLOUR, "Какой автор у страницы?", "Назвать поле name или title?", "Какой тест написать первым?"]
+    {
+        assert_eq!(decides(&plain(), &allowed(None), text), Some(5), "{text}");
+    }
+
+    // Вид виден и по самой задаче, и по тому, что она уже изменила.
+    let risky = task(json!({"labels": ["risk:high"]}));
+    assert_eq!(decides(&risky, &allowed(None), COLOUR), None);
+    assert_eq!(decides(&risky, &allowed(Some(Kind::Money)), COLOUR), Some(20));
+    let touched = Touched { paths: vec!["db/migrations/1.sql".into()], checks: false };
+    for past in [Past { touched, ..Past::default() }, Past { risky: true, ..Past::default() }] {
+        assert_eq!(kinds::decides(&plain(), false, &allowed(None), &past, COLOUR), None, "{past:?}");
+    }
+}
+
+#[test]
+fn a_task_the_person_leads_by_steps_and_a_question_left_to_them_wait() {
+    let all = rules(&[(Kind::Medium, says(Answer::After(0)))]);
+    for (labels, minutes) in
+        [(json!(["mode:steps"]), None), (json!(["stop:merge"]), None), (json!(["mode:auto"]), Some(0))]
+    {
+        assert_eq!(decides(&task(json!({ "labels": labels })), &all, COLOUR), minutes, "{labels}");
+    }
+    assert_eq!(kinds::decides(&task(json!({})), true, &all, &Past::default(), COLOUR), None, "«звать всегда»");
+    assert_eq!(decides(&task(json!({})), &all, "Решать вам: синяя или зелёная?"), None);
+}
+
+#[test]
+fn the_project_makes_the_answer_stricter_but_never_softer() {
+    let hard = task(json!({"labels": ["complexity:hard"]}));
+    let after = |answer: Option<Answer>| rules(&[(Kind::Hard, Rule { answer, ..Rule::default() })]);
+    let (now, later, wait) = (Some(Answer::After(0)), Some(Answer::After(30)), Some(Answer::Wait));
+    let cases = [
+        (now, later, Some(30)),
+        (later, now, Some(30)),
+        (now, wait, None),
+        (wait, now, None),
+        // Человек молчит: разрешить за него проект не может.
+        (None, now, None),
+        (now, None, Some(0)),
+    ];
+    for (person, project, minutes) in cases {
+        let both = after(person).with(&after(project));
+        assert_eq!(decides(&hard, &both, COLOUR), minutes, "{person:?} {project:?}");
+    }
+    let refused = |person, project| after(person).softer(&after(project));
+    assert_eq!(refused(later, now), [("stops.hard".to_owned(), Answer::After(30))]);
+    assert_eq!(refused(None, now), [("stops.hard".to_owned(), Answer::Wait)]);
+    assert!(refused(now, later).is_empty() && refused(None, wait).is_empty());
+
+    // Свой вид проекта — тоже не разрешение.
+    let mut project = Rules::default();
+    project
+        .own
+        .push(Own { name: "Вёрстка".into(), sign: Sign::Label("ui".into()), rule: says(Answer::After(0)) });
+    let ui = task(json!({"labels": ["ui"]}));
+    assert_eq!(decides(&ui, &Rules::default().with(&project), COLOUR), None);
+    assert_eq!(decides(&ui, &project, COLOUR), Some(0));
+}
+
+#[test]
+fn an_answer_of_another_version_means_to_wait() {
+    let read = |answer: &str| {
+        let all = json!({"known": {"stops.medium": {"answer": answer}}});
+        decides(&task(json!({})), &serde_json::from_value(all).unwrap(), COLOUR)
+    };
+    assert_eq!((read("now"), read("15"), read("wait"), read("ask-twice")), (Some(0), Some(15), None, None));
 }

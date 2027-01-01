@@ -49,6 +49,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         .into_iter()
         .chain(["retro.every".into()])
         .chain(["simple", "medium", "hard", "bug", "money", "database", "checks"].map(|name| format!("stops.{name}")))
+        .chain(["simple", "medium", "hard", "bug", "money", "database", "checks"].map(|name| format!("answers.{name}")))
         .chain(git)
         .chain(tasks)
         .chain(by_level)
@@ -730,6 +731,45 @@ fn the_project_adds_stops_of_a_kind_but_never_lifts_those_of_the_person() {
         ]
     );
     assert!(settings::find("stops.hard").unwrap().parse("plan").is_err());
+}
+
+#[test]
+fn the_answer_to_questions_is_a_word_or_minutes_and_the_project_only_makes_it_longer() {
+    use bdvr::kinds::{Answer, Kind as Of};
+    let person = |answer: &str| settings::layer(Origin::Person, &format!(r#"{{"answers":{{"hard":{answer}}}}}"#)).0;
+    let project = |answer: &str| settings::layer(Origin::Project, &format!(r#"{{"answers":{{"hard":{answer}}}}}"#)).0;
+    let hard = |layers: &[Layer]| value("answers.hard", layers);
+    let text = |t: &str| Value::Text(t.to_owned().into());
+
+    assert_eq!(hard(&[]), (text("wait"), Origin::Default));
+    assert_eq!(hard(&[person("30")]), (text("30"), Origin::Person), "и числом");
+    assert_eq!(hard(&[person(r#""now""#)]), (text("now"), Origin::Person));
+    assert_eq!(hard(&[project(r#""now""#)]), (text("wait"), Origin::Default), "разрешает только человек");
+    assert_eq!(hard(&[project(r#""now""#), person("30")]), (text("30"), Origin::Person));
+    assert_eq!(hard(&[project("60"), person("30")]), (text("60"), Origin::Project));
+    let entry = settings::find("answers.hard").unwrap();
+    assert_eq!(entry.parse("0"), Ok(text("now")));
+    for bad in ["soon", "-1", "1.5", "", "99999999"] {
+        assert!(entry.parse(bad).is_err(), "{bad}");
+    }
+
+    let (rules, kept) = settings::rules(&[project(r#""now""#), person("30")], None);
+    assert_eq!(rules.get(Of::Hard).and_then(|rule| rule.answer), Some(Answer::After(30)));
+    assert_eq!(
+        kept,
+        [
+            "файл проекта не сокращает ожидание вашего ответа для вида «Сложные»: 30 минут. Сократить его можете только вы"
+        ]
+    );
+    // Одни остановки об ответах не говорят ничего.
+    let stops = settings::layer(Origin::Person, r#"{"stops":{"hard":"merge"}}"#).0;
+    assert_eq!(settings::rules(&[stops], None).0.get(Of::Hard).unwrap().answer, None);
+
+    let text = r#"{"kinds":[{"name":"Вёрстка","label":"ui","answer":"now"},{"name":"Тексты","label":"docs"}]}"#;
+    let (layer, skipped) = settings::layer(Origin::Person, text);
+    let own = settings::rules(&[layer], None).0.own;
+    assert_eq!((own.len(), own[0].rule.answer, skipped.len()), (1, Some(Answer::After(0)), 1));
+    assert!(bdvr::words::own_kind(&own[0]).contains("решает сам сразу"));
 }
 
 #[test]

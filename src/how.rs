@@ -12,7 +12,7 @@ use crate::config::{self, Stamp};
 use crate::engine::Patience;
 use crate::flow::Flow;
 use crate::forest::Target;
-use crate::kinds::{Kind, Rule, Rules};
+use crate::kinds::{Answer, Kind, Rule, Rules};
 use crate::rate::Picks;
 use crate::review;
 use crate::settings::{
@@ -228,7 +228,7 @@ pub fn call_rules(board: &Board, files: &[Layer], chosen: Option<Rules>) -> Resu
     let how = board.note::<How>(KEY)?;
     // Какая ветка открыта, здесь не видно: снимает остановки проекта только `resume`.
     let project = settings::rules_of(files, Origin::Project);
-    let project = how.as_ref().map_or(project.clone(), |how| how.project_rules.with(&project));
+    let project = how.as_ref().map_or(project.clone(), |how| how.project_rules.strictest(&project));
     let (rules, kept) = settings::rules_over(files, chosen.as_ref(), &project);
     if let Some(mut how) = how {
         (how.chosen_rules, how.rules, how.project_rules) = (chosen, rules.clone(), project);
@@ -379,7 +379,7 @@ impl How {
         let mut said = Vec::new();
         let (was, before) = (self.rules.clone(), self.project_rules.clone());
         said.extend(self.settle_rules(files));
-        let both = before.with(&self.project_rules);
+        let both = before.strictest(&self.project_rules);
         if self.open.as_deref() != open && both != self.project_rules {
             self.rules = settings::rules_over(files, self.chosen_rules.as_ref(), &both).0;
             self.project_rules = both;
@@ -387,10 +387,14 @@ impl How {
         }
         for kind in Kind::ALL {
             let [was, now] = [&was, &self.rules].map(|r| r.get(kind).unwrap_or_default());
-            if was != now {
-                let text = |rule: Rule| Value::Text(rule.text().into());
-                said.push(words::changed(kind.key(), &text(was), &text(now)));
-            }
+            let mut tell = |key, was: String, now: String| {
+                if was != now {
+                    said.push(words::changed(key, &Value::Text(was.into()), &Value::Text(now.into())));
+                }
+            };
+            tell(kind.key(), was.text(), now.text());
+            let answer = |rule: Rule| rule.answer.unwrap_or(Answer::Wait).to_string();
+            tell(kind.answer_key(), answer(was), answer(now));
         }
         if was.own != self.rules.own {
             said.push(words::KINDS_CHANGED.to_owned());

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
-use crate::kinds::{self, Own, Rule, Rules, Sign};
+use crate::kinds::{self, Answer, Own, Rule, Rules, Sign};
 use crate::{engine, flow, keys, rate, review, store, tasks, theme, words};
 
 /// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
@@ -69,6 +69,8 @@ pub enum Kind {
     Account,
     /// Остановки через запятую или `none`. Проект к остановкам человека только добавляет свои.
     Stops,
+    /// Сколько вопрос агента ждёт человека: `wait`, `now` или минуты. Больше — строже.
+    Answer,
 }
 
 /// Основной аккаунт, `~/.claude`: есть всегда, записывать его не надо.
@@ -99,7 +101,7 @@ fn own_kinds(json: &Json, skipped: &mut Vec<String>) -> Vec<Own> {
 fn own_kind(item: &Json) -> Option<Own> {
     let item = item.as_object()?;
     // Опечатка в ключе молча сняла бы остановку или сузила признак.
-    if item.keys().any(|key| !["name", "label", "path", "stops"].contains(&key.as_str())) {
+    if item.keys().any(|key| !["name", "label", "path", "stops", "answer"].contains(&key.as_str())) {
         return None;
     }
     let text = |key| item.get(key).and_then(Json::as_str).map(str::trim).filter(|t| !t.is_empty());
@@ -113,7 +115,18 @@ fn own_kind(item: &Json) -> Option<Own> {
         _ => return None,
     };
     let name = text("name").filter(|n| !n.chars().any(char::is_control))?;
-    Some(Own { name: name.to_owned(), sign, rule: Rule::parse(text("stops")?)? })
+    let answer = item.get("answer").map(|json| answer_of(json).ok_or(())).transpose().ok()?;
+    let stops = match item.get("stops") {
+        // Вид без остановок и без ответа ничего бы не менял.
+        None => answer.map(|_| Rule::default())?,
+        Some(_) => Rule::parse(text("stops")?)?,
+    };
+    Some(Own { name: name.to_owned(), sign, rule: Rule { answer, ..stops } })
+}
+
+/// Ответ на вопросы из файла: словом или числом минут.
+fn answer_of(json: &Json) -> Option<Answer> {
+    json.as_str().map(str::to_owned).or_else(|| json.as_u64().map(|n| n.to_string())).and_then(|t| Answer::parse(&t))
 }
 
 /// Правила видов из файлов: что назвал человек и поверх — проект. `chosen` — выбор человека на доске, он
@@ -131,7 +144,8 @@ pub fn rules_of(layers: &[Layer], origin: Origin) -> Rules {
 pub fn rules_over(layers: &[Layer], chosen: Option<&Rules>, project: &Rules) -> (Rules, Vec<String>) {
     let person = chosen.cloned().unwrap_or_else(|| rules_of(layers, Origin::Person));
     let kept = person.kept(project).into_iter().map(|(name, left)| words::stops_kept(&name, left));
-    (person.with(project), kept.collect())
+    let softer = person.softer(project).into_iter().map(|(name, left)| words::answer_kept(&name, left));
+    (person.with(project), kept.chain(softer).collect())
 }
 
 /// Аккаунт Claude Code: имя и его папка настроек.
@@ -607,6 +621,55 @@ pub const TABLE: &[Entry] = &[
         section: Section::Stops,
         kind: Kind::Stops,
         default: Value::Text(Cow::Borrowed(kinds::NONE)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "answers.simple",
+        section: Section::Stops,
+        kind: Kind::Answer,
+        default: Value::Text(Cow::Borrowed(kinds::WAIT)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "answers.medium",
+        section: Section::Stops,
+        kind: Kind::Answer,
+        default: Value::Text(Cow::Borrowed(kinds::WAIT)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "answers.hard",
+        section: Section::Stops,
+        kind: Kind::Answer,
+        default: Value::Text(Cow::Borrowed(kinds::WAIT)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "answers.bug",
+        section: Section::Stops,
+        kind: Kind::Answer,
+        default: Value::Text(Cow::Borrowed(kinds::WAIT)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "answers.money",
+        section: Section::Stops,
+        kind: Kind::Answer,
+        default: Value::Text(Cow::Borrowed(kinds::WAIT)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "answers.database",
+        section: Section::Stops,
+        kind: Kind::Answer,
+        default: Value::Text(Cow::Borrowed(kinds::WAIT)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "answers.checks",
+        section: Section::Stops,
+        kind: Kind::Answer,
+        default: Value::Text(Cow::Borrowed(kinds::WAIT)),
         only_stronger: true,
     },
     Entry {
@@ -1167,6 +1230,7 @@ impl Entry {
             Kind::Account => plain_name(text).then(|| Value::Text(Cow::Owned(text.to_owned()))),
             Kind::Key => return keys::parse(self.key, text),
             Kind::Stops => stops(text),
+            Kind::Answer => Answer::parse(text).map(answer),
         };
         value.filter(|v| self.allows(v)).ok_or_else(|| words::bad_value(self.key, text, self.kind))
     }
@@ -1186,6 +1250,7 @@ impl Entry {
             Kind::Account => json.as_str().filter(|t| plain_name(t)).map(|t| Value::Text(Cow::Owned(t.to_owned()))),
             Kind::Key => json.as_str().and_then(|t| keys::parse(self.key, t).ok()),
             Kind::Stops => json.as_str().and_then(stops),
+            Kind::Answer => answer_of(json).map(answer),
         };
         value.filter(|v| self.allows(v))
     }
@@ -1206,6 +1271,10 @@ impl Entry {
             (_, Value::Int(n)) => usize::try_from(*n).ok(),
             (Kind::Choice(all), Value::Text(t)) => all.iter().position(|word| word == t),
             (Kind::Model, Value::Text(t)) => review::strength(t),
+            (Kind::Answer, Value::Text(t)) => match Answer::parse(t)? {
+                Answer::After(minutes) => usize::try_from(minutes).ok(),
+                Answer::Wait => Some(usize::MAX),
+            },
             _ => None,
         }
     }
@@ -1219,8 +1288,8 @@ impl Entry {
             (Kind::Prompt, Value::Text(t)) => t.contains("{id}"),
             (Kind::Branch, Value::Text(t)) => !t.trim().is_empty(),
             (Kind::Program, Value::Text(t)) => t.starts_with('/') || t.starts_with("~/"),
-            // Негодные имена сюда не доходят: их отсеяли `names`, `folders` и `stops`.
-            (Kind::Names | Kind::Folders | Kind::Account | Kind::Stops, Value::Text(_)) => true,
+            // Негодные имена сюда не доходят: их отсеял разбор.
+            (Kind::Names | Kind::Folders | Kind::Account | Kind::Stops | Kind::Answer, Value::Text(_)) => true,
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
             (Kind::Model, Value::Text(t)) => names_model(t) && t != rate::NONE,
             (Kind::Advisor, Value::Text(t)) => names_model(t) && t != rate::ACCOUNT,
@@ -1247,6 +1316,10 @@ fn names(text: &str) -> Option<Value> {
 /// Остановки в их обычном порядке и без повторов; `None` — слово незнакомо.
 fn stops(text: &str) -> Option<Value> {
     Rule::parse(text).map(|rule| Value::Text(Cow::Owned(rule.text())))
+}
+
+fn answer(answer: Answer) -> Value {
+    Value::Text(Cow::Owned(answer.to_string()))
 }
 
 /// Папки проекта без повторов; `None` — пусто или путь ведёт мимо сборки: наружу, в `.git` или к копиям задач.
@@ -1287,8 +1360,11 @@ impl Layer {
         let mut rules = Rules::default();
         rules.own.clone_from(&self.kinds);
         for kind in kinds::Kind::ALL {
-            if let Some(rule) = self.values.get(kind.key()).and_then(Value::text).and_then(Rule::parse) {
-                rules.set(kind, rule);
+            let text = |key| self.values.get(key).and_then(Value::text);
+            let stops = text(kind.key()).and_then(Rule::parse);
+            let answer = text(kind.answer_key()).and_then(Answer::parse);
+            if stops.is_some() || answer.is_some() {
+                rules.set(kind, Rule { answer, ..stops.unwrap_or_default() });
             }
         }
         rules

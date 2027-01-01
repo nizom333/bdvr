@@ -147,6 +147,24 @@ pub enum Act {
         issue: String,
         from: String,
     },
+    /// «Закрыть как дубль» задачи `of`, как `bdvr task close --duplicate-of`.
+    Duplicate {
+        issue: String,
+        of: String,
+        /// Была отложена: отмена откладывает снова.
+        deferred: bool,
+    },
+    /// Отмена «Закрыть как дубль».
+    Reopen {
+        issue: String,
+        of: String,
+        deferred: bool,
+    },
+    /// «Оставить»: о задаче молчат, пока не появится признак не из `signs`.
+    Keep {
+        issue: String,
+        signs: Vec<String>,
+    },
 }
 
 /// Что выбрали в «Режиме».
@@ -362,6 +380,9 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Merge { issues } => return merge(home, project, &board, issues),
         Act::Criteria { issue, criteria } => return fixes::write(home, project, &board, issue, criteria),
         Act::Path { issue, from } => return fixes::repath(home, project, &board, issue, from),
+        Act::Duplicate { issue, of, .. } => return fixes::duplicate(home, project, &board, issue, of),
+        Act::Reopen { issue, of, deferred } => return fixes::reopen(home, project, &board, issue, of, *deferred),
+        Act::Keep { issue, signs } => return fixes::keep(&board, issue, signs),
         Act::Mode { issues, mode } => return set_mode(home, project, &board, issues, *mode),
         Act::Folder { issue } => return diff::open_folder(home, project, issue),
         Act::Model { issue, model, effort } => {
@@ -478,6 +499,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         }
         Act::Group { .. } | Act::Merge { .. } => return Ok(()),
         Act::Criteria { .. } | Act::Path { .. } => return Ok(()),
+        Act::Duplicate { .. } | Act::Reopen { .. } | Act::Keep { .. } => return Ok(()),
         Act::Read { .. } | Act::Land { .. } | Act::Return { .. } => unreachable!(),
         Act::Chain { .. } | Act::New { .. } | Act::Auto { .. } | Act::First { .. } => unreachable!(),
         Act::Start { .. } | Act::Unstart { .. } => unreachable!(),

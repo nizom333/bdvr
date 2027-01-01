@@ -2,7 +2,7 @@
 //! план — без модели и без диска; `apply` пишет план в bd. Правила отбора — из `bdv merge`.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -160,7 +160,27 @@ pub const ALIKE: usize = 30;
 
 /// Доля общих слов двух заголовков в процентах и сами слова; меньше двух общих — ноль.
 pub fn likeness(a: &str, b: &str) -> (usize, Vec<String>) {
-    let (ours, theirs) = (stems(a), stems(b));
+    common(&stems(a), &stems(b))
+}
+
+/// Название, разобранное для сравнения: разбирать заново в каждой паре из сотен задач долго.
+pub struct Title {
+    flat: String,
+    stems: BTreeMap<String, String>,
+}
+
+impl Title {
+    pub fn of(title: &str) -> Self {
+        Self { flat: title.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase(), stems: stems(title) }
+    }
+
+    /// Насколько похожи, в процентах; то же название без учёта регистра и пробелов — 100, даже из одного слова.
+    pub fn likeness(&self, other: &Self) -> usize {
+        if self.flat == other.flat { 100 } else { common(&self.stems, &other.stems).0 }
+    }
+}
+
+fn common(ours: &BTreeMap<String, String>, theirs: &BTreeMap<String, String>) -> (usize, Vec<String>) {
     let both = ours.iter().filter(|(stem, _)| theirs.contains_key(*stem));
     let shared: Vec<String> = both.map(|(_, word)| word.clone()).collect();
     let all = ours.len() + theirs.len() - shared.len();
@@ -173,7 +193,7 @@ fn order(x: &Issue) -> (i64, jiff::Timestamp, &str) {
 }
 
 /// Основы слов заголовка от четырёх букв и сами слова: по пяти буквам «пароля» и «пароль» — одно.
-fn stems(title: &str) -> std::collections::BTreeMap<String, String> {
+fn stems(title: &str) -> BTreeMap<String, String> {
     title
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())

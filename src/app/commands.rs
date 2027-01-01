@@ -57,6 +57,7 @@ use bdvr::settings::{self, Origin, Section, Session, Value};
 use bdvr::setup;
 use bdvr::spans::{self, Mark, Sleep};
 use bdvr::split;
+use bdvr::stale;
 use bdvr::store::{Keep, Store};
 use bdvr::task;
 use bdvr::tasks::{self, Door};
@@ -595,11 +596,18 @@ pub(crate) fn check_cmd(
 ) -> Result<ExitCode> {
     let forest = Forest::new(tasks.list()?);
     // Доска одна на проект, из какой бы рабочей копии ни звали.
-    let taken = merge::taken(&Board::open(root, &work::main_folder(project))?)?;
+    let board = Board::open(root, &work::main_folder(project))?;
+    let taken = merge::taken(&board)?;
     let tracked = places::tracked(project);
     let spread = |name: &str| places::mentioning(project, name);
-    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked, &spread, Timestamp::now())
-        .context("нет такой цели")?;
+    let target = target.resolve(&forest)?;
+    let problems =
+        check::check(&forest, &target, &taken, &tracked, &spread, Timestamp::now()).context("нет такой цели")?;
+    // О нужности спрашивают весь проект: у эпика и группы проверяют готовность к очереди.
+    let stale = match target {
+        Target::Project => stale::look(project, &forest, &stale::kept(&board)?),
+        _ => Vec::new(),
+    };
     let ok = !problems.iter().any(|p| p.kind.error());
     if json {
         let listed: Vec<_> = problems
@@ -622,10 +630,16 @@ pub(crate) fn check_cmd(
                 listed
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"ok": ok, "problems": listed}))?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({"ok": ok, "problems": listed, "stale": stale}))?
+        );
     } else {
         for p in &problems {
             println!("{}", plain(&words::problem(p)));
+        }
+        for s in &stale {
+            println!("{}", plain(&words::stale_line(s)));
         }
         println!("{}", words::verdict(ok));
     }

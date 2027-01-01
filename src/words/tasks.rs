@@ -16,6 +16,7 @@ use crate::merge;
 use crate::migrate::Moved;
 use crate::model::Issue;
 use crate::rate::{self, Level};
+use crate::stale::{Sign, Stale};
 use crate::store::{Backup, Restored};
 
 use super::clean::space;
@@ -95,6 +96,24 @@ pub fn problem(p: &check::Problem) -> String {
         _ => p.ids.join(", "),
     };
     format!("{mark}: {what}: {ids}\n    {how}")
+}
+
+/// Признак «нужна ли ещё»: что за он и какая задача рядом.
+pub fn sign(sign: &Sign) -> String {
+    match sign {
+        Sign::Closed { other, title, file: None } => format!("похожа на {other} «{title}», закрытую после её записи"),
+        Sign::Closed { other, title, file: Some(file) } => {
+            format!("похожа на {other} «{title}», закрытую после её записи, и та меняла {file}")
+        }
+        Sign::Twin { other, title } => format!("похожа на открытую {other} «{title}»"),
+        Sign::Gone { path } => format!("файла {path} больше нет"),
+    }
+}
+
+/// Задача с её признаками одной строкой.
+pub fn stale_line(stale: &Stale) -> String {
+    let signs: Vec<String> = stale.signs.iter().map(sign).collect();
+    format!("проверьте, нужна ли ещё: {}: {}", stale.id, signs.join("; "))
 }
 
 pub fn verdict(ok: bool) -> &'static str {

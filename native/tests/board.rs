@@ -17,6 +17,7 @@ use bdvr::view::{Start, View};
 use bdvr::{config, settings};
 use bdvr_desk::act::Refusal;
 use bdvr_native::state::{Foretell, Room};
+use bdvr_native::tasks::Tasks;
 use common::{Desk, Real, Screen, real};
 use gpui::MouseButton;
 use jiff::Timestamp;
@@ -372,4 +373,62 @@ fn similar_tasks_are_merged_and_a_lost_file_is_repaired() -> Result<()> {
     let after = real.door.list()?.into_iter().find(|t| t.id == lost).context("задача пропала")?;
     assert!(!after.description.contains("gone/search.php"), "{}", after.description);
     Ok(())
+}
+
+#[test]
+fn a_task_that_may_be_stale_is_opened_closed_as_a_duplicate_and_kept() -> Result<()> {
+    let mut desk = open()?;
+    let (real, view) = real(&mut desk, "stale")?;
+    let older = real.door.add(&Target::Project, "Лимиты по неделям", "")?;
+    // Время записи хранится с точностью до секунды, а «давней» называется ровно одна из пары.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let newer = real.door.add(&Target::Project, "Лимиты по неделям", "")?;
+    checked(&mut desk, &real, View { edited: 1, ..view.clone() })?;
+    let stale = |desk: &mut Desk| {
+        desk.tasks(|t, _| {
+            let found = t.fixing().0.unwrap_or_default().iter();
+            found
+                .filter_map(|f| match f {
+                    Fix::Stale { id, signs, .. } => Some((id.clone(), signs.clone())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = stale(&mut desk)?;
+    let [(id, signs)] = before.as_slice() else { anyhow::bail!("{before:?}") };
+    assert_eq!(id, &older);
+    let (id, signs) = (id.clone(), signs.clone());
+    let status = |id: &str| -> Result<String> {
+        let task = real.door.list()?.into_iter().find(|t| t.id == id).context("задача пропала")?;
+        Ok(format!("{:?}", task.status))
+    };
+
+    // «Исправить всё» такую задачу не трогает.
+    press(&mut desk, |tasks, cx| tasks.fix_all(cx))?;
+    assert_eq!(status(&older)?, "Open");
+
+    press(&mut desk, |tasks, cx| tasks.open_stale(&id, &signs, cx))?;
+    assert_eq!(desk.update(|cx| bdvr_native::popped::windows(cx)).len(), 2);
+
+    press(&mut desk, |tasks, cx| tasks.close_stale(id.clone(), newer.clone(), false, cx))?;
+    assert_eq!(status(&older)?, "Closed");
+    assert_eq!(stale(&mut desk)?, Vec::new());
+    desk.key("cmd-z")?;
+    assert_eq!(status(&older)?, "Open");
+    // В образце отметка правки задач сама не меняется; настоящий снимок приносит новую.
+    checked(&mut desk, &real, View { edited: 2, ..view })?;
+    assert_eq!(stale(&mut desk)?, before);
+
+    press(&mut desk, |tasks, cx| tasks.keep_stale(id.clone(), &signs, cx))?;
+    assert_eq!(status(&older)?, "Open");
+    assert_eq!(stale(&mut desk)?, Vec::new());
+    Ok(())
+}
+
+/// Кнопка в колонке справа: вызов того, что она делает.
+fn press(desk: &mut Desk, act: impl FnOnce(&mut Tasks, &mut gpui::Context<Tasks>)) -> Result<()> {
+    let window = desk.window();
+    desk.update(|cx| window.update(cx, |root, _, cx| root.tasks().clone().update(cx, act)))?;
+    desk.settle()
 }

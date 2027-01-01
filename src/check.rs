@@ -10,6 +10,7 @@ use crate::forest::{self, Forest, Target, has_where};
 use crate::merge::{self, Reason};
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::rate::{self, Level};
+use crate::stale::Sign;
 
 /// Что не так. Порядок вариантов — порядок в отчёте: сначала ошибки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -155,6 +156,13 @@ pub enum Fix {
         from: String,
         to: Option<String>,
     },
+    /// Нужна ли задача ещё ([`crate::stale`]). Само это не исправляется: решает человек.
+    Stale {
+        id: String,
+        signs: Vec<Sign>,
+        /// Отмена «Закрыть как дубль» откладывает её снова.
+        deferred: bool,
+    },
 }
 
 /// Всё это без модели. `moved` — переименования из git; взятое очередью не предлагается: его
@@ -203,7 +211,7 @@ fn renamed(task: &Issue) -> BTreeSet<String> {
 }
 
 /// Пути из «Where to look», которых нет среди файлов проекта.
-fn missing(description: &str, tracked: &[String]) -> BTreeSet<String> {
+pub(crate) fn missing(description: &str, tracked: &[String]) -> BTreeSet<String> {
     if tracked.is_empty() {
         return BTreeSet::new();
     }

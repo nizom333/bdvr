@@ -63,6 +63,9 @@ pub const SAVE: &str = "Записать";
 pub const DISMISS: &str = "Не надо";
 pub const REPAIR: &str = "Исправить";
 pub const FIX_ALL: &str = "Исправить всё";
+pub const OPEN_BOTH: &str = "Открыть обе";
+pub const CLOSE_DUPLICATE: &str = "Закрыть как дубль";
+pub const KEEP: &str = "Оставить";
 pub const HINT: &str = "⌘ и ⇧ выбирают несколько задач, перетаскивание меняет порядок.";
 
 pub fn into_group(name: &str) -> String {
@@ -79,6 +82,10 @@ pub fn together(a: &str, b: &str) -> String {
 
 pub fn together_why(path: &str) -> String {
     format!("{path}: одной сессией выйдет быстрее")
+}
+
+pub fn needed(task: &str) -> String {
+    format!("«{task}»: нужна ли ещё?")
 }
 
 pub fn lost(task: &str) -> String {

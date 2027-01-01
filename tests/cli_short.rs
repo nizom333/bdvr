@@ -245,12 +245,11 @@ fn check_says_what_the_tasks_lack_and_changes_nothing() {
     assert_eq!(first["ids"], serde_json::json!(["shop-1"]));
     assert_eq!(json["problems"][1]["level"], "warning", "{json}");
 
-    for bad in [
-        &["check"][..],
-        &["check", "--all", "--group", "rel"],
-        &["check", "--group", "nope"],
-        &["check", "--epic", "nope"],
-    ] {
+    // Без цели — весь проект: там же спрашивают, нужны ли ещё задачи.
+    assert_eq!(text(&s.run(&["check"])), text(&s.run(&["check", "--all"])));
+
+    for bad in [&["check", "--all", "--group", "rel"][..], &["check", "--group", "nope"], &["check", "--epic", "nope"]]
+    {
         let out = s.run(bad);
         assert_eq!(out.status.code(), Some(2), "{bad:?}: {}", text(&out));
     }

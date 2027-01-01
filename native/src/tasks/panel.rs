@@ -2,6 +2,7 @@
 use std::path::Path;
 
 use bdvr::check::Fix;
+use bdvr::stale::Sign;
 use bdvr::view::View;
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Context, Div, FontWeight, SharedString, Stateful, Window, div, px};
@@ -35,7 +36,8 @@ impl Tasks {
         };
         let cards: Vec<Stateful<Div>> =
             found.iter().flatten().enumerate().map(|(n, fix)| self.fix_card(n, fix, c, cx)).collect();
-        let all = (!cards.is_empty()).then(|| {
+        let any = found.iter().flatten().any(|f| !matches!(f, Fix::Stale { .. }));
+        let all = any.then(|| {
             let tasks = cx.entity();
             let button = Button::new("fix-all", &self.shared, words::FIX_ALL).primary().large().disabled(busy);
             button.on_click(move |_, _, cx| tasks.update(cx, |tasks, cx| tasks.fix_all(cx)))
@@ -102,11 +104,32 @@ impl Tasks {
                 };
                 (Icon::Link, words::lost(&title(view, id)), said, words::REPAIR)
             }
+            Fix::Stale { id, signs, .. } => {
+                let said = signs.iter().map(bdvr::words::sign).collect::<Vec<_>>().join("; ");
+                (Icon::Ask, words::needed(&title(view, id)), said, words::KEEP)
+            }
         };
         let small = |id: SharedString, words: &'static str| {
             Button::new(id, &self.shared, words).small().disabled(busy.is_some())
         };
         let below: Div = match (fix, offered) {
+            (Fix::Stale { id, signs, deferred }, _) => {
+                let other = signs.iter().find_map(Sign::other).map(str::to_owned);
+                let open = if other.is_some() { words::OPEN_BOTH } else { words::OPEN_ALIKE };
+                let (tasks, of, seen) = (cx.entity(), id.clone(), signs.clone());
+                let open = small(format!("open-{n}").into(), open)
+                    .on_click(on(tasks, move |tasks, cx| tasks.open_stale(&of, &seen, cx)));
+                let close = other.map(|other| {
+                    let (tasks, of, deferred) = (cx.entity(), id.clone(), *deferred);
+                    small(format!("dup-{n}").into(), words::CLOSE_DUPLICATE).on_click(on(tasks, move |tasks, cx| {
+                        tasks.close_stale(of.clone(), other.clone(), deferred, cx);
+                    }))
+                });
+                let (tasks, of, seen) = (cx.entity(), id.clone(), signs.clone());
+                let keep = small(format!("keep-{n}").into(), action)
+                    .on_click(on(tasks, move |tasks, cx| tasks.keep_stale(of.clone(), &seen, cx)));
+                div().flex().flex_wrap().gap(px(6.)).child(open).children(close).child(keep)
+            }
             (Fix::Criteria { id }, Some(lines)) => {
                 let (tasks, of) = (cx.entity(), id.clone());
                 let save = small(format!("save-{n}").into(), words::SAVE).on_click(on(tasks, move |tasks, cx| {

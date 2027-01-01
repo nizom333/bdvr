@@ -819,3 +819,5 @@
       Проверено `tests/forecast.rs`, `engine`, `kinds`, `native/tests/start.rs` и `scripts/native-look.sh Night` тёмной и светлой темой.
 - [x] Вкладка «По часам» в окне на GPUI (bdvr-auto.11, `native/src/auto/hours.rs`, `chores.rs`): часы очереди и человека закрашиваются мышью и клавишами, дела по расписанию включаются и настраиваются на месте.
       Проверено `native/tests/auto.rs` и `scripts/native-look.sh AutoTime` светлой и тёмной темой, в узком и широком окне.
+- [x] Открытые задачи актуальны (bdvr-auto.21, `src/stale.rs`, `native/src/tasks/`): похожие и потерявшие файл задачи называют `bdvr check`, лента после эпика, окно и справка сессии, без модели; программа их не закрывает.
+      Проверено `tests/stale.rs`, `cli_short`, `native/tests/board.rs` и `bdvr check` на задачах самого проекта.

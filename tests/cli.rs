@@ -930,6 +930,40 @@ fn epic_is_closed_after_the_full_run() {
     assert!(!s.git(&["branch"]).contains("integration"), "ветка спецификации убрана");
 }
 
+#[test]
+fn a_task_that_may_be_stale_is_named_after_the_epic_and_in_its_brief() {
+    let s = Stand::new("stale");
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("final"), "true\n").unwrap();
+    s.file("project/gone.rs", "fn old() {}\n");
+    // Имя без папки пропавшим считается, только когда файлы с таким расширением в проекте есть.
+    s.file("project/cart.rs", "fn cart() {}\n");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "прогон"]);
+    s.git(&["rm", "-q", "gone.rs"]);
+    s.git(&["commit", "-qm", "файла больше нет"]);
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file(
+        "tasks.json",
+        r###"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"},
+{"id":"shop-1","status":"open","title":"Витрина","labels":["group:rel","complexity:simple"],"description":"## Where to look\n- `gone.rs`"}]"###,
+    );
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let line = "проверьте, нужна ли ещё: shop-1: файла gone.rs больше нет";
+    assert!(text(&out).contains(line), "{}", text(&out));
+    assert_eq!(s.run(&["run", "--group", "rel"]).status.code(), Some(0));
+    let brief = fs::read_to_string(s.root.join("handed-briefs-sshop-1")).unwrap();
+    assert!(
+        brief.contains("# This task may no longer be needed") && brief.contains("gone.rs from `Where to look` is gone"),
+        "{brief}"
+    );
+    assert!(!fs::read_to_string(s.root.join("written")).unwrap().contains("close shop-1 --duplicate"));
+}
+
 /// Группа с полным прогоном `script` и веткой `develop`; ревью без замечаний, если `looked`.
 fn landing_group(name: &str, script: &str, looked: bool) -> Stand {
     let s = Stand::new(name);

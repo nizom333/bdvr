@@ -121,6 +121,51 @@ fn a_store_switch_is_told_for_one_project_only() {
     assert!(seen > 0, "команду пишут иначе: проверять нечего");
 }
 
+/// Одно предложение — одна строка (CLAUDE.md, «Где что описано»): вторая фраза на той же строке
+/// не видна в разнице. Внутри скобок и обратных кавычек точка не конец фразы, как и в «см.».
+#[test]
+fn one_sentence_is_one_line() {
+    let mut bad = Vec::new();
+    for doc in tracked(&["docs"]) {
+        let mut fence = false;
+        for (n, line) in read(&doc).lines().enumerate() {
+            let t = line.trim_start();
+            if t.starts_with("```") {
+                fence = !fence;
+                continue;
+            }
+            if !fence && !t.starts_with(['|', '#']) && sentence_breaks(line) {
+                bad.push(format!("{doc}:{}", n + 1));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "вторая фраза на той же строке — перенесите её на новую строку с отступом: {bad:?}");
+}
+
+/// Есть ли на строке граница фразы: точка, `!`, `?` или `…`, пробел и заглавная буква вне кода и скобок.
+fn sentence_breaks(line: &str) -> bool {
+    const ABBREVIATIONS: [&str; 8] = ["см.", "напр.", "т.д.", "т.е.", "др.", "стр.", "вкл.", "им."];
+    let chars: Vec<char> = line.chars().collect();
+    let (mut code, mut depth) = (false, 0i32);
+    for i in 0..chars.len() {
+        match chars[i] {
+            '`' => code = !code,
+            '(' if !code => depth += 1,
+            ')' if !code => depth -= 1,
+            '.' | '!' | '?' | '…' if !code && depth == 0 && chars.get(i + 1) == Some(&' ') => {
+                let word: String = chars[..=i].iter().rev().take_while(|c| !c.is_whitespace()).collect::<Vec<_>>().into_iter().rev().collect();
+                let next = chars.get(i + 2).copied().unwrap_or(' ');
+                let number = word.trim_end_matches('.').chars().all(|c| c.is_ascii_digit());
+                if (next.is_uppercase() || next == '«' || next == '`') && !number && !ABBREVIATIONS.contains(&word.as_str()) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Сессии этого проекта берут скиллы из `.claude/skills`, а не из `skills/`.
 #[test]
 fn the_skills_of_this_project_are_the_ones_the_program_ships() {

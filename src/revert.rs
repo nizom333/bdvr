@@ -110,8 +110,9 @@ fn cut(work: &Work, branch: &str, spans: &[Span], message: &str) -> Result<Resul
 }
 
 /// Соберётся ли откат в `branch`. Проверку проекта не запускает: о ней скажет сам откат.
+/// Без согласованных настроек git — нет: слияние запустило бы команды из них.
 pub fn possible(work: &Work, branch: &str, spans: &[Span]) -> bool {
-    cut(work, branch, spans, "Revert").is_ok_and(|cut| cut.is_ok())
+    work.agreed.is_some() && cut(work, branch, spans, "Revert").is_ok_and(|cut| cut.is_ok())
 }
 
 impl Revert<'_> {

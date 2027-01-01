@@ -195,7 +195,7 @@ pub fn back(one: &Decided, now: &Now) -> Vec<Back> {
     let revert = |issue: &str, into: &str| -> Option<Back> {
         now.spans.get(issue)?.iter().find(|s| s.undone.is_none())?;
         let base = now.landed.get(into).filter(|(at, _)| *at >= one.at).map_or(into, |(_, base)| base);
-        let command = format!("bdvr revert {issue} --base {}", digest::quote(base));
+        let command = format!("bdvr revert {} --base {}", digest::quote(issue), digest::quote(base));
         Some(Back { what: What::Revert, issue: issue.to_owned(), base: Some(base.to_owned()), command })
     };
     let each = |tasks: &[String], into: &str| tasks.iter().rev().filter_map(|t| revert(t, into)).collect();
@@ -213,12 +213,12 @@ pub fn back(one: &Decided, now: &Now) -> Vec<Back> {
             what: What::Answer,
             issue: issue.to_owned(),
             base: None,
-            command: format!("bdvr answer {issue} \"…\""),
+            command: format!("bdvr answer {} \"…\"", digest::quote(issue)),
         }],
         Case::Repeated { fell, .. } => {
             let kept = now.flaky.iter().find(|f| f.at == *fell && f.issue == issue);
             let new = kept.is_some_and(|f| !flaky::keys(&f.tail).iter().any(|key| now.filed.contains(key)));
-            let command = format!("bdvr flaky --task {issue}");
+            let command = format!("bdvr flaky --task {}", digest::quote(issue));
             new.then(|| Back { what: What::Flaky, issue: issue.to_owned(), base: None, command }).into_iter().collect()
         }
         Case::Answered { .. } | Case::AfterLimit { .. } | Case::Stronger { .. } | Case::ByClock { .. } => vec![],

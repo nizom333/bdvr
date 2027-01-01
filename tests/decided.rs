@@ -239,3 +239,13 @@ fn the_digest_names_the_decisions_and_the_way_back() {
     assert_eq!((&first["back"][0]["what"], &first["back"][0]["base"]), (&"revert".into(), &"rel".into()));
     assert_eq!((&second["case"], &second["back"]), (&"after_limit".into(), &serde_json::json!([])));
 }
+
+#[test]
+fn an_id_cannot_add_a_command_to_the_way_back() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let id = "t-1;touch x";
+    spans(&board, id, &[("c1", None)]);
+    add(&board, NOW, Some(id), merged("rel", "c1"));
+    assert_eq!(commands(&list(&board)[0]), ["bdvr revert 't-1;touch x' --base rel"]);
+}

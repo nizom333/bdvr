@@ -29,7 +29,7 @@ use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{Blind, Finding, Found, Kind, Look, Place, Rules, Seen, Weight};
 use bdvr::spans::Stage;
 use bdvr::words;
-use bdvr::work::{Work, is_risky};
+use bdvr::work::{Work, git_prints, is_risky};
 use tempfile::TempDir;
 
 /// Проверка в таких тестах идёт десять минут: кончилось раньше — её остановили. Срок в секундах занятая машина
@@ -3897,10 +3897,13 @@ fn revert_takes_out_one_task_and_leaves_the_rest() {
 fn only_a_revert_that_would_work_is_possible() {
     let p = Project::new();
     let spans = [p.land(&[("sale.txt", "скидка")])];
-    let possible = |branch: &str, spans: &[Span]| revert::possible(&p.work(), branch, spans);
+    let agreed = |p: &Project| Work { agreed: Some(Arc::new(git_prints(&p.main()).unwrap())), ..p.work() };
+    let work = agreed(&p);
+    let possible = |branch: &str, spans: &[Span]| revert::possible(&work, branch, spans);
     let before = p.tip();
     assert!(possible("rel", &spans));
     assert_eq!(p.tip(), before, "ветка на месте");
+    assert!(!revert::possible(&p.work(), "rel", &spans), "настройки git не сверены");
     assert!(!possible("main", &spans), "там этой работы нет");
     assert!(!possible("нет-такой", &spans) && !possible("rel", &[]));
     let mut undone = spans.clone();
@@ -3910,7 +3913,7 @@ fn only_a_revert_that_would_work_is_possible() {
     let p = Project::new();
     let spans = [p.land(&[("sale.txt", "скидка")])];
     p.shared(&[("sale.txt", "скидка 10%")]);
-    assert!(!revert::possible(&p.work(), "rel", &spans), "те же строки меняли позже");
+    assert!(!revert::possible(&agreed(&p), "rel", &spans), "те же строки меняли позже");
 }
 
 #[test]

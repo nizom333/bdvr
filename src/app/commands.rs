@@ -1661,6 +1661,10 @@ pub(crate) fn digest(root: &Path, project: &Path, since: Option<String>, json: b
     let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None, build: vec![] };
     // Отправленного человеком на доске нет. Не вышло посмотреть — лучше напомнить лишний раз.
     all.held.retain(|held| remote::waits(&work, &held.server, &held.branch).unwrap_or(true));
+    // Слияние в памяти запускает и драйверы из настроек git, а сводку зовут только посмотреть: без согласия
+    // человека не выполнится ни одна команда из них.
+    let agreed = board.note::<Prints>(GIT)?.unwrap_or_default();
+    let work = Work { agreed: Some(Arc::new(agreed)), ..work };
     decided::possible(&board, &work, &mut all.decided)?;
     println!("{}", if json { all.json()? } else { words::digest(&all) });
 

@@ -1,7 +1,7 @@
 //! Сводка за ночь: что влито, что застряло, сколько ушло токенов и какой код прочесть человеку.
 //! Всё берётся с доски, и не из очереди, где можно: после «всё сделано» доска её забывает.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
 use jiff::civil::{Date, DateTime, Time};
@@ -13,11 +13,13 @@ use crate::decided::{self, Shown};
 use crate::ending;
 use crate::engine::{Pause, Queue};
 use crate::forest::Target;
+use crate::pace::{self, Limits};
 use crate::revert::{self, Span};
 use crate::review::Place;
 use crate::rules;
-use crate::spans::{self, Phase, Sleep};
-use crate::work::Range;
+use crate::spans::{self, Phase, Sleep, Stage, StageMark};
+use crate::study::Purpose;
+use crate::work::{Range, Work};
 use crate::{rate, study, summary, words};
 
 /// Запись доски: что влито в основную ветку, от старого к новому.
@@ -41,6 +43,12 @@ const PAST: &str = "past";
 
 /// Сколько последних записей хранить: сводка смотрит на дни, а не на месяцы.
 const KEPT: usize = 100;
+
+/// Запись доски: показания недельного лимита, от старого к новому.
+const WEEK: &str = "week-readings";
+
+/// Сколько разных показаний недели помнить: проценты за неделю меняются около ста раз на аккаунт.
+const READINGS: usize = 500;
 
 /// С какого часа начинается «прошлый вечер».
 pub(crate) const EVENING: Time = Time::constant(18, 0, 0, 0);
@@ -197,6 +205,74 @@ pub struct Digest {
     pub accepted: Vec<Accepted>,
     /// Что очередь решила сама и чем это вернуть.
     pub decided: Vec<Shown>,
+    /// Кто когда занимал места очереди; пусто — отметок на доске нет.
+    pub places: Vec<Vec<Stint>>,
+    /// Когда ждали человека.
+    pub waited: Vec<Stint>,
+    /// `None` — ни о одной сделанной задаче нет записей о сессиях.
+    pub first_try: Option<Tries>,
+    /// На что ушли токены разобранных сессий; пусто — разобранных нет.
+    pub purposes: Vec<Share>,
+    /// `None` — за этот срок лимит не снимали.
+    pub week: Option<Week>,
+}
+
+/// С `from` по `to` задача (или спецификация целиком) была в этой фазе.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Stint {
+    pub issue: String,
+    pub title: String,
+    /// Это спецификация или группа целиком: ревью, полный прогон, слияние.
+    pub whole: bool,
+    pub phase: Phase,
+    pub from: Timestamp,
+    pub to: Timestamp,
+}
+
+/// Отметки одной задачи или спецификации, из которых складываются места.
+#[derive(Debug, Clone)]
+pub struct Track {
+    pub issue: String,
+    pub whole: bool,
+    /// С этого времени и до первой отметки агент работает.
+    pub from: Timestamp,
+    pub marks: Vec<spans::Mark>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Tries {
+    pub first: usize,
+    /// Сделанные задачи, о которых это известно.
+    pub of: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Share {
+    pub purpose: Purpose,
+    pub tokens: u64,
+    pub permille: u64,
+}
+
+/// Сколько процентов недели подписки было потрачено в начале срока и в конце.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Week {
+    pub from: u32,
+    pub to: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Lines {
+    pub added: u64,
+    pub removed: u64,
+}
+
+/// Такой процент показывали с `from` по `to`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Reading {
+    from: Timestamp,
+    to: Timestamp,
+    account: String,
+    used: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -223,6 +299,8 @@ pub struct Merged {
     pub seconds: u64,
     /// Её потом откатили.
     pub reverted: bool,
+    /// Строки последнего слияния; `None` — его на доске нет или коммитов в проекте уже нет.
+    pub lines: Option<Lines>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -367,6 +445,12 @@ pub fn date(text: &str) -> Option<Date> {
     Date::strptime("%Y-%m-%d", text).ok().filter(|day| day.strftime("%Y-%m-%d").to_string() == text)
 }
 
+/// Начало сводки за неделю: вечер семь дней назад.
+pub fn week_ago(now: &ZonedDateTime) -> Result<Timestamp> {
+    let day = now.date().checked_sub(jiff::Span::new().days(7))?;
+    Ok(day.to_datetime(EVENING).to_zoned_datetime(now.time_zone().clone())?.timestamp())
+}
+
 /// Начало сводки: `ЧЧ:ММ` — последнее такое время, дата, дата со временем; без него — вчера в 18:00.
 pub fn since(text: Option<&str>, now: &ZonedDateTime) -> Result<Timestamp> {
     let zone = now.time_zone().clone();
@@ -412,6 +496,7 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
             at: e.at,
             seconds: summary::time(board, id, &runs, &events)?,
             reverted: !spans.is_empty() && spans.iter().all(|s| s.undone.is_some()),
+            lines: None,
         });
     }
     for m in &merged {
@@ -468,7 +553,14 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
 
     let queue = board.queue()?;
     let stuck = stuck(board, queue.as_ref(), running)?;
-    let spent = spent(board, queue.as_ref(), &runs, since, until)?;
+    let counted = counted(queue.as_ref(), &runs, since, until);
+    let spent = spent(board, &counted)?;
+    let purposes = purposes(&counted);
+    let (places, waited) = timeline(board, queue.as_ref(), &runs, &landed, since, until, running)?;
+    let ids: Vec<String> = merged.iter().map(|m| m.issue.clone()).collect();
+    let (first, of) = summary::tries(board, &ids)?;
+    let first_try = (of > 0).then_some(Tries { first, of });
+    let week = week(board, since, until)?;
 
     let state = match queue {
         None => State::None,
@@ -476,7 +568,241 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
         Some(_) => State::Standing,
     };
     let decided = decided::list(board, since, until)?;
-    Ok(Digest { since, until, queue: state, merged, landed, held, stuck, spent, read, accepted, decided })
+    Ok(Digest {
+        since,
+        until,
+        queue: state,
+        merged,
+        landed,
+        held,
+        stuck,
+        spent,
+        read,
+        accepted,
+        decided,
+        places,
+        waited,
+        first_try,
+        purposes,
+        week,
+    })
+}
+
+/// Отметки с доски в дорожки задач и спецификаций и раскладка их по местам.
+fn timeline(
+    board: &Board,
+    queue: Option<&Queue>,
+    runs: &[Run],
+    landed: &[Whole],
+    since: Timestamp,
+    until: Timestamp,
+    running: bool,
+) -> Result<(Vec<Vec<Stint>>, Vec<Stint>)> {
+    let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
+    let mut begun: BTreeMap<&str, Timestamp> = BTreeMap::new();
+    for r in runs.iter().filter(|r| !r.side()) {
+        let first = begun.entry(&r.issue).or_insert(r.started);
+        *first = r.started.min(*first);
+    }
+    let mut tracks = Vec::new();
+    for (issue, from) in begun {
+        let marks: Vec<spans::Mark> = board.note(&spans::note(issue))?.unwrap_or_default();
+        // Как и в разборе времени: без отметок всё сошло бы за работу агента.
+        if !marks.is_empty() {
+            tracks.push(Track { issue: issue.to_owned(), whole: false, from, marks });
+        }
+    }
+    let mut names: BTreeSet<&str> = runs.iter().filter(|r| r.review()).map(|r| r.issue.as_str()).collect();
+    names.extend(landed.iter().map(|l| l.name.as_str()));
+    if let Some(Target::Epic(name) | Target::Group(name)) = queue.map(|q| &q.target) {
+        names.insert(name);
+    }
+    for name in names {
+        let stages: Vec<StageMark> = board.note(&spans::stages(name))?.unwrap_or_default();
+        let Some(&(from, _)) = stages.first() else { continue };
+        let marks = stages.iter().map(|&(at, stage)| spans::Mark { at, phase: staged(stage) }).collect();
+        tracks.push(Track { issue: name.to_owned(), whole: true, from, marks });
+    }
+    // Очередь никто не ведёт — начатое до её последней записи на ней и кончается.
+    let seen = if running { None } else { board.seen()? };
+    let alive = seen.map_or(until, |seen| seen.min(until));
+    let (mut places, mut waited) = seats(&tracks, &sleeps, since, until, alive);
+    if let Some(q) = queue
+        && let Some(landing) = landing(board)?.filter(|l| l.awaits(q))
+        && let Some(stood) = board.stood()?
+        && stood.max(since) < until
+    {
+        let (from, to) = (stood.max(since), until);
+        waited.push(Stint { issue: landing.name, title: String::new(), whole: true, phase: Phase::Human, from, to });
+        waited.sort_by_key(|s| s.from);
+    }
+    for stint in places.iter_mut().flatten().chain(&mut waited) {
+        stint.title = title(board, &stint.issue)?;
+    }
+    Ok((places, waited))
+}
+
+fn staged(stage: Option<Stage>) -> Phase {
+    match stage {
+        Some(Stage::Review) => Phase::Works,
+        Some(Stage::Run) => Phase::Checks,
+        Some(Stage::Merge) => Phase::Merge,
+        None => Phase::Closed,
+    }
+}
+
+/// Раскладывает дорожки по местам очереди и отдельно ожидание человека, без сна компьютера. Номера
+/// мест доска не хранит: отрезок без перерыва занимает первое свободное. Последняя отметка дорожки
+/// тянется до `alive`, пока очередь вели, а ожидание человека — до `until`.
+pub fn seats(
+    tracks: &[Track],
+    sleeps: &[Sleep],
+    since: Timestamp,
+    until: Timestamp,
+    alive: Timestamp,
+) -> (Vec<Vec<Stint>>, Vec<Stint>) {
+    let mut sleeps = sleeps.to_vec();
+    sleeps.sort();
+    let (mut blocks, mut waited) = (Vec::new(), Vec::new());
+    for track in tracks {
+        let mut block: Vec<Stint> = Vec::new();
+        let (mut at, mut phase) = (track.from, Phase::Works);
+        let open = track.marks.last().map(|m| m.phase);
+        let end = if open == Some(Phase::Human) { until } else { alive };
+        let ends = track.marks.iter().map(|m| (m.at, m.phase)).chain([(end, Phase::Closed)]);
+        for (next, then) in ends {
+            let next = next.clamp(at, until.max(at));
+            let phase_now = if phase == Phase::Accept { Phase::Checks } else { phase };
+            let cut = awake(&sleeps, at.max(since), next.min(until));
+            let stints = cut.into_iter().map(|(from, to)| Stint {
+                issue: track.issue.clone(),
+                title: String::new(),
+                whole: track.whole,
+                phase: phase_now,
+                from,
+                to,
+            });
+            match phase_now {
+                Phase::Closed => {}
+                Phase::Human => waited.extend(stints),
+                _ => stints.for_each(|stint| match block.last_mut() {
+                    // До первой отметки агент тоже работает: один отрезок, а не два.
+                    Some(last) if last.phase == stint.phase && last.to == stint.from => last.to = stint.to,
+                    _ => block.push(stint),
+                }),
+            }
+            if matches!(phase_now, Phase::Closed | Phase::Human) && !block.is_empty() {
+                blocks.push(std::mem::take(&mut block));
+            }
+            (at, phase) = (next, then);
+        }
+        if !block.is_empty() {
+            blocks.push(block);
+        }
+    }
+    blocks.sort_by_key(|b| b[0].from);
+    let mut places: Vec<Vec<Stint>> = Vec::new();
+    for block in blocks {
+        match places.iter_mut().find(|p| p.last().is_some_and(|last| last.to <= block[0].from)) {
+            Some(place) => place.extend(block),
+            None => places.push(block),
+        }
+    }
+    waited.sort_by_key(|s| s.from);
+    (places, waited)
+}
+
+/// Куски отрезка, когда компьютер не спал. `sleeps` упорядочены.
+fn awake(sleeps: &[Sleep], from: Timestamp, to: Timestamp) -> Vec<(Timestamp, Timestamp)> {
+    let (mut at, mut all) = (from, Vec::new());
+    for &(start, end) in sleeps {
+        if start > at && start < to {
+            all.push((at, start));
+        }
+        if start < to {
+            at = at.max(end);
+        }
+    }
+    if at < to {
+        all.push((at, to));
+    }
+    all
+}
+
+fn purposes(runs: &[&Run]) -> Vec<Share> {
+    let mut tokens: BTreeMap<Purpose, u64> = BTreeMap::new();
+    for (purpose, spent) in runs.iter().flat_map(|r| &r.total.study.purposes) {
+        *tokens.entry(*purpose).or_default() += spent.tokens;
+    }
+    let sum: u64 = tokens.values().sum();
+    let share = |(purpose, tokens): (Purpose, u64)| Share { purpose, tokens, permille: tokens * 1000 / sum };
+    let mut all: Vec<Share> = tokens.into_iter().filter(|(_, n)| *n > 0).map(share).collect();
+    all.sort_by_key(|s| std::cmp::Reverse(s.tokens));
+    all
+}
+
+/// Запоминает показание недельного лимита аккаунта: `/usage` отдаёт только нынешнее.
+pub fn week_read(board: &Board, at: Timestamp, account: &str, limits: &Limits) -> Result<()> {
+    let week = limits.0.iter().find(|w| w.span == pace::Span::Week && w.model.is_none());
+    let Some(used) = week.map(|w| w.used.round() as u32) else { return Ok(()) };
+    let mut all: Vec<Reading> = board.note(WEEK)?.unwrap_or_default();
+    match all.last_mut() {
+        // Старое показание берут и из файла настроек: оно не должно отмотать время назад.
+        Some(last) if at < last.to => return Ok(()),
+        Some(last) if last.account == account && last.used == used => last.to = at,
+        _ => all.push(Reading { from: at, to: at, account: account.to_owned(), used }),
+    }
+    let old = all.len().saturating_sub(READINGS);
+    board.put(WEEK, &all.split_off(old))
+}
+
+/// Конец — последнее показание за срок; начало — того же аккаунта: свежее на начало срока или первое в нём.
+fn week(board: &Board, since: Timestamp, until: Timestamp) -> Result<Option<Week>> {
+    let all: Vec<Reading> = board.note(WEEK)?.unwrap_or_default();
+    let inside = |r: &&Reading| r.from <= until && r.to >= since;
+    let Some(end) = all.iter().rfind(inside) else { return Ok(None) };
+    let own = || all.iter().filter(|r| r.account == end.account);
+    let before = own().rfind(|r| r.from <= since && since.duration_since(r.to) <= pace::STALE);
+    let start = before.or_else(|| own().find(inside)).unwrap_or(end);
+    Ok(Some(Week { from: start.used, to: end.used }))
+}
+
+/// Строки влитых задач одним вызовом git. Не вышло — строк нет: сводка от этого не падает.
+pub fn lines(board: &Board, work: &Work, merged: &mut [Merged]) -> Result<()> {
+    let mut last = Vec::new();
+    for (i, one) in merged.iter().enumerate() {
+        let spans: Vec<Span> = board.note(&revert::note(&one.issue))?.unwrap_or_default();
+        if let Some(span) = spans.into_iter().last() {
+            last.push((i, span));
+        }
+    }
+    if last.is_empty() {
+        return Ok(());
+    }
+    // Пара «коммит и его родитель»: разница всего слияния. Коммит без изменений git в ответе не называет.
+    let input: String = last.iter().map(|(_, s)| format!("{} {}\n", s.to, s.from)).collect();
+    let Ok(out) = work.feed(&["diff-tree", "--stdin", "-r", "--numstat", "--always"], input) else { return Ok(()) };
+    let mut now = None;
+    for line in String::from_utf8_lossy(&out).lines() {
+        let mut parts = line.split('\t');
+        let (first, removed) = (parts.next().unwrap_or_default(), parts.next());
+        match removed {
+            None => {
+                now = last.iter().find(|(_, s)| s.to == first).map(|(i, _)| *i);
+                if let Some(i) = now {
+                    merged[i].lines = Some(Lines { added: 0, removed: 0 });
+                }
+            }
+            // У двоичного файла вместо чисел «-».
+            Some(removed) => {
+                if let Some(lines) = now.and_then(|i| merged[i].lines.as_mut()) {
+                    lines.added += first.parse().unwrap_or(0);
+                    lines.removed += removed.parse().unwrap_or(0);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Просьба прочесть эти места работы `name`.
@@ -523,17 +849,21 @@ fn stuck(board: &Board, queue: Option<&Queue>, running: bool) -> Result<Vec<Stuc
     Ok(stuck)
 }
 
-fn spent(board: &Board, queue: Option<&Queue>, runs: &[Run], since: Timestamp, until: Timestamp) -> Result<Spent> {
+/// Сессии, которые считаются в этот срок.
+fn counted<'a>(queue: Option<&Queue>, runs: &'a [Run], since: Timestamp, until: Timestamp) -> Vec<&'a Run> {
     let fresh = |at: Timestamp| since <= at && at <= until;
     // Доска знает итог сессии, а не каждого часа: начатая раньше, но шедшая в этот срок — целиком.
     let going = |r: &Run| {
         let jobs = queue.iter().flat_map(|q| &q.jobs);
         r.ended.is_none() && jobs.into_iter().any(|j| j.session.as_ref() == Some(&r.session))
     };
+    let counts = |r: &&Run| r.started <= until && (r.started >= since || r.ended.is_some_and(fresh) || going(r));
+    runs.iter().filter(counts).collect()
+}
+
+fn spent(board: &Board, runs: &[&Run]) -> Result<Spent> {
     let mut spent = Spent::default();
-    for r in
-        runs.iter().filter(|r| r.started <= until && (r.started >= since || r.ended.is_some_and(fresh) || going(r)))
-    {
+    for r in runs {
         let (tokens, micros) = (r.total.spend.tokens(), r.total.spend.micros);
         spent.tokens += tokens;
         spent.micros += micros;

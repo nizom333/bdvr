@@ -2,19 +2,23 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use bdvr::board::{Board, Total};
 use bdvr::bug::Secret;
-use bdvr::digest::{self, Landed, Look, State};
+use bdvr::digest::{self, Landed, Lines, Look, Share, State, Stint, Track, Tries, Week};
 use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forecast::{Took, Usual};
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
 use bdvr::leak::{self, Leak};
+use bdvr::pace::{Limits, Span as Window_, Window};
 use bdvr::rate::{self, Level};
 use bdvr::revert::{self, Span};
 use bdvr::review::Place;
 use bdvr::spans::{self, Mark, Phase, Stage};
+use bdvr::study::{self, Purpose, Study};
+use bdvr::work::Work;
 use bdvr::{summary, words};
 use jiff::{Timestamp, ZonedDateTime};
 use tempfile::TempDir;
@@ -350,4 +354,165 @@ fn plans_are_named_apart_in_the_spend_of_the_night() {
     board.planned("shop-1", total(2_000).spend, t("2026-12-21T20:01:00Z")).unwrap();
     let said = words::digest(&night(&board, false));
     assert!(said.contains("Потрачено 7 тыс. токенов") && said.contains("планы 2 тыс."), "{said}");
+}
+
+fn at(time: &str) -> Timestamp {
+    t(&format!("2026-12-21T{time}:00Z"))
+}
+
+fn track(issue: &str, from: &str, marks: &[(&str, Phase)]) -> Track {
+    let marks = marks.iter().map(|&(time, phase)| Mark { at: at(time), phase }).collect();
+    Track { issue: issue.into(), whole: false, from: at(from), marks }
+}
+
+fn told(stints: &[Stint]) -> Vec<(String, Phase, String)> {
+    let hm = |t: Timestamp| t.to_string()[11..16].to_owned();
+    stints.iter().map(|s| (s.issue.clone(), s.phase, format!("{}-{}", hm(s.from), hm(s.to)))).collect()
+}
+
+fn row(issue: &str, phase: Phase, time: &str) -> (String, Phase, String) {
+    (issue.into(), phase, time.into())
+}
+
+#[test]
+fn tasks_take_the_first_free_place_and_a_person_is_apart() {
+    use Phase::{Checks, Closed, Human, Limit, Works};
+    let tracks = [
+        track("a", "20:00", &[("20:30", Checks), ("20:40", Closed)]),
+        track("b", "20:10", &[("20:20", Human), ("20:50", Works), ("21:00", Closed)]),
+        track("c", "20:40", &[("20:45", Limit), ("21:30", Closed)]),
+    ];
+    let sleeps = [(at("20:50"), at("20:55"))];
+    let (places, waited) = digest::seats(&tracks, &sleeps, at("20:05"), at("22:00"), at("22:00"));
+    assert_eq!(places.len(), 2);
+    // «c» начата, когда «a» освободила место; сон вырезан.
+    assert_eq!(
+        told(&places[0]),
+        [
+            row("a", Works, "20:05-20:30"),
+            row("a", Checks, "20:30-20:40"),
+            row("c", Works, "20:40-20:45"),
+            row("c", Limit, "20:45-20:50"),
+            row("c", Limit, "20:55-21:30"),
+        ]
+    );
+    // «b», пока ждала человека, место не держала.
+    assert_eq!(told(&places[1]), [row("b", Works, "20:10-20:20"), row("b", Works, "20:55-21:00")]);
+    assert_eq!(told(&waited), [row("b", Human, "20:20-20:50")]);
+}
+
+#[test]
+fn what_the_board_does_not_know_is_empty_not_zero() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    // Сделана по ленте, а ни сессий, ни отметок о ней нет.
+    board.tell(at("20:00"), Some("shop-1"), words::DONE).unwrap();
+    let d = night(&board, false);
+    assert_eq!((d.merged[0].lines, d.first_try, d.week), (None, None, None));
+    assert!(d.places.is_empty() && d.waited.is_empty() && d.purposes.is_empty());
+    let json = d.json().unwrap();
+    assert!(json.contains("\"first_try\": null") && json.contains("\"week\": null"), "{json}");
+}
+
+#[test]
+fn the_places_the_purposes_and_the_first_try_stay_after_all_is_done() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    board.save(&Queue::new(Target::Epic("shop-pay".into()), t(EVENING))).unwrap();
+    done(&board, "shop-1", "Схема", "2026-12-21T20:00:00Z", "2026-12-21T20:30:00Z", 5_000);
+    let spent = |tokens| study::Spent { tokens, ..study::Spent::default() };
+    let purposes = [(Purpose::Edit, spent(3_000)), (Purpose::Test, spent(1_000))].into();
+    let total = Total { study: Study { purposes, ..Study::default() }, ..total(5_000) };
+    board.measured("s-shop-1", &total, Some(at("20:30"))).unwrap();
+    mark(&board, "shop-1", &[("2026-12-21T20:00:00Z", Phase::Works), ("2026-12-21T20:30:00Z", Phase::Closed)]);
+    let stages = vec![(at("21:00"), Some(Stage::Run)), (at("21:10"), None)];
+    board.put(&spans::stages("shop-pay"), &stages).unwrap();
+    board.reviewed("shop-pay", Spend::default(), at("21:00")).unwrap();
+    board.clear().unwrap();
+
+    let d = night(&board, false);
+    assert_eq!(d.places.len(), 1);
+    assert_eq!(
+        told(&d.places[0]),
+        [row("shop-1", Phase::Works, "20:00-20:30"), row("shop-pay", Phase::Checks, "21:00-21:10")]
+    );
+    assert_eq!((d.places[0][0].title.as_str(), d.places[0][0].whole, d.places[0][1].whole), ("Схема", false, true));
+    assert_eq!(
+        d.purposes,
+        [
+            Share { purpose: Purpose::Edit, tokens: 3_000, permille: 750 },
+            Share { purpose: Purpose::Test, tokens: 1_000, permille: 250 },
+        ]
+    );
+    assert_eq!(d.first_try, Some(Tries { first: 1, of: 1 }));
+}
+
+#[test]
+fn the_week_of_the_subscription_is_told_for_one_account() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let read = |time: &str, account: &str, used: f64| {
+        let week = Window { span: Window_::Week, model: None, used, resets: t("2026-12-27T00:00:00Z") };
+        digest::week_read(&board, t(time), account, &Limits(vec![week])).unwrap();
+    };
+    read("2026-12-21T09:00:00Z", "main", 10.0);
+    assert_eq!(night(&board, false).week, None, "за ночь не снимали");
+    read("2026-12-21T17:50:00Z", "main", 44.0);
+    read("2026-12-21T21:00:00Z", "other", 5.0);
+    read("2026-12-21T22:00:00Z", "main", 50.0);
+    read("2026-12-22T02:00:00Z", "main", 61.4);
+    read("2026-12-22T09:00:00Z", "main", 70.0);
+    assert_eq!(night(&board, false).week, Some(Week { from: 44, to: 61 }));
+}
+
+#[test]
+fn lines_of_every_merged_task_come_from_the_project() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let project = TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(project.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let commit = |file: &str, text: &str| {
+        fs::write(project.path().join(file), text).unwrap();
+        git(&["add", file]);
+        git(&["commit", "-qm", file]);
+        git(&["rev-parse", "HEAD"])
+    };
+    git(&["init", "-q"]);
+    let start = commit("a", "1\n2\n3\n");
+    let first = commit("a", "1\n4\n5\n");
+    let second = commit("b", "x\0");
+    // Третьей коммита в проекте уже нет, у четвёртой не записано слияния.
+    let gone = "f".repeat(40);
+    for (issue, from, to) in [("shop-1", &start, &first), ("shop-2", &first, &second), ("shop-3", &second, &gone)] {
+        let span = Span { from: from.clone(), to: to.clone(), undone: None };
+        board.put(&revert::note(issue), &vec![span]).unwrap();
+    }
+    for issue in ["shop-1", "shop-2", "shop-3", "shop-4"] {
+        board.tell(at("20:00"), Some(issue), words::DONE).unwrap();
+    }
+    let mut merged = night(&board, false).merged;
+    let work =
+        Work { project: project.path().to_owned(), into: String::new(), base: None, agreed: None, build: vec![] };
+    digest::lines(&board, &work, &mut merged).unwrap();
+    let lines: Vec<_> = merged.iter().map(|m| m.lines).collect();
+    let some = |added, removed| Some(Lines { added, removed });
+    assert_eq!(lines, [some(2, 2), some(0, 0), None, None]);
+}
+
+#[test]
+fn a_queue_nobody_leads_stops_the_work_but_not_the_wait_for_a_person() {
+    use Phase::{Human, Works};
+    let tracks = [track("a", "20:00", &[("20:05", Works)]), track("b", "20:00", &[("20:10", Human)])];
+    let (places, waited) = digest::seats(&tracks, &[], at("20:00"), at("23:00"), at("21:00"));
+    assert_eq!(told(&places[0]), [row("a", Works, "20:00-21:00")]);
+    assert_eq!(told(&waited), [row("b", Human, "20:10-23:00")]);
 }

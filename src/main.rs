@@ -474,6 +474,9 @@ enum Command {
         /// С какого времени: 18:00, 2026-12-21 или "2026-12-21 18:00"; по умолчанию — вчера в 18:00
         #[arg(long)]
         since: Option<String>,
+        /// Итоги недели: с 18:00 семь дней назад
+        #[arg(long, conflicts_with = "since")]
+        week: bool,
         /// То же для скриптов и бота
         #[arg(long)]
         json: bool,
@@ -947,7 +950,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Spend { issue, since, json } => {
             return commands::spend(&root, &home, main.clone(), &tasks()?, issue, since, json);
         }
-        Command::Digest { since, json } => commands::digest(&root, &main, since, json)?,
+        Command::Digest { since, week, json } => commands::digest(&root, &main, since, week, json)?,
         Command::Report { issue } => {
             return commands::hand_in(&root, &main, &tasks()?, &issue);
         }

@@ -14,6 +14,7 @@ use jiff::Timestamp;
 use crate::commands::undo;
 use crate::{feed, words};
 
+mod cleaner;
 mod diffs;
 mod history;
 mod queue;
@@ -24,6 +25,7 @@ mod tour;
 mod windows;
 mod writing;
 
+pub use cleaner::Cleaner;
 pub use diffs::Diffs;
 use history::History;
 pub use queue::Call;
@@ -118,6 +120,8 @@ pub struct State {
     starting: Starting,
     /// Изменения не из git проекта, а готовые.
     diffs: Option<std::sync::Arc<dyn Diffs>>,
+    /// Уборка не этого проекта, а готовая.
+    cleaner: Option<std::sync::Arc<dyn Cleaner>>,
     /// Отдельное окно: выбранная задача не меняется.
     pinned: bool,
     /// Терминалы не из проекта, а свои.

@@ -13,7 +13,7 @@ use crate::app::queue::Past;
 use crate::app::write;
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
-    quoted, retro_evidence, retro_up, reviews, show_queue, spent, sweeper, tidy_up, told,
+    quoted, retro_evidence, retro_up, reviews, show_queue, spent, told,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, Mode, TargetArgs, TaskOp};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -24,7 +24,7 @@ use bdvr::bench::{self, Bench};
 use bdvr::board::{Board, Delay, Demand, Run, Sum};
 use bdvr::bug;
 use bdvr::claude::{self, Claude, Question, Reply};
-use bdvr::clean::{Kept, Kind, Overview};
+use bdvr::clean::{Clean, Kept, Kind, Overview};
 use bdvr::compose;
 use bdvr::config;
 use bdvr::digest;
@@ -1832,7 +1832,7 @@ pub(crate) fn retro_take(root: &Path, project: &Path, tasks: &Door, number: usiz
 pub(crate) fn tidy(root: &Path, home: &Path, project: PathBuf, tasks: &Door) -> Result<()> {
     let board = Board::open(root, &project)?;
     let claude = asker(home, project);
-    tidy_up(&board, tasks, &claude, &|text| println!("{}", plain(text)))?;
+    tidy::up(&board, tasks, &claude, &|text| println!("{}", plain(text)))?;
 
     Ok(())
 }
@@ -1841,7 +1841,7 @@ pub(crate) fn tidy(root: &Path, home: &Path, project: PathBuf, tasks: &Door) -> 
 pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes: bool, json: bool) -> Result<()> {
     let (layers, skipped) = config::layers(home, project);
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
-    let (clean, no_base) = sweeper(root, project, tasks, &layers, true)?;
+    let (clean, no_base) = Clean::of(root, project, tasks, &layers, true)?;
     let all = tasks.list()?;
     let mut found = clean.scan(&all)?;
     if json {

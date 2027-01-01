@@ -139,6 +139,8 @@ pub static MENUS: &[Menu] = &[
                 .on(|n| n.room() == Some(Room::Queue))),
             Do(new("tasks", "Задачи", "", Main(|r, _, cx| r.change(cx, |s| s.go_to(Room::Tasks))))
                 .on(|n| n.room() == Some(Room::Tasks))),
+            Do(new("clean", "Уборка", "", Main(|r, _, cx| r.change(cx, |s| s.go_to(Room::Clean))))
+                .on(|n| n.room() == Some(Room::Clean))),
             Line,
             Sub(
                 "Показать очередь",

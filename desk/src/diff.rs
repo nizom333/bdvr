@@ -387,6 +387,12 @@ pub fn open_file(home: &Path, project: &Path, issue: &str, path: &str, line: u32
     start(bin, args)
 }
 
+/// Файл самого проекта, а не копии задачи.
+pub fn open_at(home: &Path, project: &Path, path: &str, line: u32) -> Result<()> {
+    let (bin, args) = opening(&apps(home), wanted(home, project).as_deref(), project, path, line)?;
+    start(bin, args)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use bdvr::engine::{Parked, Pause, Queue, Why, Words};

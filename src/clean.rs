@@ -7,19 +7,22 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use jiff::Timestamp;
 use serde::Serialize;
 
+use crate::accept::Prints;
 use crate::board::Board;
 use crate::dolt::{self, Lost};
 use crate::forest::GROUP_PREFIX;
 use crate::leftovers::Report;
 use crate::model::Issue;
 use crate::settings::{self, Layer};
-use crate::work::{BUILT, DEPS, Work};
-use crate::{found, rules, words};
+use crate::tasks::{self, Door};
+use crate::work::{self, BUILT, DEPS, Work};
+use crate::{found, rules, setup, words};
 
 /// Проект и то, что в нём считать мусором.
 pub struct Clean {
@@ -38,7 +41,7 @@ pub struct Clean {
 }
 
 /// Виды мусора: у каждого свой размер и своё «убирать самой».
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// Рабочие копии влитых задач вместе с их ветками.
@@ -112,7 +115,8 @@ impl Item {
         }
     }
 
-    fn count(&self) -> usize {
+    /// Сколько вещей за этой записью.
+    pub fn count(&self) -> usize {
         if let Junk::Blank(dirs) = &self.junk { dirs.len() } else { 1 }
     }
 
@@ -257,6 +261,49 @@ enum Verdict {
 }
 
 impl Clean {
+    /// Уборка проекта и, если основной ветки нет, слова об этом. `servers` — искать ли осиротевшие
+    /// серверы базы: ради них опрашиваются все процессы компьютера.
+    pub fn of(
+        root: &Path,
+        project: &Path,
+        tasks: &Door,
+        layers: &[Layer],
+        servers: bool,
+    ) -> Result<(Self, Option<String>)> {
+        let value = |key| settings::find(key).ok().map(|e| settings::resolve(e, layers).0);
+        let named = value("queue.base").and_then(|v| v.text().map(str::to_owned));
+        let log_days = value("queue.log_days").and_then(|v| v.int()).unwrap_or(settings::LOG_DAYS);
+        let keep_days = value("found.keep_days").and_then(|v| v.int()).unwrap_or(settings::KEEP_DAYS);
+        // Как в `undo`: фильтры, подложенные после согласия, `git status` не выполнит.
+        let dir = Board::place(root, project);
+        let agreed = match dir.join("board.db").is_file() {
+            true => Board::open(root, project)?.note::<Prints>(work::GIT)?,
+            false => None,
+        };
+        let agreed = match agreed {
+            Some(prints) => prints,
+            None => work::git_prints(project)?,
+        };
+        let agreed = Some(Arc::new(agreed));
+        let mut work = Work { project: project.to_owned(), into: String::new(), base: None, agreed, build: vec![] };
+        let candidates: &[&str] = &[setup::BASE, "main", "master"];
+        let candidates = named.as_deref().map_or_else(|| candidates.to_vec(), |n| vec![n]);
+        for name in candidates {
+            if work.has(name)? {
+                work.base = Some(name.to_owned());
+                break;
+            }
+        }
+        let mut servers = if servers { dolt::lost() } else { Vec::new() };
+        // Со своим хранилищем свои серверы проект не ищет; чужие брошенные убирает по-прежнему.
+        if tasks.kind() == tasks::Kind::Own {
+            servers.retain(|s| !s.project.starts_with(project));
+        }
+        let no_base = work.base.is_none().then(|| words::clean_no_base(named.as_deref()));
+        let now = Timestamp::now();
+        Ok((Self { work, root: root.to_owned(), log_days, keep_days, now, servers, held: false }, no_base))
+    }
+
     pub fn scan(&self, tasks: &[Issue]) -> Result<Found> {
         let mut found = Found::default();
         let own = Board::place(&self.root, &self.work.project);

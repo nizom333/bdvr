@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, needs, plain, put_off, queue_claude,
-    retro_up, sealed_note, secured, show_queue, sweeper, tidy_up, untested_note,
+    retro_up, sealed_note, secured, show_queue, untested_note,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -1630,7 +1630,7 @@ impl Real {
             return Ok(());
         }
         let root = self.board.dir().parent().context("у доски нет папки")?;
-        let (clean, _) = sweeper(root, &project, &self.tasks, &layers, chosen.contains(&Kind::Servers))?;
+        let (clean, _) = Clean::of(root, &project, &self.tasks, &layers, chosen.contains(&Kind::Servers))?;
         let clean = Clean { held: true, ..clean };
         let mut found = clean.scan(&self.tasks.list()?)?;
         found.items.retain(|item| chosen.contains(&item.kind()));
@@ -1705,7 +1705,7 @@ impl Real {
                 }
                 if tidied {
                     let said = RefCell::new(Vec::new());
-                    let run = tidy_up(&self.board, &self.tasks, &self.claude, &|text| {
+                    let run = tidy::up(&self.board, &self.tasks, &self.claude, &|text| {
                         said.borrow_mut().push(text.to_owned())
                     });
                     said.into_inner().iter().for_each(|text| self.say(None, text));

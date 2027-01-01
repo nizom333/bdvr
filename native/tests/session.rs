@@ -256,7 +256,7 @@ fn the_inspector_and_the_rows_of_now_open_the_session_here() -> Result<()> {
 
     // Значок терминала во второй строке «Сейчас»: выбирает и свою задачу.
     go(&mut desk, Room::Queue)?;
-    desk.click(224., 333.)?;
+    desk.click(224., 361.)?;
     assert_eq!((room(&mut desk)?, picked(&mut desk)?.as_deref()), (Room::Session, Some("shop-pay.4")));
     Ok(())
 }

@@ -7,28 +7,21 @@ pub(crate) mod write;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
-use bdvr::accept::Prints;
 use bdvr::board::{Board, Demand, Run, Total};
 use bdvr::claude::{Claude, Question, Reply};
-use bdvr::clean::Clean;
 use bdvr::config;
-use bdvr::dolt;
 use bdvr::engine::{Needs, Pause, Queue};
-use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
+use bdvr::forest::{Forest, Hold, Target};
 use bdvr::journal::Journal;
 use bdvr::report::{self, Report};
 use bdvr::retro;
 use bdvr::security::{self, Reviews};
-use bdvr::settings::{self, Checks, Layer};
-use bdvr::setup;
-use bdvr::tasks::{self, Door};
-use bdvr::tidy;
+use bdvr::settings::Checks;
+use bdvr::tasks::Door;
 pub(crate) use bdvr::watch::{LIMITS, plain, queue_claude};
 use bdvr::words;
-use bdvr::work::{self, Work};
 use jiff::Timestamp;
 
 /// Код выхода очереди, которая ждёт человека.
@@ -82,10 +75,7 @@ pub(crate) fn untested_note(issue: &str) -> String {
     format!("untested {issue}")
 }
 
-/// Запись доски: хуки и настройки git, с которыми согласился человек (`work::git_prints`). Одна на
-/// проект и живёт между запусками: своя у каждой задачи приняла бы за норму то, что подложила
-/// предыдущая.
-pub(crate) const GIT: &str = "git";
+pub(crate) use bdvr::work::GIT;
 
 /// Сколько событий показывает `bdvr log`.
 pub(crate) const LOG: u32 = 50;
@@ -305,81 +295,4 @@ fn retro_pending(board: &Board, tasks: &Door, say: &dyn Fn(&str)) -> Result<()> 
         say(words::RETRO_HOW);
     }
     Ok(())
-}
-
-/// Уборка: скрипт находит места, модель выбирает, задачи ждут человека.
-pub(crate) fn tidy_up(board: &Board, tasks: &Door, claude: &Claude, say: &dyn Fn(&str)) -> Result<()> {
-    let issues = tasks.list()?;
-    let working: Vec<String> = board.queue()?.iter().flat_map(|q| &q.jobs).map(|j| j.issue.clone()).collect();
-    let spots = tidy::fresh(tidy::scan(&claude.project), &issues, &working);
-    let defects = tidy::defects(board)?;
-    if spots.is_empty() && defects.is_empty() {
-        say(words::TIDY_NOTHING);
-        return Ok(());
-    }
-    let mark = format!("{:x}", Timestamp::now().as_nanosecond());
-    let Reply { answer, spend, .. } = claude.ask(&Question {
-        prompt: tidy::prompt(&spots, &defects, &mark),
-        schema: tidy::SCHEMA,
-        model: tidy::MODEL,
-        effort: tidy::EFFORT,
-        stranger: Some((&claude.project, tidy::BUDGET)),
-    })?;
-    board.reviewed("уборка", spend, Timestamp::now())?;
-    say(&format!("уборка: {}", words::amount(&spend)));
-    let chores = tidy::choose(answer.map_err(|e| anyhow!("{e}"))?, &spots, &defects)?;
-    let mut ids = Vec::new();
-    for chore in &chores {
-        let id = tasks.found(None, &chore.title, &chore.text)?;
-        tasks.label(&id, &format!("{GROUP_PREFIX}{}", tidy::GROUP))?;
-        let used: Vec<_> = chore.defects.iter().map(|i| &defects[*i]).collect();
-        tidy::ruled(board, &used)?;
-        say(&format!("заведена {id}: {}", chore.title));
-        ids.push(id);
-    }
-    say(&if ids.is_empty() { words::TIDY_NONE.to_owned() } else { words::tidied(&ids) });
-    Ok(())
-}
-
-/// Уборка проекта и, если основной ветки нет, слова об этом. `servers` — искать ли осиротевшие серверы
-/// базы: ради них опрашиваются все процессы компьютера.
-pub(crate) fn sweeper(
-    root: &Path,
-    project: &Path,
-    tasks: &Door,
-    layers: &[Layer],
-    servers: bool,
-) -> Result<(Clean, Option<String>)> {
-    let value = |key| settings::find(key).ok().map(|e| settings::resolve(e, layers).0);
-    let named = value("queue.base").and_then(|v| v.text().map(str::to_owned));
-    let log_days = value("queue.log_days").and_then(|v| v.int()).unwrap_or(settings::LOG_DAYS);
-    let keep_days = value("found.keep_days").and_then(|v| v.int()).unwrap_or(settings::KEEP_DAYS);
-    // Как в `undo`: фильтры, подложенные после согласия, `git status` не выполнит.
-    let dir = Board::place(root, project);
-    let agreed = match dir.join("board.db").is_file() {
-        true => Board::open(root, project)?.note::<Prints>(GIT)?,
-        false => None,
-    };
-    let agreed = match agreed {
-        Some(prints) => prints,
-        None => work::git_prints(project)?,
-    };
-    let agreed = Some(Arc::new(agreed));
-    let mut work = Work { project: project.to_owned(), into: String::new(), base: None, agreed, build: vec![] };
-    let candidates: &[&str] = &[setup::BASE, "main", "master"];
-    let candidates = named.as_deref().map_or_else(|| candidates.to_vec(), |n| vec![n]);
-    for name in candidates {
-        if work.has(name)? {
-            work.base = Some(name.to_owned());
-            break;
-        }
-    }
-    let mut servers = if servers { dolt::lost() } else { Vec::new() };
-    // Со своим хранилищем свои серверы проект не ищет; чужие брошенные убирает по-прежнему.
-    if tasks.kind() == tasks::Kind::Own {
-        servers.retain(|s| !s.project.starts_with(project));
-    }
-    let no_base = work.base.is_none().then(|| words::clean_no_base(named.as_deref()));
-    let now = Timestamp::now();
-    Ok((Clean { work, root: root.to_owned(), log_days, keep_days, now, servers, held: false }, no_base))
 }

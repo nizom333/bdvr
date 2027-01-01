@@ -90,6 +90,10 @@ const DECLARES: [&str; 13] = [
 const FILE_MAX: usize = 60_000;
 const DIFF_MAX: usize = 400_000;
 
+/// Запись доски: хуки и настройки git, с которыми согласился человек (`git_prints`). Одна на проект и
+/// живёт между запусками: своя у каждой задачи приняла бы за норму то, что подложила предыдущая.
+pub const GIT: &str = "git";
+
 /// Проект и его общая ветка.
 #[derive(Debug, Clone)]
 pub struct Work {

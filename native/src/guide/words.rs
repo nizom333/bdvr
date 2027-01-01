@@ -29,7 +29,11 @@ pub fn step(spot: Spot, about: &About) -> (&'static str, String) {
             ),
         ),
         Spot::Nav => {
-            let pages = [(Room::Queue, "Очередь: что идёт сейчас."), (Room::Tasks, "Задачи: весь список.")];
+            let pages = [
+                (Room::Queue, "Очередь: что идёт сейчас."),
+                (Room::Tasks, "Задачи: весь список."),
+                (Room::Clean, "Уборка: что можно удалить."),
+            ];
             let there: Vec<&str> = pages.iter().filter(|p| about.rooms.contains(&p.0)).map(|p| p.1).collect();
             ("Страницы на каждый день", there.join(" "))
         }

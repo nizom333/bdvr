@@ -307,7 +307,7 @@ impl Clean {
     pub fn scan(&self, tasks: &[Issue]) -> Result<Found> {
         let mut found = Found::default();
         let own = Board::place(&self.root, &self.work.project);
-        if !self.held && own.is_dir() && Board::hold(&own).is_none() {
+        if !self.held && own.is_dir() && hold(&own).is_none() {
             found.kept.push(Kept { kind: None, why: words::CLEAN_RUNNING.into() });
         } else {
             if self.work.base.is_some() {
@@ -325,8 +325,8 @@ impl Clean {
         let mut boards: Vec<PathBuf> = entries(&self.root);
         boards.sort();
         let idle = boards.iter().filter(|dir| **dir != own).filter_map(|dir| gone(dir).map(|item| (dir, item)));
-        found.items.extend(idle.filter(|(dir, _)| Board::hold(dir).is_some()).map(|(_, item)| item));
-        boards.retain(|dir| *dir != own && blank(dir) && Board::hold(dir).is_some());
+        found.items.extend(idle.filter(|(dir, _)| hold(dir).is_some()).map(|(_, item)| item));
+        boards.retain(|dir| *dir != own && blank(dir) && hold(dir).is_some());
         if !boards.is_empty() {
             let size = boards.iter().map(|dir| size(dir)).sum();
             found.items.push(Item { junk: Junk::Blank(boards), size });
@@ -338,7 +338,7 @@ impl Clean {
     /// Убирает то из `items`, что и сейчас мусор. Замок очереди проекта держится всё это время.
     pub fn remove(&self, items: &[Item], tasks: &[Issue], say: &dyn Fn(&str)) -> Result<Removed> {
         let own = Board::place(&self.root, &self.work.project);
-        let lock: Option<File> = if own.is_dir() && !self.held { Board::hold(&own) } else { None };
+        let lock: Option<File> = if own.is_dir() && !self.held { hold(&own) } else { None };
         let running = !self.held && own.is_dir() && lock.is_none();
         let mut done = Removed::default();
         if running {
@@ -363,7 +363,7 @@ impl Clean {
                 },
                 Junk::Board { dir, .. } => {
                     // Замок — чтобы очередь не началась на доске, которую убирают.
-                    let held = Board::hold(dir);
+                    let held = hold(dir);
                     held.and_then(|_held| {
                         let now = gone(dir)?;
                         let removed = fs::remove_dir_all(dir).with_context(|| dir.display().to_string());
@@ -373,7 +373,7 @@ impl Clean {
                 Junk::Blank(dirs) => {
                     let (mut gone, mut size, mut result) = (Vec::new(), 0, Ok(()));
                     for dir in dirs {
-                        let held = Board::hold(dir);
+                        let held = hold(dir);
                         if held.is_none() || !blank(dir) {
                             continue;
                         }
@@ -550,6 +550,12 @@ pub(crate) fn precious(file: &str) -> bool {
 pub fn vanished(project: &Path) -> bool {
     let parent = project.parent().filter(|p| p.is_dir() && *p != Path::new("/Volumes"));
     parent.is_some() && fs::symlink_metadata(project).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
+/// Уборка после замка ничего прочитанного раньше не пишет, поэтому может его подождать.
+#[allow(clippy::disallowed_methods)]
+fn hold(dir: &Path) -> Option<File> {
+    Board::hold_waiting(dir)
 }
 
 /// Доска, все записанные проекты которой исчезли.

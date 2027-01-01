@@ -643,11 +643,13 @@ fn clearing_tells_whether_a_person_asked_to_halt() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn a_lock_held_by_a_queue_is_not_given() {
     let dir = TempDir::new().unwrap();
     let board = open(&dir);
     let led = board.lock().unwrap();
     assert!(Board::hold(board.dir()).is_none());
+    assert!(Board::hold_waiting(board.dir()).is_none());
     drop(led);
     assert!(Board::hold(board.dir()).is_some());
     assert!(Board::hold(&dir.path().join("нет такой доски")).is_none());

@@ -829,6 +829,60 @@ mod tests {
         }
     }
 
+    /// Ведущий пишет новое и отпускает замок, пока действие окна ещё идёт.
+    fn meanwhile(
+        board: &Board,
+        project: &Path,
+        led: std::fs::File,
+        write: impl FnOnce(&Board) + Send,
+        act: impl FnOnce(),
+    ) {
+        let root = board.dir().parent().expect("корень досок");
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                write(&Board::open(root, project).expect("доска"));
+                drop(led);
+            });
+            act();
+        });
+    }
+
+    #[test]
+    fn the_window_never_writes_over_what_a_running_queue_saved_last() {
+        let (home, project, board) = stand("meanwhile");
+        // Очередь кончила последний шаг и убрала себя: старая вернуться не должна.
+        let led = lead(&board);
+        meanwhile(
+            &board,
+            &project,
+            led,
+            |b| assert!(!b.clear().expect("убрать")),
+            || drop(perform(&home, &project, Act::Order { issues: vec!["a".into()] })),
+        );
+        assert_eq!(board.queue().expect("доска"), None, "порядок");
+
+        let target = Target::Group("search".into());
+        let mut waits = Queue::new(target.clone(), Timestamp::now());
+        waits.begin = Some(Timestamp::now() + std::time::Duration::from_secs(3600));
+        let mut began = waits.clone();
+        began.done.push("b".into());
+        let start =
+            Act::Start { target: target.clone(), at: None, parallel: 2, accept: false, always: true, alone: false };
+        for (name, act) in [("начать", start), ("отменить", Act::Unstart { target })] {
+            board.save(&waits).expect("очередь");
+            let led = lead(&board);
+            meanwhile(
+                &board,
+                &project,
+                led,
+                |b| b.save(&began).expect("очередь"),
+                || perform(&home, &project, act.clone()).expect("поручение"),
+            );
+            assert_eq!(board.queue().expect("доска"), Some(began.clone()), "{name}");
+        }
+    }
+
     #[test]
     fn a_queue_waiting_for_its_hour_learns_that_the_person_is_always_called() {
         let (home, project, board) = stand("start_always");

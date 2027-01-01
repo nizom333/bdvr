@@ -494,6 +494,7 @@ fn a_branch_that_got_a_copy_meanwhile_stays() {
 
 /// Здесь, а не в `tests/board.rs`: там чужие запуски сбивают проверки `running`, а он спрашивает один раз.
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn a_released_lock_is_taken_again_while_other_threads_start_programs() {
     let dir = TempDir::new().unwrap();
     let board = Board::open(dir.path(), Path::new("/p/shop")).unwrap();
@@ -506,7 +507,7 @@ fn a_released_lock_is_taken_again_while_other_threads_start_programs() {
                 }
             });
         }
-        let refused = (0..2000).filter(|_| Board::hold(board.dir()).is_none()).count();
+        let refused = (0..2000).filter(|_| Board::hold_waiting(board.dir()).is_none()).count();
         stop.store(true, Ordering::Relaxed);
         refused
     });

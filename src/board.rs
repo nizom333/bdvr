@@ -87,7 +87,7 @@ const DRAFT: &str = "draft ";
 /// Сколько раз пробовать замок: экран проверяет, жива ли очередь, и на миг берёт его сам.
 const LOCK_TRIES: u32 = 10;
 
-/// Сколько раз и с какой паузой пробует [`Board::hold`]: вместе до полусекунды.
+/// Сколько раз и с какой паузой пробует [`Board::hold_waiting`]: вместе до полусекунды.
 const HOLD_TRIES: u32 = 25;
 const HOLD_PAUSE: Duration = Duration::from_millis(20);
 
@@ -532,18 +532,24 @@ impl Board {
     }
 
     /// Замок очереди доски в папке `dir`; `None` — его держит идущая очередь или взять не вышло.
-    /// Пробует не раз: отпущенный замок ещё миг держит программа, которую в это время запускает другой поток.
+    /// Пробует один раз: вызвавший прочёл очередь до этого, и после ожидания прочитанное уже старо.
     pub fn hold(dir: &Path) -> Option<File> {
-        for left in (0..HOLD_TRIES).rev() {
-            // Открываем заново: пока ждали, доску могли убрать вместе с замком.
-            let file = File::create(dir.join("lock")).ok()?;
-            match file.try_lock() {
-                Ok(()) => return Some(file),
-                Err(fs::TryLockError::WouldBlock) if left > 0 => thread::sleep(HOLD_PAUSE),
-                Err(_) => return None,
+        // Открываем каждый раз заново: доску могли убрать вместе с замком.
+        let file = File::create(dir.join("lock")).ok()?;
+        file.try_lock().ok()?;
+        Some(file)
+    }
+
+    /// То же, но занятый замок пробует не раз: отпущенный ещё миг держит программа, которую в это время
+    /// запускает другой поток. Только там, где после замка не пишут прочитанное до него.
+    pub fn hold_waiting(dir: &Path) -> Option<File> {
+        for _ in 1..HOLD_TRIES {
+            if let Some(file) = Self::hold(dir) {
+                return Some(file);
             }
+            thread::sleep(HOLD_PAUSE);
         }
-        None
+        Self::hold(dir)
     }
 
     /// Запоминает, чья это доска: без пути `bdvr clean` удалит её только пустой. Доски заводят и команды, которые

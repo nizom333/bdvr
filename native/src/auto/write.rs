@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use bdvr::kinds::Rules;
 use bdvr::settings::{self, Origin, Value};
-use bdvr_desk::settings::No;
+use bdvr_desk::settings::{No, Schedule};
 use gpui::{AppContext as _, Context};
 
 use super::{Auto, words};
@@ -115,6 +115,62 @@ impl Auto {
                 }
                 Err(No::Weakens) => this.consent = Some(Consent::Set(title, key, value)),
                 Err(No::Refused(why)) => this.error = Some(why),
+            },
+        );
+    }
+
+    /// Несколько ключей одним действием, с одной отменой; согласия такие не просят.
+    pub(super) fn set_all(&mut self, title: String, changes: Vec<(&'static str, Option<Value>)>, cx: &mut Context<Self>) {
+        let Some(seen) = &mut self.seen else { return };
+        let (mut back, mut again) = (Vec::new(), Vec::new());
+        for (key, value) in &changes {
+            let Ok(entry) = settings::find(key) else { return };
+            let was = settings::written(&seen.layers, Origin::Person, entry);
+            back.push(Do::Set { key, value: was, project: false });
+            again.push(Do::Set { key, value: value.clone(), project: false });
+            seen.layers = settings::rewritten(&seen.layers, Origin::Person, entry, value.clone());
+        }
+        self.write(
+            cx,
+            move |source| {
+                let mut running = false;
+                for (key, value) in changes {
+                    running |= source.set(key, value, false).map_err(|no| match no {
+                        No::Refused(why) => why,
+                        No::Weakens => crate::commands::words::WEAKENS.into(),
+                    })?;
+                }
+                Ok::<_, String>(running)
+            },
+            move |this, done, cx| match done {
+                Ok(running) => {
+                    if running {
+                        this.told = vec![crate::settings::words::when(When::Resume).into()];
+                    }
+                    let Some(project) = &this.project else { return };
+                    undo::done(project, Step { title, back, again }, cx);
+                }
+                Err(why) => this.error = Some(why),
+            },
+        );
+    }
+
+    /// «Раз в N эпиков»: пишется на доску проекта.
+    pub(super) fn every(&mut self, at: usize, title: String, every: u32, cx: &mut Context<Self>) {
+        let Some(seen) = &mut self.seen else { return };
+        let was = std::mem::replace(&mut seen.every[at], every);
+        if was == every {
+            return;
+        }
+        let what = [Schedule::Tidy, Schedule::Arch][at];
+        self.write(
+            cx,
+            move |source| source.schedule(what, every),
+            move |this, done, cx| match done {
+                Ok(()) => {
+                    this.done(title, Do::Every { what, every: was }, Do::Every { what, every }, cx);
+                }
+                Err(why) => this.error = Some(why),
             },
         );
     }

@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, ElementId, FontWeight, Role, SharedString, Toggled, Window, div, px};
+use gpui::{App, ElementId, FontWeight, Hsla, Role, SharedString, Toggled, Window, div, px};
 
 use super::motion::{E, SWITCH, Tween};
 use super::reach;
@@ -82,6 +82,7 @@ struct Choice {
     bars: Option<usize>,
     note: Option<SharedString>,
     name: Option<SharedString>,
+    swatch: Option<Hsla>,
 }
 
 #[derive(IntoElement)]
@@ -139,6 +140,14 @@ impl Segmented {
         self
     }
 
+    /// Цветной квадрат перед словами последнего варианта.
+    pub fn swatch(mut self, color: Hsla) -> Self {
+        if let Some(last) = self.choices.last_mut() {
+            last.swatch = Some(color);
+        }
+        self
+    }
+
     /// Черты после последнего варианта: сколько раз он позовёт; 0 — прочерк.
     pub fn bars(mut self, bars: usize) -> Self {
         if let Some(last) = self.choices.last_mut() {
@@ -164,7 +173,7 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let c = self.shared.theme(window);
-        let choices = self.choices.into_iter().enumerate().map(|(i, Choice { words, glyph, bars, note, name })| {
+        let choices = self.choices.into_iter().enumerate().map(|(i, Choice { words, glyph, bars, note, name, swatch })| {
             let on = i == self.chosen;
             let ink = if on { c.ink } else { c.dim };
             let pick = self.pick.clone();
@@ -187,6 +196,7 @@ impl RenderOnce for Segmented {
                 .whitespace_nowrap()
                 .when(on, |d| d.bg(c.seg).shadow(c.shs()))
                 .when(!on, |d| d.hover(move |d| d.text_color(c.ink)))
+                .children(swatch.map(|color| div().flex_none().size(px(13.)).rounded(px(3.5)).bg(color)))
                 .children(glyph.map(|g| icon(g, 14., ink)))
                 .when(!words.is_empty(), |d| d.child(words))
                 .children(note.map(|note| div().font_weight(FontWeight::NORMAL).text_color(c.dim).child(note)))

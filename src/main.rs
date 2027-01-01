@@ -513,6 +513,9 @@ enum Command {
         /// Удалить; без него — только список
         #[arg(long)]
         yes: bool,
+        /// Список для программ: виды с размерами, что остаётся и почему, что решаете вы
+        #[arg(long, conflicts_with = "yes")]
+        json: bool,
     },
     /// Найти плохие места в коде и завести о них до пяти отложенных задач
     ///
@@ -958,7 +961,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Retro { epic, since, dry_run, .. } => {
             commands::retro(&root, &home, main.clone(), &tasks()?, epic, since, dry_run)?
         }
-        Command::Clean { yes } => commands::clean(&root, &home, &main, &tasks()?, yes)?,
+        Command::Clean { yes, json } => commands::clean(&root, &home, &main, &tasks()?, yes, json)?,
         Command::Revert { issue, base } => {
             return commands::undo(&root, &home, &main, &tasks()?, &issue, base.as_deref());
         }

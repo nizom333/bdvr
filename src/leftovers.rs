@@ -19,8 +19,45 @@ pub struct Report {
     pub stale: Vec<Stale>,
 }
 
+/// О чём решать: по этому слову окно выбирает, что предложить.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    Untracked,
+    Build,
+    Log,
+    Script,
+    Document,
+    Branch,
+}
+
+impl Sort {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Untracked => "untracked",
+            Self::Build => "build",
+            Self::Log => "log",
+            Self::Script => "script",
+            Self::Document => "document",
+            Self::Branch => "branch",
+        }
+    }
+
+    /// Причина для отчёта; у ветки она своя, по тому, влита ли.
+    fn why(self) -> &'static str {
+        match self {
+            Self::Untracked => words::DOUBT_UNTRACKED,
+            Self::Build => words::DOUBT_BUILD,
+            Self::Log => words::DOUBT_LOG,
+            Self::Script => words::DOUBT_SCRIPT,
+            Self::Document => words::DOUBT_DOCUMENT,
+            Self::Branch => words::DOUBT_BRANCH,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Doubt {
+    pub sort: Sort,
     /// Путь в проекте или «ветка …».
     pub what: String,
     pub why: &'static str,
@@ -57,13 +94,19 @@ impl Clean {
 
     /// Скрипты и документы в git, имени которых нет ни в одном другом файле.
     fn unreferenced(&self, tracked: &[String]) -> Result<Vec<Doubt>> {
-        let candidates: Vec<(&String, &'static str)> =
+        let candidates: Vec<(&String, Sort)> =
             tracked.iter().filter(|f| !hidden(f)).filter_map(|f| Some((f, loose(f)?))).collect();
         let names: BTreeSet<&str> = candidates.iter().map(|(f, _)| file_name(f)).collect();
         let mentions = self.work.mentions(&names.into_iter().collect::<Vec<_>>())?;
         let alone = |file: &str| !mentions.iter().any(|(by, name)| by != file && name == file_name(file));
         let found = candidates.into_iter().filter(|(f, _)| alone(f));
-        Ok(found.map(|(f, why)| Doubt { what: f.clone(), why, size: Some(size(&self.work.project.join(f))) }).collect())
+        let doubt = |(f, sort): (&String, Sort)| Doubt {
+            sort,
+            what: f.clone(),
+            why: sort.why(),
+            size: Some(size(&self.work.project.join(f))),
+        };
+        Ok(found.map(doubt).collect())
     }
 
     /// Ветки, которых очередь не заводила.
@@ -86,10 +129,11 @@ impl Clean {
             let why = match base {
                 Some(base) if self.work.contains(base, &name)? => words::DOUBT_BRANCH_MERGED,
                 Some(_) => words::DOUBT_BRANCH_AHEAD,
-                None => words::DOUBT_BRANCH,
+                None => Sort::Branch.why(),
             };
             let copy = trees.iter().find(|t| t.branch.as_deref() == Some(&name));
-            out.push(Doubt { what: words::doubt_branch(&name), why, size: copy.map(|t| size(&t.path)) });
+            let size = copy.map(|t| size(&t.path));
+            out.push(Doubt { sort: Sort::Branch, what: words::doubt_branch(&name), why, size });
         }
         Ok(out)
     }
@@ -100,8 +144,8 @@ impl Clean {
 fn strays(project: &Path, tracked: &[String], untracked: &[String], unignored: &[String]) -> Vec<Doubt> {
     let known: HashSet<&str> = tracked.iter().flat_map(|f| folders(f)).collect();
     let unignored: HashSet<&str> = unignored.iter().map(String::as_str).collect();
-    // Путь → причина и размер.
-    let mut found: BTreeMap<String, (&'static str, u64)> = BTreeMap::new();
+    // Путь → о чём речь и размер.
+    let mut found: BTreeMap<String, (Sort, u64)> = BTreeMap::new();
     for file in untracked {
         let path = file.trim_end_matches('/');
         let parts: Vec<&str> = path.split('/').collect();
@@ -114,25 +158,25 @@ fn strays(project: &Path, tracked: &[String], untracked: &[String], unignored: &
         let dirs: Vec<&str> = folders(path).chain(file.ends_with('/').then_some(path)).collect();
         let built =
             dirs[..deps.unwrap_or(dirs.len())].iter().find(|d| BUILT.contains(&file_name(d)) && !known.contains(**d));
-        let (what, why) = if let Some(dir) = built {
-            (format!("{dir}/"), words::DOUBT_BUILD)
+        let (what, sort) = if let Some(dir) = built {
+            (format!("{dir}/"), Sort::Build)
         } else if deps.is_some() || hidden(path) {
             continue;
         } else if let Some(dir) = dirs.iter().find(|d| ["log", "logs"].contains(&file_name(d)) && !known.contains(**d))
         {
-            (format!("{dir}/"), words::DOUBT_LOG)
+            (format!("{dir}/"), Sort::Log)
         } else if path.ends_with(".log") {
-            (path.to_owned(), words::DOUBT_LOG)
+            (path.to_owned(), Sort::Log)
         } else if unignored.contains(file.as_str()) {
             // Новая папка называется целиком.
             let new = dirs.iter().find(|d| !known.contains(**d));
-            (new.map_or_else(|| path.to_owned(), |d| format!("{d}/")), words::DOUBT_UNTRACKED)
+            (new.map_or_else(|| path.to_owned(), |d| format!("{d}/")), Sort::Untracked)
         } else {
             continue;
         };
-        found.entry(what).or_insert((why, 0)).1 += size(&project.join(path));
+        found.entry(what).or_insert((sort, 0)).1 += size(&project.join(path));
     }
-    found.into_iter().map(|(what, (why, size))| Doubt { what, why, size: Some(size) }).collect()
+    found.into_iter().map(|(what, (sort, size))| Doubt { sort, what, why: sort.why(), size: Some(size) }).collect()
 }
 
 /// Папки пути, от верхней.
@@ -156,9 +200,9 @@ fn hidden(path: &str) -> bool {
             .any(|end| name.ends_with(end))
 }
 
-/// Скрипт или документ, на который кто-то должен ссылаться, — с причиной для отчёта. Тесты, точки
+/// Скрипт или документ, на который кто-то должен ссылаться, — какой из двух. Тесты, точки
 /// входа и то, что находят по имени или папке, не в счёт.
-fn loose(file: &str) -> Option<&'static str> {
+fn loose(file: &str) -> Option<Sort> {
     let parts: Vec<&str> = file.split('/').collect();
     let (name, dirs) = parts.split_last()?;
     let (stem, extension) = name.rsplit_once('.')?;
@@ -194,7 +238,7 @@ fn loose(file: &str) -> Option<&'static str> {
         || (["py", "rb", "pl", "js", "mjs", "ts", "php"].contains(&extension)
             && dirs.iter().any(|d| ["script", "scripts", "tools"].contains(d)));
     let document = ["md", "markdown", "txt", "rst", "adoc", "pdf", "docx"].contains(&extension);
-    if script { Some(words::DOUBT_SCRIPT) } else { document.then_some(words::DOUBT_DOCUMENT) }
+    if script { Some(Sort::Script) } else { document.then_some(Sort::Document) }
 }
 
 /// Есть ли `path` среди `files`: `engine.rs` и `app/queue.rs` называют и без начала пути.

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::arch::{Hot, Item, Strength as ArchStrength};
+use crate::clean::Kind as Sweep;
 use crate::dolt::Lost;
 use crate::lesson::Lesson;
 use crate::rate::Level;
@@ -383,6 +384,26 @@ pub fn clean_server(server: &Lost) -> String {
 /// Почему осиротевший сервер базы остался.
 pub const CLEAN_SERVER_STAYS: &str = "не остановился за 5 секунд, остановите его сами";
 
+pub fn clean_kind(kind: Sweep) -> &'static str {
+    match kind {
+        Sweep::Copies => "Копии влитых задач",
+        Sweep::Branches => "Ветки",
+        Sweep::Logs => "Старые журналы",
+        Sweep::Shots => "Снимки закрытых задач",
+        Sweep::Servers => "Серверы базы без проекта",
+        Sweep::Boards => "Доски удалённых проектов",
+    }
+}
+
+pub fn clean_unmerged(branch: &str, base: &str) -> String {
+    format!("ветка {branch}: задача закрыта, но не всё из ветки есть в {base}")
+}
+
+/// Чем кончилась уборка после эпика.
+pub fn clean_after(count: usize, size: u64) -> String {
+    format!("уборка после эпика. {}", clean_freed(count, size))
+}
+
 pub fn clean_dirty(branch: &str) -> String {
     format!("ветка {branch}: в рабочей копии есть незакоммиченное")
 }
@@ -419,6 +440,8 @@ pub fn clean_freed(count: usize, size: u64) -> String {
 pub const CLEAN_DOUBT: &str = "Решите сами (bdvr clean это не трогает):";
 
 pub const CLEAN_STALE: &str = "Устарело:";
+
+pub const STALE_PATH: &str = "в проекте этого больше нет";
 
 pub const DOUBT_UNTRACKED: &str = "нет в git";
 

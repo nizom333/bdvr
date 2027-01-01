@@ -64,6 +64,7 @@ impl Project {
             keep_days: 30,
             now: Timestamp::now(),
             servers: Vec::new(),
+            held: false,
         }
     }
 

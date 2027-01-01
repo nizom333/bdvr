@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, needs, plain, put_off, queue_claude,
-    retro_up, sealed_note, secured, show_queue, tidy_up, untested_note,
+    retro_up, sealed_note, secured, show_queue, sweeper, tidy_up, untested_note,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -26,7 +26,7 @@ use bdvr::arch;
 use bdvr::board::{Board, Delay, Demand, Flaky, Sum, Total};
 use bdvr::brief;
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
-use bdvr::clean;
+use bdvr::clean::{self, Clean, Kind};
 use bdvr::config::{self, Personal, Stamp};
 use bdvr::digest;
 use bdvr::driver::{self, End, Memory, Options, Outcome, World};
@@ -1621,6 +1621,31 @@ impl Real {
         settings::find("retro.every").ok().and_then(|e| settings::resolve(e, &files).0.int()).unwrap_or_default()
     }
 
+    /// Убирает после эпика виды мусора, которые человек включил (`clean.*`).
+    fn clean_up(&mut self) -> Result<()> {
+        let (home, project) = (self.claude.home.clone(), self.claude.project.clone());
+        let (layers, _) = config::layers(&home, &project);
+        let chosen = Kind::chosen(&layers);
+        if chosen.is_empty() {
+            return Ok(());
+        }
+        let root = self.board.dir().parent().context("у доски нет папки")?;
+        let (clean, _) = sweeper(root, &project, &self.tasks, &layers, chosen.contains(&Kind::Servers))?;
+        let clean = Clean { held: true, ..clean };
+        let mut found = clean.scan(&self.tasks.list()?)?;
+        found.items.retain(|item| chosen.contains(&item.kind()));
+        let said = RefCell::new(Vec::new());
+        let done = clean.remove(&found.items, &self.tasks.list()?, &|text| said.borrow_mut().push(text.to_owned()));
+        said.into_inner().iter().for_each(|text| self.say(None, text));
+        let done = done?;
+        // Что осталось с прошлых раз и почему, говорит `bdvr clean`: после каждого эпика это был бы шум.
+        done.kept.iter().for_each(|text| self.say(None, text));
+        if done.count > 0 {
+            self.say(None, &words::clean_after(done.count, done.freed));
+        }
+        Ok(())
+    }
+
     /// Очередь встала на готовом: записывает, ждёт ли оно «Влить».
     fn hold_landing(&self, why: Option<String>) -> Result<()> {
         let ending = self.ending(self.work.clone().context("общей ветки нет")?)?;
@@ -1673,6 +1698,11 @@ impl Real {
                     self.say(None, &format!("ветка {} осталась: {e:#}", ending.work.into));
                 }
                 // Работа уже влита: неудачная уборка ей не мешает.
+                if ending.spec.is_some()
+                    && let Err(e) = self.clean_up()
+                {
+                    self.say(None, &format!("мусор не убран: {e:#}"));
+                }
                 if tidied {
                     let said = RefCell::new(Vec::new());
                     let run = tidy_up(&self.board, &self.tasks, &self.claude, &|text| {

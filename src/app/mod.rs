@@ -7,22 +7,28 @@ pub(crate) mod write;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
+use bdvr::accept::Prints;
 use bdvr::board::{Board, Demand, Run, Total};
 use bdvr::claude::{Claude, Question, Reply};
+use bdvr::clean::Clean;
 use bdvr::config;
+use bdvr::dolt;
 use bdvr::engine::{Needs, Pause, Queue};
 use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
 use bdvr::journal::Journal;
 use bdvr::report::{self, Report};
 use bdvr::retro;
 use bdvr::security::{self, Reviews};
-use bdvr::settings::Checks;
-use bdvr::tasks::Door;
+use bdvr::settings::{self, Checks, Layer};
+use bdvr::setup;
+use bdvr::tasks::{self, Door};
 use bdvr::tidy;
 pub(crate) use bdvr::watch::{LIMITS, plain, queue_claude};
 use bdvr::words;
+use bdvr::work::{self, Work};
 use jiff::Timestamp;
 
 /// Код выхода очереди, которая ждёт человека.
@@ -333,4 +339,47 @@ pub(crate) fn tidy_up(board: &Board, tasks: &Door, claude: &Claude, say: &dyn Fn
     }
     say(&if ids.is_empty() { words::TIDY_NONE.to_owned() } else { words::tidied(&ids) });
     Ok(())
+}
+
+/// Уборка проекта и, если основной ветки нет, слова об этом. `servers` — искать ли осиротевшие серверы
+/// базы: ради них опрашиваются все процессы компьютера.
+pub(crate) fn sweeper(
+    root: &Path,
+    project: &Path,
+    tasks: &Door,
+    layers: &[Layer],
+    servers: bool,
+) -> Result<(Clean, Option<String>)> {
+    let value = |key| settings::find(key).ok().map(|e| settings::resolve(e, layers).0);
+    let named = value("queue.base").and_then(|v| v.text().map(str::to_owned));
+    let log_days = value("queue.log_days").and_then(|v| v.int()).unwrap_or(settings::LOG_DAYS);
+    let keep_days = value("found.keep_days").and_then(|v| v.int()).unwrap_or(settings::KEEP_DAYS);
+    // Как в `undo`: фильтры, подложенные после согласия, `git status` не выполнит.
+    let dir = Board::place(root, project);
+    let agreed = match dir.join("board.db").is_file() {
+        true => Board::open(root, project)?.note::<Prints>(GIT)?,
+        false => None,
+    };
+    let agreed = match agreed {
+        Some(prints) => prints,
+        None => work::git_prints(project)?,
+    };
+    let agreed = Some(Arc::new(agreed));
+    let mut work = Work { project: project.to_owned(), into: String::new(), base: None, agreed, build: vec![] };
+    let candidates: &[&str] = &[setup::BASE, "main", "master"];
+    let candidates = named.as_deref().map_or_else(|| candidates.to_vec(), |n| vec![n]);
+    for name in candidates {
+        if work.has(name)? {
+            work.base = Some(name.to_owned());
+            break;
+        }
+    }
+    let mut servers = if servers { dolt::lost() } else { Vec::new() };
+    // Со своим хранилищем свои серверы проект не ищет; чужие брошенные убирает по-прежнему.
+    if tasks.kind() == tasks::Kind::Own {
+        servers.retain(|s| !s.project.starts_with(project));
+    }
+    let no_base = work.base.is_none().then(|| words::clean_no_base(named.as_deref()));
+    let now = Timestamp::now();
+    Ok((Clean { work, root: root.to_owned(), log_days, keep_days, now, servers, held: false }, no_base))
 }

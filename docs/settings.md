@@ -41,7 +41,7 @@
 | `queue.account` | имя из `accounts`, только в вашем файле | нет: `CLAUDE_CONFIG_DIR`, без него `~/.claude` |
 | `queue.log_days` | дни, от 1: журналы очереди старше убирает `bdvr clean` | 30 |
 | `retro.every` | целое, только в вашем файле: после каждого N-го закрытого эпика запускать [`bdvr retro`](clean.md) (платная сессия); 0 — нет | 0 |
-| `stops.simple`, `stops.medium`, `stops.hard`, `stops.bug`, `stops.money`, `stops.database`, `stops.checks` | остановки задач этого вида через запятую: `code`, `merge`, или `none` ([какие это задачи](queue.md)); проект может только добавить | `none` |
+| `stops.simple`, `stops.medium`, `stops.hard`, `stops.bug`, `stops.money`, `stops.database`, `stops.checks` | остановки задач этого вида через запятую: `code`, `check`, `accept`, `merge`, или `none` ([где встанет и какие это задачи](queue.md)); проект может только добавить | `none` |
 | `queue.quiet` | да, нет | нет |
 | `queue.call_command` | путь к программе, полный или с `~/`, только в вашем файле: [своя команда уведомлений](waits.md#своя-команда-telegram-и-другое) | нет |
 | `git.land` | кто вливает готовое: `auto` — очередь сразу, `ask` — очередь, когда посмотрите вы, `pr` — сервер через pull request ([ветки](branches.md)); проект может только строже | `auto` |

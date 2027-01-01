@@ -3,10 +3,12 @@
 use std::collections::HashMap;
 
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
+use bdvr::finish::Flaw;
 use bdvr::flow::{Flow, Land};
 use bdvr::forecast::{self, Forecast, Given, Moment, Spent, Stop, Took, Usual, What};
 use bdvr::forest::{Forest, Target};
 use bdvr::how::How;
+use bdvr::kinds::{Before, Kind, Rule};
 use bdvr::rate::Level;
 use bdvr::spans::Stage;
 use bdvr::view::{Clock, State, Step, StepName, Who};
@@ -369,4 +371,38 @@ fn a_queue_set_for_later_is_drawn_from_its_time() {
     world.queue.begin = Some(t(NOW + 60));
 
     assert_eq!(places(&world.at(NOW), NOW)[0][..2], [agent("e.1", 90, 100), program("e.1", 100, 102)]);
+}
+
+/// Средние встают перед проверкой и приёмкой.
+fn looked_at(mut world: World) -> World {
+    let rule = Rule { check: true, accept: true, ..Rule::default() };
+    world.how.rules.set(Kind::Medium, rule);
+    world
+}
+
+#[test]
+fn a_stop_before_the_check_frees_the_place_while_the_person_looks() {
+    let f = looked_at(World::new(1, &[task("e.1", MEDIUM, &[], ""), task("e.2", SIMPLE, &[], "")])).at(NOW);
+
+    // Код e.1 до 40-й, десять минут на человека; место за это время берёт e.2, проверка идёт после.
+    let waits = [("e.1".to_owned(), Stop::Check, 40, 50), ("e.1".to_owned(), Stop::Accept, 52, 62)];
+    assert_eq!(person(&f, NOW), waits);
+    let one = [agent("e.1", 30, 40), agent("e.2", 40, 44), program("e.2", 44, 45), program("e.1", 50, 52)];
+    assert_eq!(places(&f, NOW)[0][..4], one);
+}
+
+#[test]
+fn a_started_task_stops_where_it_has_not_been_yet() {
+    let coding = looked_at(World::new(1, &[task("e.1", MEDIUM, &[], "")]).codes("e.1", 0, 24)).at(NOW);
+    let waits = [("e.1".to_owned(), Stop::Check, 34, 44), ("e.1".to_owned(), Stop::Accept, 46, 56)];
+    assert_eq!(person(&coding, NOW), waits);
+
+    // Стоит перед проверкой: человек отвечает, дальше проверка и следующая остановка.
+    let mut world = looked_at(World::new(1, &[task("e.1", MEDIUM, &[], "")]));
+    let flaw = Flaw::Held { mark: "c1".into(), before: Before::Check };
+    let why = Why::Check { flaw, repeated: false };
+    world.queue.parked.push(Parked { issue: "e.1".into(), session: None, since: t(NOW), why, words: Words::GoOn });
+    world.spent.insert("e.1".into(), Spent { handed: true, ..Spent::default() });
+    let stops = person(&world.at(NOW), NOW).into_iter().map(|(_, stop, ..)| stop).collect::<Vec<_>>();
+    assert_eq!(stops, [Stop::Answer, Stop::Accept]);
 }

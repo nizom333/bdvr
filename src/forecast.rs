@@ -9,10 +9,11 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Pause, Queue, Why};
+use crate::finish::Flaw;
 use crate::flow::Land;
 use crate::forest::{Forest, Hold, Target, changing};
 use crate::how::How;
-use crate::kinds::{self, Touched};
+use crate::kinds::{self, Before, Touched};
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::rate::{self, Level};
 use crate::rules;
@@ -167,6 +168,10 @@ pub enum Stop {
     Criteria,
     /// Задачу делает он сам.
     Own,
+    /// Посмотреть сданное до проверки.
+    Check,
+    /// Посмотреть проверенное до приёмки.
+    Accept,
     /// Прочесть код рискованных задач до слияния.
     Read,
     /// Готовое вливает он.
@@ -208,6 +213,8 @@ struct Left<'a> {
     back: bool,
     /// Остановка перед началом.
     stop: Option<Stop>,
+    /// Остановки сданной работы, которые ещё впереди.
+    halts: Vec<Before>,
 }
 
 /// Прогноз идущей очереди; `None` — её эпика или группы больше нет.
@@ -327,7 +334,19 @@ impl<'a> Plan<'a> {
             let (took, rough) = self.took(is);
             let files = changing(&is.description);
             if q.job(id).is_some() {
+                let halts = self.halts(is);
+                if halts.first() == Some(&Before::Check) {
+                    let program = given.spent.get(id).map_or(0, |s| s.program.secs);
+                    let coded = self.codes(id, took, rough);
+                    let took = Took { code: 0, program: (took.program - program).max(0) };
+                    let halts = halts[1..].to_vec();
+                    let (waits, stop) = (HashSet::new(), None);
+                    let floor = self.person(What::Task(id.into()), Stop::Check, coded, ANSWER);
+                    left.push(Left { id, took, rough, files, waits, floor, back: true, stop, halts });
+                    continue;
+                }
                 let to = self.going(id, took, rough);
+                let to = self.landed(id, &halts, to);
                 going.push((id, files, to));
                 continue;
             }
@@ -348,6 +367,7 @@ impl<'a> Plan<'a> {
                 floor: gate,
                 back: false,
                 stop: self.stop(is),
+                halts: self.halts(is),
             };
             if let Some(p) = parked {
                 let planning = p.why == Why::Planning;
@@ -422,37 +442,67 @@ impl<'a> Plan<'a> {
         }
     }
 
+    /// Где ещё встанет сданная работа задачи. Пройденное второй раз не спросят, пока код тот же.
+    fn halts(&self, is: &Issue) -> Vec<Before> {
+        let (q, how) = (self.given.queue, self.given.how);
+        let handed = self.given.spent.get(&is.id).is_some_and(|s| s.handed);
+        let agreed = q.agreed.get(&is.id).into_iter().flatten();
+        let agreed = Before::ALL.into_iter().filter(|b| agreed.clone().any(|a| b.agreed(a).is_some())).max();
+        let passed = match q.parked(&is.id).map(|p| &p.why) {
+            Some(Why::Check { flaw: Flaw::Held { before, .. }, .. }) => Some(*before),
+            // Проверка уже идёт: её остановка позади.
+            _ if handed && q.job(&is.id).is_some() => agreed.max(Some(Before::Check)),
+            _ => agreed.filter(|_| handed),
+        };
+        let stops = |b: &Before| kinds::before(*b, is, how.always, &how.rules, None, &Touched::default());
+        Before::ALL.into_iter().filter(|b| passed.is_none_or(|passed| *b > passed)).filter(stops).collect()
+    }
+
+    /// Дописывает код идущей задачи и отпускает её место: дальше она ждёт человека.
+    fn codes(&mut self, id: &str, took: Took, rough: bool) -> Moment {
+        let spent = self.given.spent.get(id).cloned().unwrap_or_default();
+        let what = What::Task(id.into());
+        let coded = self.coded(&what, &spent, took);
+        self.take(spent.place, &what, self.soon, &[(Who::Agent, coded)], rough);
+        self.slots.push(coded);
+        coded
+    }
+
+    fn coded(&mut self, what: &What, spent: &Spent, took: Took) -> Moment {
+        match spent.asks {
+            Some(since) => {
+                let answered = self.answer(what.clone(), Stop::Answer, Some(since));
+                answered.plus((took.code - spent.code.secs).max(0))
+            }
+            None => self.rest(spent.code, took.code),
+        }
+    }
+
     fn going(&mut self, id: &str, took: Took, rough: bool) -> Moment {
         let spent = self.given.spent.get(id).cloned().unwrap_or_default();
         let what = What::Task(id.into());
         let (coded, to) = if spent.handed {
             (self.soon, self.rest(spent.program, took.program))
         } else {
-            let coded = match spent.asks {
-                Some(since) => {
-                    let answered = self.answer(what.clone(), Stop::Answer, Some(since));
-                    answered.plus((took.code - spent.code.secs).max(0))
-                }
-                None => self.rest(spent.code, took.code),
-            };
+            let coded = self.coded(&what, &spent, took);
             (coded, coded.or_later(self.soon).plus((took.program - spent.program.secs).max(0)))
         };
         let parts = [(Who::Agent, coded), (Who::Program, to)];
         self.take(spent.place, &what, self.soon, &parts[usize::from(spent.handed)..], rough);
         self.slots.push(if self.ahead() { coded } else { to });
-        self.landed(id, to)
+        to
     }
 
-    /// Когда работа задачи окажется в общей ветке: «с остановкой» до слияния читает человек.
-    fn landed(&mut self, id: &str, to: Moment) -> Moment {
-        let how = self.given.how;
-        let stops = |is| kinds::before_merge(is, how.always, &how.rules, None, &Touched::default());
-        if !self.given.forest.get(id).is_some_and(stops) {
-            return to;
-        }
-        let read = self.person(What::Task(id.into()), Stop::Read, to, ANSWER);
-        self.last = self.last.or_later(read);
-        read
+    /// Когда работа задачи окажется в общей ветке, если в `to` кончатся её проверки. Прошлое не делит время
+    /// программы на проверку и приёмку, поэтому оно всё стоит до остановки перед приёмкой.
+    fn landed(&mut self, id: &str, halts: &[Before], to: Moment) -> Moment {
+        let stop = |before: &Before| match before {
+            Before::Check => None,
+            Before::Accept => Some(Stop::Accept),
+            Before::Merge => Some(Stop::Read),
+        };
+        let stops = halts.iter().filter_map(stop);
+        stops.fold(to, |at, stop| self.person(What::Task(id.into()), stop, at, ANSWER))
     }
 
     /// Задача кончится в `to`: кто ждал её или её файлов, раньше не начнёт.
@@ -495,13 +545,24 @@ impl<'a> Plan<'a> {
                         task.floor = task.floor.or_later(to);
                     }
                 }
+                None if left[next].halts.first() == Some(&Before::Check) => {
+                    let mut task = left.remove(next);
+                    let coded = from.plus(task.took.code);
+                    self.take(None, &what, from, &[(Who::Agent, coded)], task.rough);
+                    self.slots[slot] = coded;
+                    // Место у ждущей человека свободно, а после его слова она берёт его раньше новых.
+                    task.floor = self.person(what, Stop::Check, coded, ANSWER);
+                    (task.took.code, task.back) = (0, true);
+                    task.halts.remove(0);
+                    left.push(task);
+                }
                 None => {
                     let task = left.remove(next);
                     let coded = from.plus(task.took.code);
                     let to = coded.plus(task.took.program);
                     self.take(None, &what, from, &[(Who::Agent, coded), (Who::Program, to)], task.rough);
                     self.slots[slot] = if self.ahead() { coded } else { to };
-                    let to = self.landed(task.id, to);
+                    let to = self.landed(task.id, &task.halts, to);
                     self.done(&mut left, task.id, &task.files, to);
                 }
             }

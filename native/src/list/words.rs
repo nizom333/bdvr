@@ -13,6 +13,8 @@ pub const STEPS: [(StepName, &str); 4] = [
 /// Слово на плитке идущего шага, по колонкам.
 pub const WORKS: [&str; 4] = ["пишет", "тесты", "сверка", "влить"];
 pub const LAND: &str = "влить?";
+/// Остановка перед проверкой или приёмкой: какая — видно по колонке.
+pub const HELD: &str = "начать?";
 pub const ASK: &str = "вопрос";
 pub const STUCK: &str = "стоит";
 pub const PLAN: &str = "план";

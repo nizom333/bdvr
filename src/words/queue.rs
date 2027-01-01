@@ -11,6 +11,7 @@ use crate::dolt;
 use crate::engine::{NotTaken, Parked, Pause, Why};
 use crate::finish::Flaw;
 use crate::flaky;
+use crate::kinds::Before;
 use crate::machine::Strain;
 use crate::places;
 use crate::plan;
@@ -568,7 +569,11 @@ pub fn returned_for(event: &str) -> Option<Reason> {
 /// Что очередь сделает с задачей, которую вернул человек.
 pub fn retried(why: &Why) -> &'static str {
     match why {
-        Why::Check { flaw: Flaw::Held { .. }, .. } => "разрешение принято: волью",
+        Why::Check { flaw: Flaw::Held { before, .. }, .. } => match before {
+            Before::Check => "разрешение принято: проверю",
+            Before::Accept => "разрешение принято: начну приёмку",
+            Before::Merge => "разрешение принято: волью",
+        },
         Why::Check {
             flaw:
                 Flaw::TestsCut { .. }
@@ -873,7 +878,9 @@ pub fn parked(p: &Parked) -> String {
                 | Flaw::GitChanged { .. }
                 | Flaw::PersonChanged { .. }
                 | Flaw::Unreviewed => "согласиться",
-                Flaw::Held { .. } => "влить",
+                Flaw::Held { before: Before::Check, .. } => "проверить",
+                Flaw::Held { before: Before::Accept, .. } => "начать приёмку",
+                Flaw::Held { before: Before::Merge, .. } => "влить",
                 _ => "проверить ещё раз",
             };
             format!("{what}\n  {again}: bdvr retry {id}, сказать агенту, что делать: bdvr answer {id} \"…\"")

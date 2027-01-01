@@ -16,6 +16,10 @@ use crate::{forest, work};
 pub struct Rule {
     /// Перед кодом: показать план.
     pub code: bool,
+    /// Перед проверкой проекта: агент работу уже сдал.
+    pub check: bool,
+    /// Перед приёмочными проверками.
+    pub accept: bool,
     /// Перед слиянием.
     pub merge: bool,
 }
@@ -23,9 +27,47 @@ pub struct Rule {
 /// Слово настройки «остановок нет».
 pub const NONE: &str = "none";
 const CODE: &str = "code";
+const CHECK: &str = "check";
+const ACCEPT: &str = "accept";
 const MERGE: &str = "merge";
 /// Слова остановок в настройках, по ходу задачи.
-pub const STOPS: [&str; 2] = [CODE, MERGE];
+pub const STOPS: [&str; 4] = [CODE, CHECK, ACCEPT, MERGE];
+
+/// Шаг сданной работы, перед которым её останавливают, по ходу задачи. В записях прежних версий его нет:
+/// тогда останавливали только перед слиянием.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Before {
+    Check,
+    Accept,
+    #[default]
+    Merge,
+}
+
+impl Before {
+    pub const ALL: [Self; 3] = [Self::Check, Self::Accept, Self::Merge];
+
+    /// Согласие пустить дальше коммит `commit`. Шаг назван в нём самом: разрешившему проверку слияние ещё
+    /// покажут.
+    pub fn consent(self, commit: &str) -> String {
+        match self {
+            Self::Check => format!("{CHECK} {commit}"),
+            Self::Accept => format!("{ACCEPT} {commit}"),
+            Self::Merge => commit.to_owned(),
+        }
+    }
+
+    /// Коммит из согласия на этот шаг; `None` — оно о другом.
+    pub fn agreed(self, consent: &str) -> Option<&str> {
+        let commit = match self {
+            Self::Check => consent.strip_prefix(CHECK)?.strip_prefix(' ')?,
+            Self::Accept => consent.strip_prefix(ACCEPT)?.strip_prefix(' ')?,
+            Self::Merge => consent,
+        };
+        // Среди согласий есть и не коммиты: названия тестов, отпечатки настроек. Отпечаток отличит длина.
+        (!commit.is_empty() && commit.bytes().all(|b| b.is_ascii_hexdigit())).then_some(commit)
+    }
+}
 
 impl Rule {
     /// Из слов через запятую; `None` — слово незнакомо или их нет.
@@ -37,6 +79,8 @@ impl Rule {
         for word in text.split(',') {
             match word.trim() {
                 CODE => rule.code = true,
+                CHECK => rule.check = true,
+                ACCEPT => rule.accept = true,
                 MERGE => rule.merge = true,
                 _ => return None,
             }
@@ -44,8 +88,8 @@ impl Rule {
         Some(rule)
     }
 
-    fn has(self) -> [(&'static str, bool); 2] {
-        [(CODE, self.code), (MERGE, self.merge)]
+    fn has(self) -> [(&'static str, bool); 4] {
+        [(CODE, self.code), (CHECK, self.check), (ACCEPT, self.accept), (MERGE, self.merge)]
     }
 
     pub fn words(self) -> Vec<&'static str> {
@@ -60,13 +104,23 @@ impl Rule {
     /// Остановки обоих.
     #[must_use]
     pub fn join(self, other: Self) -> Self {
-        Self { code: self.code || other.code, merge: self.merge || other.merge }
+        Self {
+            code: self.code || other.code,
+            check: self.check || other.check,
+            accept: self.accept || other.accept,
+            merge: self.merge || other.merge,
+        }
     }
 
     /// Остановки, которых нет у `other`.
     #[must_use]
     pub fn beyond(self, other: Self) -> Self {
-        Self { code: self.code && !other.code, merge: self.merge && !other.merge }
+        Self {
+            code: self.code && !other.code,
+            check: self.check && !other.check,
+            accept: self.accept && !other.accept,
+            merge: self.merge && !other.merge,
+        }
     }
 }
 
@@ -238,7 +292,13 @@ pub fn before_code(is: &Issue, always: bool, rules: &Rules, coded: bool) -> bool
     rate::steps(is, always && !coded) || !coded && rules.of(is, None, &Touched::default()).code
 }
 
-/// Вливать ли только по слову человека. `begun` — с какой сложностью задачу запускали.
-pub fn before_merge(is: &Issue, always: bool, rules: &Rules, begun: Option<Level>, touched: &Touched) -> bool {
-    rate::stops(is, always) || rules.of(is, begun, touched).merge
+/// Пускать ли сданную работу к шагу `step` только по слову человека. `begun` — с какой сложностью задачу
+/// запускали. Свой режим задачи и «всегда» о проверке и приёмке ничего не говорят: их останавливает вид.
+pub fn before(step: Before, is: &Issue, always: bool, rules: &Rules, begun: Option<Level>, touched: &Touched) -> bool {
+    let rule = rules.of(is, begun, touched);
+    match step {
+        Before::Check => rule.check,
+        Before::Accept => rule.accept,
+        Before::Merge => rate::stops(is, always) || rule.merge,
+    }
 }

@@ -31,6 +31,7 @@ const tile = computed<Tile | undefined>(() => {
     const since = view.asked.findLast((a) => a.task === row.id && !a.to)?.from
     const under = since ? clock(since, words) : time ? words.minutes(minutes(time, now.value)) : ''
     if (at === 3) return { tone: 'you', word: words.list.tile.land, under, icon: null }
+    if (row.held) return { tone: 'you', word: words.list.tile.held, under, icon: null }
     if (showsPlan(row)) return { tone: 'you', word: words.list.tile.plan, under, icon: 'pause' as const }
     return { tone: 'you', word: row.asks ? words.list.tile.ask : words.list.tile.stuck, under, icon: row.asks ? ('ask' as const) : ('fail' as const) }
   }

@@ -5,6 +5,7 @@ use gpui::prelude::*;
 use gpui::{Context, Pixels, Point, Window};
 use std::rc::Rc;
 
+use bdvr::kinds::Before;
 use bdvr::view::AskKind;
 use jiff::Timestamp;
 
@@ -20,6 +21,8 @@ pub(crate) struct Subject {
     pub(crate) since: Option<Timestamp>,
     /// Ждёт ли слияния и можно ли влить прямо сейчас.
     pub(crate) merge: Option<bool>,
+    /// К какому шагу пустит согласие.
+    pub(crate) pass: Before,
 }
 
 impl Inspector {
@@ -30,7 +33,13 @@ impl Inspector {
             let epic = state.view().is_some_and(|v| v.road.epic);
             let sent = land.sent || self.told.contains(&land_key(land));
             let title = words::whole(epic, &land.title);
-            return Some(Subject { issue: land.id.clone(), title, since: land.since, merge: (!sent).then_some(true) });
+            return Some(Subject {
+                issue: land.id.clone(),
+                title,
+                since: land.since,
+                merge: (!sent).then_some(true),
+                pass: Before::Merge,
+            });
         }
         let row = state.row()?;
         let held = state.card().filter(|k| k.id == row.id && !k.sent).and_then(|k| k.ask.as_ref());
@@ -40,6 +49,7 @@ impl Inspector {
             title: words::read_of(&row.number, &row.title),
             since: held.and_then(|a| a.since),
             merge: held.map(|a| a.retry),
+            pass: held.and_then(|a| a.before).unwrap_or_default(),
         })
     }
 

@@ -11,6 +11,7 @@ use bdvr::engine::{
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::journal::{Halt, HaltKind, Pulse};
+use bdvr::kinds::Before;
 use bdvr::machine::Strain;
 use bdvr::rate::Level;
 use bdvr::words;
@@ -323,7 +324,7 @@ fn a_stop_before_the_merge_waits_for_the_person_and_their_yes_goes_to_the_check(
     let v = view(&f, later, 1);
     assert_eq!(e.step(&v), Decision::Check { issue: "a".into(), agreed: vec![], hold: false });
 
-    e.checked("a", Err(Flaw::Held { mark: "c1".into() }));
+    e.checked("a", Err(Flaw::Held { mark: "c1".into(), before: Before::Merge }));
     e.step(&v);
 
     assert!(matches!(why(&e, "a"), Some(Why::Check { flaw: Flaw::Held { .. }, repeated: false })), "{:?}", e.queue());
@@ -331,6 +332,25 @@ fn a_stop_before_the_merge_waits_for_the_person_and_their_yes_goes_to_the_check(
     assert!(e.takes_answer("a"), "можно отправить с замечанием");
     assert!(e.retry("a", &HashSet::new()));
     assert_eq!(e.queue().agreed["a"], ["c1"]);
+}
+
+/// Человек смотрит сданное, а место тем временем берёт другая; согласие на проверку слияния не разрешает.
+#[test]
+fn a_task_stopped_before_its_check_gives_its_place_away_and_survives_a_restart() {
+    let (mut e, f) = (engine(), wide(&[("a", "open"), ("b", "open")]));
+    let v = checking(&mut e, &f);
+    e.checked("a", Err(Flaw::Held { mark: "c1".into(), before: Before::Check }));
+    assert_eq!(step(&mut e, &v), launch("b"));
+
+    let saved = serde_json::to_string(e.queue()).unwrap();
+    let mut e = Engine::new(serde_json::from_str(&saved).unwrap());
+    assert!(matches!(why(&e, "a"), Some(Why::Check { flaw: Flaw::Held { before: Before::Check, .. }, .. })));
+    assert!(e.retry("a", &HashSet::new()));
+    assert_eq!(why(&e, "a"), Some(&Why::Recheck), "отпущенную проверяют, а не будят её агента");
+    assert_eq!(e.queue().agreed["a"], ["check c1"]);
+
+    let old: Flaw = serde_json::from_value(json!({"flaw": "held", "mark": "c1"})).unwrap();
+    assert_eq!(old, Flaw::Held { mark: "c1".into(), before: Before::Merge }, "запись прежней версии");
 }
 
 /// Проверка проекта не прошла, а проверка безопасности так и не ответила: после пробуждения агента
@@ -1828,7 +1848,7 @@ fn by_their_word_the_person_gives_a_failing_task_to_a_stronger_model() {
 fn a_question_is_not_answered_by_a_stronger_model() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);
-    e.checked("a", Err(Flaw::Held { mark: "x".into() }));
+    e.checked("a", Err(Flaw::Held { mark: "x".into(), before: Before::Merge }));
     step(&mut e, &v);
     assert!(!e.takes_raise("a") && !e.raise("a", Level::Hard), "остановка перед слиянием — не провал");
 }
@@ -2977,7 +2997,7 @@ fn the_person_agrees_to_what_needs_a_yes_in_their_own_work_too() {
     mine(&mut e, &f, "a", None, t(0));
     e.recheck("a");
     e.step(&view(&f, t(1), 1));
-    let flaw = Flaw::Held { mark: "abc".into() };
+    let flaw = Flaw::Held { mark: "abc".into(), before: Before::Merge };
     e.checked("a", Err(flaw.clone()));
     e.step(&view(&f, t(2), 1));
     assert_eq!(why(&e, "a"), Some(&Why::Check { flaw, repeated: false }));
@@ -3084,7 +3104,7 @@ fn a_rule_of_the_kind_asks_for_a_plan_first_only_from_tasks_of_that_kind() {
         .unwrap(),
     );
     let mut rules = bdvr::kinds::Rules::default();
-    rules.set(bdvr::kinds::Kind::Hard, bdvr::kinds::Rule { code: true, merge: false });
+    rules.set(bdvr::kinds::Kind::Hard, bdvr::kinds::Rule { code: true, ..Default::default() });
     let mut e = engine();
     e.call_rules(rules);
 

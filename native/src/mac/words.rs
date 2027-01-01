@@ -1,5 +1,6 @@
 //! Слова значка в строке меню и в Dock.
-use bdvr::view::AskKind;
+use bdvr::kinds::Before;
+use bdvr::view::{Ask, AskKind};
 
 pub const PAUSE: &str = "Поставить на паузу";
 pub const RESUME: &str = "Продолжить";
@@ -29,10 +30,14 @@ pub const KEYLESS_MORE: &str = "Она есть в меню «Файл» и в �
                                при следующем запуске.";
 
 /// Кто и чего ждёт — до самого вопроса.
-pub fn asks(title: &str, kind: AskKind) -> String {
-    let what = match kind {
+pub fn asks(title: &str, ask: &Ask) -> String {
+    let what = match ask.kind {
         AskKind::Question | AskKind::Dialog => "спрашивает",
-        AskKind::Held => "остановилась перед слиянием",
+        AskKind::Held => match ask.before.unwrap_or_default() {
+            Before::Check => "остановилась перед проверкой",
+            Before::Accept => "остановилась перед приёмкой",
+            Before::Merge => "остановилась перед слиянием",
+        },
         AskKind::Check => "не проходит проверку",
         AskKind::Consent => "ждёт вашего согласия",
         AskKind::Plan => "показывает план",

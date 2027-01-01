@@ -4489,6 +4489,35 @@ fn a_rule_of_the_person_holds_the_merge_whatever_the_project_says() {
     assert!(out.contains("shop-1: влита"), "{out}");
 }
 
+/// Каждый `resume` — новый запуск очереди: остановку он не теряет и пройденное второй раз не спрашивает.
+#[test]
+fn stops_before_the_check_and_the_acceptance_are_let_go_one_by_one() {
+    let s = Stand::new("middle_stops");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:hard"]}]"#,
+    );
+    let ran = s.root.join("checked");
+    s.file("project/.bdv/check", &format!("touch '{}'\n", ran.display()));
+    s.git(&["add", ".bdv"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    assert!(s.run(&["config", "set", "stops.hard", "check,accept"]).status.success());
+
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains("проверить её разрешаете вы") && !ran.exists(), "{out}");
+    let out = text(&s.run(&["resume"]));
+    assert!(!ran.exists() && !out.contains("shop-1: влита"), "без слова человека стоит и после перезапуска: {out}");
+
+    assert!(s.run(&["retry", "shop-1"]).status.success());
+    let out = text(&s.run(&["resume"]));
+    assert!(ran.exists() && out.contains("начать приёмку разрешаете вы"), "{out}");
+    assert!(!out.contains("проверить её разрешаете вы") && !out.contains("shop-1: влита"), "{out}");
+
+    s.run(&["retry", "shop-1"]);
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains("shop-1: влита"), "{out}");
+}
+
 /// Очередь жива, пока план `shop-1` ждёт согласия, и человек берёт задачу себе. Возвращает очередь и рабочую копию.
 fn taken_by_the_person(s: &Stand) -> (std::process::Child, std::path::PathBuf) {
     s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);

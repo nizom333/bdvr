@@ -80,7 +80,9 @@ fn path(row: &Row, ink: Hsla, ahead: Hsla, c: Theme) -> Div {
         Mark::Done => None,
         _ => row.step.map(|step| f32::from(step.min(3)) * 22.),
     };
-    let stops = row.stop || row.stops.contains(&StepName::Merge);
+    // Черта стоит у самого начала шага, перед которым задача ждёт.
+    let stops = [(StepName::Check, 18.), (StepName::Accept, 40.), (StepName::Merge, 62.)];
+    let stops = stops.into_iter().filter(|(name, _)| row.stops.contains(name) || row.stop && *name == StepName::Merge);
     let marker = match row.mark {
         Mark::Yours | Mark::Own => c.you,
         _ if row.program => ink,
@@ -95,7 +97,7 @@ fn path(row: &Row, ink: Hsla, ahead: Hsla, c: Theme) -> Div {
         .h(px(11.))
         .children((0..11).map(|dash| line(dash as f32 * 8., 4., ahead)))
         .children(at.filter(|at| *at > 0.).map(|at| line(0., at, ink)))
-        .when(stops, |d| d.child(div().absolute().left(px(62.)).top_0().w(px(2.)).h(px(11.)).bg(c.you)))
+        .children(stops.map(|(_, left)| div().absolute().left(px(left)).top_0().w(px(2.)).h(px(11.)).bg(c.you)))
         .children(at.map(|at| {
             div().absolute().left(px(at)).top(px(2.)).w(px(19.)).h(px(7.)).rounded(px(radius::BAR)).bg(marker)
         }))

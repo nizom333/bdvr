@@ -43,7 +43,7 @@ impl Tray {
         let several = self.briefs.len() > 1;
         let call = |(brief, wait): (&Brief, &Wait)| {
             let What::Task(ask) = &wait.what else { return None };
-            let head = words::asks(&wait.title, ask.kind);
+            let head = words::asks(&wait.title, ask);
             Some(Call {
                 project: brief.path.clone(),
                 issue: wait.issue.clone(),

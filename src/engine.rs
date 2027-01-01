@@ -1048,11 +1048,13 @@ impl Engine {
                 flaw:
                     Flaw::ChecksChanged { ref mark, .. }
                     | Flaw::GitChanged { ref mark, .. }
-                    | Flaw::PersonChanged { ref mark, .. }
-                    | Flaw::Held { ref mark },
+                    | Flaw::PersonChanged { ref mark, .. },
                 ..
             } => {
                 q.agreed.entry(issue.to_owned()).or_default().push(mark.clone());
+            }
+            Why::Check { flaw: Flaw::Held { ref mark, before }, .. } => {
+                q.agreed.entry(issue.to_owned()).or_default().push(before.consent(mark));
             }
             _ => {}
         }

@@ -4,6 +4,7 @@ use std::time::Duration;
 use crate::config::{Personal, Stamp};
 use crate::ending::SCRIPT;
 use crate::finish::{CHECK as PROJECT_CHECK, Flaw};
+use crate::kinds::Before;
 use crate::scripts::GUARD;
 
 use super::*;
@@ -223,7 +224,12 @@ pub fn build_changed(path: &str) -> String {
 /// Что не дало влить работу.
 pub fn flaw(flaw: &Flaw) -> String {
     match flaw {
-        Flaw::Held { .. } => "задача с остановкой: всё прошло, влить разрешаете вы".into(),
+        Flaw::Held { before, .. } => match before {
+            Before::Check => "задача с остановкой: работа сдана, проверить её разрешаете вы",
+            Before::Accept => "задача с остановкой: начать приёмку разрешаете вы",
+            Before::Merge => "задача с остановкой: всё прошло, влить разрешаете вы",
+        }
+        .into(),
         Flaw::Unreviewed => {
             "проверка безопасности не ответила за пять минут: коммиты задачи на безопасность не проверены".into()
         }

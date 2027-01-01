@@ -1,12 +1,12 @@
 //! Правила «когда звать» по видам задач: какого вида задача и где её остановить.
 
-use bdvr::kinds::{self, Kind, Own, Rule, Rules, Sign, Touched};
+use bdvr::kinds::{self, Before, Kind, Own, Rule, Rules, Sign, Touched};
 use bdvr::model::Issue;
 use bdvr::rate::Level;
 use serde_json::{Value, json};
 
-const CODE: Rule = Rule { code: true, merge: false };
-const MERGE: Rule = Rule { code: false, merge: true };
+const CODE: Rule = Rule { code: true, check: false, accept: false, merge: false };
+const MERGE: Rule = Rule { code: false, check: false, accept: false, merge: true };
 
 fn task(more: Value) -> Issue {
     let mut all = json!({"id": "a", "title": "a", "status": "open"});
@@ -22,7 +22,10 @@ fn rules(named: &[(Kind, Rule)]) -> Rules {
 
 /// Где встанет задача, ещё не изменившая ни файла: перед кодом и перед слиянием.
 fn stops(is: &Issue, rules: &Rules) -> (bool, bool) {
-    (kinds::before_code(is, false, rules, false), kinds::before_merge(is, false, rules, None, &Touched::default()))
+    (
+        kinds::before_code(is, false, rules, false),
+        kinds::before(Before::Merge, is, false, rules, None, &Touched::default()),
+    )
 }
 
 fn whole(kind: Kind) -> Rules {
@@ -74,7 +77,7 @@ fn own_kind_is_known_by_a_label_or_a_path() {
     let by_path = own(Sign::Path("src/pay".into()));
     for (path, held) in [("src/pay/card.rs", true), ("shop/src/Pay/card.rs", true), ("src/payload.rs", false)] {
         let touched = Touched { paths: vec![path.into()], checks: false };
-        assert_eq!(kinds::before_merge(&task(json!({})), false, &by_path, None, &touched), held, "{path}");
+        assert_eq!(kinds::before(Before::Merge, &task(json!({})), false, &by_path, None, &touched), held, "{path}");
     }
 }
 
@@ -86,7 +89,7 @@ fn the_mode_of_the_task_beats_rules_and_always_still_works() {
 
     let plain = task(json!({}));
     assert!(kinds::before_code(&plain, true, &Rules::default(), false));
-    assert!(kinds::before_merge(&plain, true, &Rules::default(), None, &Touched::default()));
+    assert!(kinds::before(Before::Merge, &plain, true, &Rules::default(), None, &Touched::default()));
     assert_eq!(stops(&plain, &Rules::default()), (false, false));
     assert!(!kinds::before_code(&plain, false, &rules, true), "код уже есть");
 }
@@ -94,7 +97,7 @@ fn the_mode_of_the_task_beats_rules_and_always_still_works() {
 #[test]
 fn a_level_changed_during_the_work_does_not_lift_the_stop() {
     let now_simple = task(json!({"labels": ["complexity:simple"]}));
-    let held = |begun| kinds::before_merge(&now_simple, false, &whole(Kind::Hard), begun, &Touched::default());
+    let held = |begun| kinds::before(Before::Merge, &now_simple, false, &whole(Kind::Hard), begun, &Touched::default());
     assert!(held(Some(Level::Hard)));
     assert!(!held(Some(Level::Simple)));
 }
@@ -108,6 +111,32 @@ fn the_project_only_adds_stops_and_rules_of_another_version_are_read() {
     assert_eq!(person.kept(&project), [("stops.hard".to_owned(), MERGE)]);
     assert!(person.kept(&person).is_empty());
 
-    let newer = json!({"known": {"stops.hard": {"code": true, "check": true}, "stops.next": {}}, "later": 1});
+    let newer = json!({"known": {"stops.hard": {"code": true, "deploy": true}, "stops.next": {}}, "later": 1});
     assert_eq!(serde_json::from_value::<Rules>(newer).unwrap().get(Kind::Hard), Some(CODE));
+}
+
+#[test]
+fn stops_before_the_check_and_the_acceptance_come_only_from_the_kind() {
+    let middle = Rule { check: true, accept: true, ..Rule::default() };
+    assert_eq!(Rule::parse("accept, check"), Some(middle));
+    assert_eq!(middle.text(), "check,accept");
+    let rules = rules(&[(Kind::Hard, middle)]);
+    let at = |labels: Value, always| {
+        let is = task(json!({ "labels": labels }));
+        Before::ALL.map(|step| kinds::before(step, &is, always, &rules, None, &Touched::default()))
+    };
+    assert_eq!(at(json!(["complexity:hard"]), false), [true, true, false]);
+    assert_eq!(at(json!(["complexity:hard", "stop:merge"]), false).last(), Some(&true));
+    assert_eq!(at(json!(["complexity:hard", "mode:auto"]), false), [false; 3], "свой режим задачи главнее вида");
+    assert_eq!(at(json!(["complexity:simple"]), true), [false, false, true], "«всегда» — это план и слияние");
+}
+
+#[test]
+fn consent_to_one_step_is_not_consent_to_another() {
+    for step in Before::ALL {
+        let consent = step.consent("ab12");
+        let taken = Before::ALL.map(|other| other.agreed(&consent));
+        assert_eq!(taken, Before::ALL.map(|other| (other == step).then_some("ab12")));
+        assert_eq!(step.agreed("tests/a.rs"), None, "согласие убрать тест");
+    }
 }

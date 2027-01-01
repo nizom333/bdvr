@@ -66,7 +66,7 @@ impl Sheet {
             (None, Some(n)) => words::left(n),
         };
         let (since, to) = (subject.since, self.inspector.clone());
-        let land = Button::new("sheet-land", &self.shared, words::LAND)
+        let land = Button::new("sheet-land", &self.shared, crate::inspector::pass(subject.pass))
             .icon(Icon::Ok)
             .primary()
             .large()

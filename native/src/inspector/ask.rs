@@ -152,7 +152,7 @@ impl Inspector {
     fn question(&mut self, seen: &Seen, card: &Card, ask: &Ask, cx: &mut Context<Self>) -> Div {
         let c = seen.c;
         let (glyph, name) = match ask.kind {
-            AskKind::Held => (Icon::Stop, words::HELD),
+            AskKind::Held => (Icon::Stop, words::held(ask.before.unwrap_or_default())),
             AskKind::Check => (Icon::Warn, words::FAILED),
             AskKind::Consent => (Icon::Warn, words::CONSENT),
             _ if ask.answers => (Icon::Ask, words::ASKS),

@@ -192,7 +192,7 @@ impl Tray {
         let (head, title, answers) = match &wait.what {
             What::Task(ask) => {
                 let answers = if ask.answers { choices(ask) } else { Vec::new() };
-                (words::asks(&wait.title, ask.kind), ask.title.as_str(), answers)
+                (words::asks(&wait.title, ask), ask.title.as_str(), answers)
             }
             What::Land(land) => (words::lands(&land.title), "", Vec::new()),
         };

@@ -439,7 +439,7 @@ pub(crate) mod tests {
         board.put(how::KEY, &how).expect("настройки очереди");
         let mut queue = Queue::new(Target::Epic("shop-e".into()), Timestamp::UNIX_EPOCH);
         let mark = commit(&project, "a").expect("ветка");
-        let why = Why::Check { flaw: Flaw::Held { mark }, repeated: false };
+        let why = Why::Check { flaw: Flaw::Held { mark, before: bdvr::kinds::Before::Merge }, repeated: false };
         let since = Timestamp::UNIX_EPOCH;
         queue.parked.push(Parked { issue: "a".into(), session: None, since, why, words: Words::GoOn });
         board.save(&queue).expect("очередь");

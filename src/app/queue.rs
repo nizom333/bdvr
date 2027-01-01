@@ -41,7 +41,7 @@ use bdvr::gate::Gate;
 use bdvr::handoff;
 use bdvr::how::{self, How, LOADED, PERSON};
 use bdvr::journal::{Journal, Pulse, Spend};
-use bdvr::kinds::{self, Rules, Touched};
+use bdvr::kinds::{self, Before, Rules, Touched};
 use bdvr::lesson::{self, Lesson};
 use bdvr::machine::Strain;
 use bdvr::model::{HUMAN_LABEL, Issue, Status};
@@ -781,7 +781,7 @@ impl Outside for Hands {
         close_task(&self.tasks, issue)
     }
 
-    fn stops(&self, issue: &str, touched: &dyn Fn() -> Result<Touched>) -> Result<bool> {
+    fn stops(&self, issue: &str, before: Before, touched: &dyn Fn() -> Result<Touched>) -> Result<bool> {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         let how = board.note::<How>(how::KEY)?.unwrap_or_default();
         let Some(mut is) = self.tasks.list()?.into_iter().find(|is| is.id == issue) else { return Ok(false) };
@@ -791,7 +791,7 @@ impl Outside for Hands {
         }
         let begun = board.note::<Option<Level>>(&rate::level_note(issue))?.flatten();
         let touched = if how.rules.idle() { Touched::default() } else { touched()? };
-        Ok(kinds::before_merge(&is, how.always, &how.rules, begun, &touched))
+        Ok(kinds::before(before, &is, how.always, &how.rules, begun, &touched))
     }
 
     fn neighbours(&self, issue: &str) -> Result<Vec<String>> {

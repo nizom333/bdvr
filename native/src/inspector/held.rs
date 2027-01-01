@@ -1,4 +1,4 @@
-//! Остановка перед слиянием: что прочитать самому, «Изменения», «Влить» и правило, что остановило.
+//! Остановка сданной работы: что прочитать самому, «Изменения», кнопка, что пускает дальше, и правило, что остановило.
 use crate::parts::reach;
 use gpui::Role;
 use std::rc::Rc;
@@ -46,7 +46,7 @@ impl Inspector {
             .gap(px(8.))
             .child(self.places(c, &found, cx))
             .child(field)
-            .child(self.buttons(c, words::LAND.into(), tip, busy, ask.since, cx))
+            .child(self.buttons(c, words::pass(ask.before.unwrap_or_default()).into(), tip, busy, ask.since, cx))
             .child(self.rule(c, &card.id, words::RULE_LABEL, cx))
     }
 

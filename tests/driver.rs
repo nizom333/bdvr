@@ -1034,7 +1034,7 @@ fn a_task_is_rated_before_the_plan_when_a_rule_depends_on_it() {
         w.demands = vec![(4000, Demand::Stop)];
         w.drafts = vec![Ok(["раз", "два", "три"].map(str::to_owned).to_vec())];
         let mut queue = Queue::new(Target::Project, w.now);
-        queue.rules.set(kind, bdvr::kinds::Rule { code: true, merge: false });
+        queue.rules.set(kind, bdvr::kinds::Rule { code: true, ..Default::default() });
         driver::run(&mut Engine::new(queue), &mut w, OPT).unwrap();
         assert_eq!((w.sized.len(), w.launches), (sized, launches), "{kind:?} {grade:?}: {:?}", w.said);
     }

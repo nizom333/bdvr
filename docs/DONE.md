@@ -560,6 +560,8 @@
       Проверено `tests/driver.rs`, `tests/sweep.rs` и тремя тестами в `tests/cli.rs`.
 - [x] Правила «когда звать» по видам задач (bdvr-auto.1, `src/kinds.rs`, ключи `stops.*` и список `kinds`): вид задачи останавливает её перед кодом и перед слиянием, проект остановки только добавляет.
       Проверено `tests/kinds.rs`, `settings.rs`, `how.rs`, `engine.rs`, `driver.rs`, `finish.rs`, `view.rs` и запуском `bdvr config`.
+- [x] Остановки перед проверкой и перед приёмкой (bdvr-auto.2, слова `check` и `accept` в `stops.*`, `kinds::Before`, `src/finish.rs`, `src/forecast.rs`, `src/view.rs`): согласие названо шагом, поэтому разрешение проверить не разрешает влить.
+      Проверено `tests/kinds.rs`, `finish.rs`, `engine.rs`, `view.rs`, `forecast.rs` и тестом `stops_before_the_check_and_the_acceptance_are_let_go_one_by_one` в `tests/cli.rs`.
 
 ## Меньше токенов (bdvr-7cp)
 

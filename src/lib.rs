@@ -85,6 +85,7 @@ pub mod setup;
 pub mod shelf;
 pub mod spans;
 pub mod split;
+pub mod stale;
 pub mod stop;
 pub mod store;
 pub mod study;

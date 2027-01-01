@@ -65,6 +65,7 @@ use bdvr::setup;
 use bdvr::shelf;
 use bdvr::spans::{self, Mark, Phase, Sleep, Stage};
 use bdvr::split;
+use bdvr::stale;
 use bdvr::study;
 use bdvr::tasks::Door;
 use bdvr::tidy;
@@ -1739,6 +1740,10 @@ impl Real {
                 self.board.put(&note, &0)?;
                 if let Some(spec) = &ending.spec {
                     self.close_epic(&spec.id)?;
+                    // Влитое могло сделать ненужным то, что ждёт: без этих строк узнают только из `check`.
+                    if let Err(e) = self.say_stale() {
+                        self.say(None, &format!("нужны ли ещё открытые задачи, не проверено: {e:#}"));
+                    }
                 }
                 let tidied = ending.spec.is_some() && tidy::due(&self.board)?;
                 let arch = ending.spec.is_some() && arch::due(&self.board)?;
@@ -1894,6 +1899,13 @@ impl Real {
             self.say(Some(id), &format!("открыта снова: не прошла приёмка в конце эпика\n{what}"));
         }
         Ok(End::More)
+    }
+
+    fn say_stale(&mut self) -> Result<()> {
+        let forest = Forest::new(self.tasks.list()?);
+        let found = stale::look(&self.claude.project, &forest, &stale::kept(&self.board)?);
+        found.iter().for_each(|s| self.say(None, &words::stale_line(s)));
+        Ok(())
     }
 
     pub(crate) fn close_epic(&mut self, epic: &str) -> Result<()> {
@@ -2054,7 +2066,11 @@ impl Real {
         }
         // Как и файлы в сообщении: из копии задачи, а до запуска копии ещё нет.
         let dir = copy.map(|w| w.dir(&is.id));
-        if let Some(past) = places::past(dir.as_deref().unwrap_or(&self.claude.project), forest, is) {
+        let at = dir.as_deref().unwrap_or(&self.claude.project);
+        if let Some(stale) = stale::look(at, forest, &stale::kept(&self.board)?).into_iter().find(|s| s.id == is.id) {
+            text = text + "\n" + &brief::doubts(&stale.signs) + "\n";
+        }
+        if let Some(past) = places::past(at, forest, is) {
             text = text + "\n" + &past + "\n";
         }
         Ok(text)

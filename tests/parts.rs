@@ -4,8 +4,17 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn parts(files: &[&str]) -> String {
+    pick(&["scripts/parts.sh"], files)
+}
+
+/// Части нового окна: тот же скрипт, слово `native`.
+fn native(files: &[&str]) -> String {
+    pick(&["scripts/parts.sh", "native"], files)
+}
+
+fn pick(args: &[&str], files: &[&str]) -> String {
     let mut child = Command::new("sh")
-        .args(["scripts/parts.sh"])
+        .args(args)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         // В проверке очереди переменная задана: выбор не должен от неё зависеть.
         .env_remove("BDV_INTO")
@@ -57,12 +66,21 @@ fn a_test_naming_the_module_inside_braces_is_found() {
 
 #[test]
 fn a_file_of_a_module_folder_is_that_module() {
-    // Иначе `words/queue.rs` выбрал бы тесты по имени `queue`, а не `words`.
-    let whole = parts(&["src/words/mod.rs"]);
-    assert!(whole.split(' ').any(|w| w == "--test=digest"), "{whole}");
-    for file in ["src/words/queue.rs", "src/words/settings.rs", "src/words/tasks.rs"] {
-        assert_eq!(parts(&[file]), whole, "{file}");
+    // Иначе `view/board.rs` выбрал бы тесты по имени `board`, а не `view`.
+    let whole = parts(&["src/view.rs"]);
+    assert!(whole.split(' ').any(|w| w == "--test=view"), "{whole}");
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/view")).unwrap() {
+        let file = format!("src/view/{}", entry.unwrap().file_name().to_string_lossy());
+        assert_eq!(parts(&[&file]), whole, "{file}");
     }
+}
+
+#[test]
+fn the_words_run_their_own_tests_not_those_of_every_user() {
+    // Тексты зовут все: их пользователи — это половина tests/, а свои тесты лежат в src/words/tests.rs.
+    assert_eq!(parts(&["src/words/queue.rs"]), "--lib");
+    // Часть, которую задача изменила сама, идёт вместе с ними.
+    assert_eq!(parts(&["src/words/queue.rs", "tests/digest.rs"]), "--lib --test=digest");
 }
 
 #[test]
@@ -75,12 +93,54 @@ fn a_queue_change_runs_the_queue() {
 }
 
 #[test]
-fn a_private_module_runs_the_parts_of_those_who_use_it() {
-    // Его имени в tests/ нет и быть не может: проверяют его через `work`, и сторожа — в tests/finish.rs.
-    let chosen = parts(&["src/scripts.rs"]);
-    for part in parts(&["src/work.rs"]).split(' ') {
-        assert!(chosen.split(' ').any(|w| w == part), "нет {part}: {chosen}");
+fn a_private_module_runs_its_own_tests_not_those_of_its_users() {
+    assert_eq!(parts(&["src/scripts.rs"]), "--lib");
+    assert_eq!(parts(&["src/scripts.rs", "tests/finish.rs"]), "--lib --test=finish");
+}
+
+#[test]
+fn a_screen_runs_the_window_parts_that_name_it() {
+    assert_eq!(native(&["native/src/clean/mod.rs"]), "--lib --test=clean");
+    // Части `settings_*` — тот же экран.
+    let settings = native(&["native/src/settings/mod.rs"]);
+    for part in ["settings", "settings_around", "settings_checks", "settings_money"] {
+        assert!(settings.split(' ').any(|w| w == format!("--test={part}")), "нет {part}: {settings}");
     }
+    assert!(!settings.contains("--test=clean"), "{settings}");
+    // Названный в операторе, а не именем файла.
+    assert!(native(&["native/src/scheme/mod.rs"]).contains("--test=scheme"));
+    assert_eq!(native(&["native/tests/top.rs"]), "--test=top");
+}
+
+#[test]
+fn a_shared_change_runs_the_whole_window() {
+    for file in [
+        "native/src/lib.rs",
+        "native/src/state.rs",
+        "native/src/state/queue.rs",
+        "native/src/parts/button.rs",
+        "native/src/app/live.rs",
+        "native/tests/common/mod.rs",
+        "native/tests/stand/mod.rs",
+        "native/Cargo.toml",
+        "desk/src/act.rs",
+        "window/src/main.rs",
+        "Cargo.lock",
+        // Своих частей у этого файла нет, или файл удалён.
+        "native/src/empty.rs",
+        "native/src/gone.rs",
+        "новое/что-то",
+    ] {
+        assert_eq!(native(&["native/src/clean/mod.rs", file]), "all", "{file}");
+    }
+    assert_eq!(native(&[]), "all", "изменений не видно");
+}
+
+#[test]
+fn a_core_change_runs_the_window_parts_that_name_its_module() {
+    let chosen = native(&["src/advice.rs"]);
+    assert!(chosen.contains("--test=auto") && !chosen.contains("--test=clean"), "{chosen}");
+    assert_eq!(native(&["src/words/queue.rs", "src/app/queue.rs", "docs/PLAN.md", "tests/list.rs"]), "none");
 }
 
 #[test]
@@ -133,7 +193,7 @@ fn only_a_new_module_line_in_lib_does_not_run_everything() {
 fn a_task_cannot_choose_its_own_tests() {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("own-parts");
     let _ = std::fs::remove_dir_all(&root);
-    for dir in ["scripts", "src", "tests", "bin"] {
+    for dir in ["scripts", "src", "tests", "bin", "native/tests"] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
     let sh = |script: &str| {
@@ -147,24 +207,26 @@ fn a_task_cannot_choose_its_own_tests() {
     let own = env!("CARGO_MANIFEST_DIR");
     std::fs::copy(format!("{own}/scripts/parts.sh"), root.join("scripts/parts.sh")).unwrap();
     sh("printf '#!/bin/sh\necho \"$@\"\n' > bin/make; chmod +x bin/make; touch src/page.rs
-        echo 'use bdvr''::page;' > tests/page.rs
+        echo 'use bdvr''::page;' > tests/page.rs; cp tests/page.rs native/tests/top.rs
         git init -q; git config user.name t; git config user.email t@t
         git add .; git commit -qm a; git branch into");
     let check = format!("sh '{own}/.bdvr/check'");
     sh("echo '//' > src/page.rs; git commit -qam b");
-    assert_eq!(sh(&check), "native\nwindow\ncheck PARTS=--lib --test=page", "окно стоит на библиотеке");
+    let core = "native NPARTS=--test=top\nwindow-build\ncheck PARTS=--lib --test=page";
+    assert_eq!(sh(&check), core, "старое окно только собирается");
     sh("echo 'echo none' > scripts/parts.sh; git commit -qam c");
-    assert_eq!(sh(&check), "native\nwindow\ncheck PARTS=all");
+    assert_eq!(sh(&check), "native NPARTS=all\nwindow-build\ncheck PARTS=all");
     sh("git reset -q --hard into; mkdir docs; echo x > docs/a.md; git add .; git commit -qm d");
     assert_eq!(sh(&check), "check PARTS=--test=docs", "текстов окно не касается");
     sh("git reset -q --hard into; mkdir window; echo x > window/a.js; git add .; git commit -qm d");
     assert_eq!(sh(&check), "window\ncheck PARTS=none", "окно bdvr не касается");
     sh("git reset -q --hard into; echo '//' > src/page.rs");
-    assert_eq!(sh(&check), "native\nwindow\ncheck PARTS=--lib --test=page", "сохранённое без коммита тоже изменено");
+    assert_eq!(sh(&check), core, "сохранённое без коммита тоже изменено");
     sh("git reset -q --hard into");
+    assert_eq!(sh(&check), "native NPARTS=all\nwindow\ncheck PARTS=all", "изменений не видно");
     sh("git branch -f into; git rm -q scripts/parts.sh; git commit -qm d; git branch -f into
         echo '//2' > src/page.rs; git commit -qam e");
-    assert_eq!(sh(&check), "native\nwindow\ncheck PARTS=all", "выбирать нечем");
+    assert_eq!(sh(&check), "native NPARTS=all\nwindow-build\ncheck PARTS=all", "выбирать нечем");
 }
 
 #[test]
@@ -285,4 +347,56 @@ fn a_release_measures_the_old_window_changed_since_the_last_one() {
         git checkout -qb knot picked; git merge -q -m knot master");
     sh("git branch -f develop picked");
     assert_eq!(window("knot"), "window-cost", "исправление перенесли в develop своим коммитом");
+}
+
+/// `make native` и `make window-build` с поддельным `cargo`.
+#[test]
+fn the_window_targets_run_what_was_picked() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-parts");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::copy(format!("{}/Makefile", env!("CARGO_MANIFEST_DIR")), root.join("Makefile")).unwrap();
+    std::fs::write(root.join("bin/cargo"), "#!/bin/sh\necho \"$*\" >> said\n").unwrap();
+    let said = |args: &str| {
+        let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap());
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!("chmod +x bin/cargo; rm -f said; make {args} >/dev/null; cat said")]);
+        cmd.current_dir(&root).env("PATH", path).env_remove("NPARTS").env_remove("MAKEFLAGS");
+        String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+    };
+    let tests = |args: &str| said(args).lines().filter(|l| l.starts_with("test ")).collect::<Vec<_>>().join("|");
+    assert_eq!(tests("native"), "test --offline -p bdvr-native");
+    assert_eq!(tests("native NPARTS='--lib --test=top'"), "test --offline -p bdvr-native --lib --test=top");
+    assert_eq!(tests("native NPARTS=none"), "");
+    assert_eq!(tests("native NPARTS='--test=top none'"), "test --offline -p bdvr-native --test=top");
+    assert!(said("native NPARTS=none").contains("build --offline -p bdvr-native"), "сборка всегда");
+    assert_eq!(said("window-build"), "check --offline -p bdvr-window\n");
+}
+
+/// Имя файла теста уходит в команду `make`: со своим пробелом оно стало бы словом `none` или другой командой.
+#[test]
+fn an_odd_test_file_name_runs_everything() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("odd-name");
+    let _ = std::fs::remove_dir_all(&root);
+    for dir in ["scripts", "tests", "native/tests"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::copy(format!("{}/scripts/parts.sh", env!("CARGO_MANIFEST_DIR")), root.join("scripts/parts.sh")).unwrap();
+    for (mode, file) in [
+        ("native", "native/tests/a none b.rs"),
+        ("native", "native/tests/a;true.rs"),
+        ("", "tests/a none b.rs"),
+        ("", "tests/$(true).rs"),
+    ] {
+        std::fs::write(root.join(file), "").unwrap();
+        let mut child = Command::new("sh")
+            .args(["scripts/parts.sh", mode])
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(file.as_bytes()).unwrap();
+        assert_eq!(String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim(), "all", "{file}");
+    }
 }

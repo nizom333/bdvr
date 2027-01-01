@@ -5,7 +5,7 @@ PREFIX ?= $(HOME)/.local
 APPS ?= $(HOME)/Applications
 LOG := target/check.log
 
-.PHONY: help check test fmt install start native native-app native-cost window window-cost window-install
+.PHONY: help check test fmt install start native native-app native-cost window window-build window-cost window-install
 
 help: ## Показать команды
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -65,6 +65,13 @@ window: ## Собрать окно и проверить его: формат, �
 	@! grep -rqE 'shop|Оплата картой' window/dist || { echo "провал: в window/dist попали данные макета из window/ui/demo"; exit 1; }
 	@echo "ok: окно"
 
+window-build: ## Только собрать старое окно: его тесты и страницы — в .bdvr/final
+	@# Tauri не собирается без папки страниц, а для проверки кода хватает пустой: страницы строит `make window`.
+	@mkdir -p target window/dist
+	@cargo check --offline -p bdvr-window > target/window.log 2>&1 \
+		|| { echo "провал, лог: target/window.log"; grep -n -E '^(error|warning)' target/window.log | head -20; exit 1; }
+	@echo "ok: старое окно собирается"
+
 window-install: ## Собрать bdvr.app и положить в $(APPS), прежнюю заменить
 	@mkdir -p target "$(APPS)"
 	@[ -d window/node_modules ] || { echo "нет window/node_modules: один раз с интернетом выполните npm --prefix window ci --ignore-scripts"; exit 1; }
@@ -91,12 +98,15 @@ window-cost: window ## Открыть окно и измерить его пам
 
 # Общая часть двух окон: появится с bdvr-native.3.
 DESK = $(if $(wildcard desk/Cargo.toml),-p bdvr-desk)
+# Какие тесты окна: all — все, none — ни одного, иначе параметры cargo test от `scripts/parts.sh native`.
+NPARTS ?= all
+NATIVE_TESTS = $(if $(filter-out none,$(NPARTS)),$(RUN) -p bdvr-native $(DESK) $(filter-out all none,$(NPARTS)),true)
 native: ## Собрать окно на GPUI и проверить его: формат, линтер, тесты
 	@mkdir -p target
 	@{ cargo fmt -p bdvr-native $(DESK) --check && cargo clippy --offline -p bdvr-native $(DESK) --all-targets -- -D warnings \
-		&& cargo test --offline -p bdvr-native $(DESK) && cargo build --offline -p bdvr-native; } > target/native.log 2>&1 \
+		&& $(NATIVE_TESTS) && cargo build --offline -p bdvr-native; } > target/native.log 2>&1 \
 		|| { echo "провал, лог: target/native.log"; grep -n -E '^(error|warning)|FAILED|panicked|^Diff in' target/native.log | head -20; exit 1; }
-	@echo "ok: окно на GPUI"
+	@echo "ok: окно на GPUI (части: $(NPARTS))"
 
 native-cost: native ## Открыть окно на GPUI с настройками и измерить память и процессор в покое
 	@# Меряется сборка --release: её человек и запускает (make native-app). На спокойном компьютере 01.01.2027, подряд:

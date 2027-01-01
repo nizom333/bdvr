@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::forest::Forest;
 use crate::model::Issue;
 use crate::plan;
+use crate::stale::Sign;
 use crate::tasks::said;
 use crate::work::Left;
 
@@ -43,6 +44,26 @@ pub fn agreed(steps: &[String]) -> String {
         "# Agreed plan\n\nThe person read this plan and said yes: build by it and add nothing to it. If the code rules a point out, do the nearest thing and name it in the report.\n\n{}",
         plan::numbered(steps)
     )
+}
+
+/// Признаки, что задача могла устареть: сессия начинает с проверки.
+pub fn doubts(signs: &[Sign]) -> String {
+    let lines: Vec<String> = signs.iter().map(doubt).collect();
+    format!(
+        "# This task may no longer be needed\n\nFound by a script:\n{}\n\nBefore building, check whether it is already done or no longer needed. If so, do not redo it: say what you found and ask, as your rule says. Do not close or edit tasks.",
+        lines.join("\n")
+    )
+}
+
+fn doubt(sign: &Sign) -> String {
+    match sign {
+        Sign::Closed { other, title, file } => {
+            let file = file.as_ref().map_or_else(String::new, |f| format!(", which changed {f}"));
+            format!("- like {other} «{title}», closed after this task was written{file}")
+        }
+        Sign::Twin { other, title } => format!("- like the open task {other} «{title}»"),
+        Sign::Gone { path } => format!("- {path} from `Where to look` is gone"),
+    }
 }
 
 /// Строка первого сообщения: содержимое вкладывает сам Claude Code по `@пути`, в сообщении оно

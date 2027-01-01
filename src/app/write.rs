@@ -226,9 +226,8 @@ fn gone(x: &Issue, on: &str) -> Option<String> {
 /// Задачи с похожим названием и доля общих слов, самые похожие первыми. То же название без учёта
 /// регистра и пробелов — все 100%, даже из одного слова.
 fn near<'a>(forest: &'a Forest, title: &str) -> Vec<(usize, &'a Issue)> {
-    let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let ours = flat(title);
-    let share = |x: &Issue| if flat(&x.title) == ours { 100 } else { merge::likeness(title, &x.title).0 };
+    let ours = merge::Title::of(title);
+    let share = |x: &Issue| ours.likeness(&merge::Title::of(&x.title));
     let tasks = forest.issues().filter(|x| x.issue_type != "event");
     let mut near: Vec<(usize, &Issue)> = tasks.map(|x| (share(x), x)).filter(|(s, _)| *s >= merge::ALIKE).collect();
     near.sort_by_key(|(share, x)| (Reverse(*share), x.closed(), Reverse(x.created_at)));

@@ -52,25 +52,40 @@ pub fn hint(files: &[String]) -> Option<String> {
 /// Сколько последних коммитов смотреть: весь журнал большого проекта читать незачем.
 const HISTORY: &str = "--max-count=2000";
 
-/// Файлы, что меняли задачи `ids`: коммиты, в заголовке которых названа задача (так их подписывает
-/// правило сессии). Удалённых с тех пор нет.
-fn changed<'a>(dir: &Path, ids: &BTreeSet<&'a str>) -> HashMap<&'a str, BTreeSet<String>> {
-    let present: BTreeSet<String> = tracked(dir).into_iter().collect();
+/// Что видно из журнала git одним проходом.
+pub(crate) struct Past<'a> {
+    /// Файлы, что меняли названные задачи: коммиты, в заголовке которых названа задача (так их
+    /// подписывает правило сессии). Удалённых с тех пор нет.
+    pub changed: HashMap<&'a str, BTreeSet<String>>,
+    /// Что git удалял, кроме переименований; среди этих путей бывают и заведённые заново.
+    pub deleted: Vec<String>,
+}
+
+/// `present` — файлы проекта из git.
+pub(crate) fn history<'a>(dir: &Path, ids: &BTreeSet<&'a str>, present: &[String]) -> Past<'a> {
+    let present: BTreeSet<&str> = present.iter().map(String::as_str).collect();
     // Знак \x01 отличает заголовок коммита от имени файла.
-    let log = ["-c", "core.quotePath=false", "log", HISTORY, "--relative", "--name-only", "--format=%x01%s"];
-    let mut out: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    let log = ["-c", "core.quotePath=false", "log", HISTORY, "-M", "--relative", "--name-status", "--format=%x01%s"];
+    let mut past = Past { changed: HashMap::new(), deleted: Vec::new() };
     let mut named: Vec<&str> = Vec::new();
     for line in git(dir, &log) {
         if let Some(subject) = line.strip_prefix('\u{1}') {
             let words = subject.split(|c: char| !c.is_alphanumeric() && !"-_.".contains(c));
             named = words.filter_map(|w| ids.get(w.trim_end_matches('.')).copied()).collect();
-        } else if present.contains(&line) {
+            continue;
+        }
+        // «M\tпуть», у переименованного — «R100\tстарый\tновый».
+        let Some((status, paths)) = line.split_once('\t') else { continue };
+        let path = paths.rsplit('\t').next().unwrap_or(paths);
+        if status == "D" {
+            past.deleted.push(path.to_owned());
+        } else if present.contains(path) {
             for id in &named {
-                out.entry(id).or_default().insert(line.clone());
+                past.changed.entry(id).or_default().insert(path.to_owned());
             }
         }
     }
-    out
+    past
 }
 
 /// Чем закрытая задача `old` похожа на `is`, и насколько: общий эпик — слабее всего.
@@ -92,7 +107,7 @@ pub fn past(dir: &Path, forest: &Forest, is: &Issue) -> Option<String> {
     }
     // История всех закрытых: файл, что меняют все подряд, при равном весе идёт после редкого.
     let ids = forest.issues().filter(|x| x.closed()).map(|x| x.id.as_str()).collect();
-    let history = changed(dir, &ids);
+    let history = history(dir, &ids, &tracked(dir)).changed;
     let known: BTreeSet<String> = forest::named(&is.description).into_iter().collect();
     let mut files: BTreeMap<&String, (usize, Vec<String>)> = BTreeMap::new();
     for (id, (weight, why)) in &alike {

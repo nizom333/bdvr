@@ -187,7 +187,10 @@ fn start(
 /// Отдельно от снимка: читает задачи и git, поэтому зовётся, только когда страница просит.
 #[tauri::command(async)]
 fn fixes(path: PathBuf) -> Result<Vec<bdvr::check::Fix>, Refusal> {
-    fixes::check(&home()?, &path)
+    let mut found = fixes::check(&home()?, &path)?;
+    // «Нужна ли ещё» показывает только новое окно: здешняя страница приняла бы это за критерии.
+    found.retain(|fix| !matches!(fix, bdvr::check::Fix::Stale { .. }));
+    Ok(found)
 }
 
 #[tauri::command(async)]

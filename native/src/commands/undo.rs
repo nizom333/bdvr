@@ -108,6 +108,10 @@ pub(crate) fn inverse(act: &Act, state: &State) -> Option<Step> {
         Act::Defer { issues } => {
             (titled(words::deferring, issues), vec![Do::Act(Act::Undefer { issues: issues.clone() })])
         }
+        Act::Duplicate { issue, of, deferred } => {
+            let back = Act::Reopen { issue: issue.clone(), of: of.clone(), deferred: *deferred };
+            (titled(words::duplicating, std::slice::from_ref(issue)), vec![Do::Act(back)])
+        }
         Act::Mode { issues, .. } => {
             let mut was: Vec<(Way, Vec<String>)> = Vec::new();
             for issue in issues {

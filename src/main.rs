@@ -355,7 +355,7 @@ enum Command {
     /// Проверить, готовы ли задачи к очереди; ничего не меняет. Код 0 — ошибок нет, 1 — есть, 2 — неверные аргументы
     Check {
         #[command(flatten)]
-        target: TargetArgs,
+        target: Checked,
         /// Для программ: вид, важность и ID каждой нехватки
         #[arg(long)]
         json: bool,
@@ -715,6 +715,28 @@ struct TargetArgs {
     all: bool,
 }
 
+/// Цель `check`: без неё — все задачи проекта.
+#[derive(Args)]
+#[group(multiple = false)]
+struct Checked {
+    /// Задачи эпика
+    #[arg(long, value_name = "ID")]
+    epic: Option<String>,
+    /// Задачи группы (метка group:ИМЯ)
+    #[arg(long, value_name = "ИМЯ")]
+    group: Option<String>,
+    /// Все задачи проекта
+    #[arg(long)]
+    all: bool,
+}
+
+impl From<Checked> for TargetArgs {
+    fn from(Checked { epic, group, all }: Checked) -> Self {
+        let all = all || (epic.is_none() && group.is_none());
+        Self { epic, group, all }
+    }
+}
+
 /// Флаги запуска. Незаданный берётся из настроек `queue.*`, поэтому у них нет умолчаний `clap`.
 #[derive(Args, Default)]
 struct Asked {
@@ -928,6 +950,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Task(op) => commands::task_cmd(&home, &root, &project, *op)?,
         Command::Next(target) => commands::next(&root, &main, &tasks()?, target)?,
         Command::Check { target, json } => {
+            let target = target.into();
             return Ok(commands::check(&root, &project, tasks(), &target, json));
         }
         Command::Run { issues, target, how, budget, dry_run, detach } => {

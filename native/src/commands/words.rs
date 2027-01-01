@@ -24,6 +24,10 @@ pub fn deferring(number: Option<&str>, count: usize) -> String {
     about("отложить", "задачу", number, count)
 }
 
+pub fn duplicating(number: Option<&str>, count: usize) -> String {
+    about("закрыть как дубль", "задачу", number, count)
+}
+
 pub fn mode_of(number: Option<&str>, count: usize) -> String {
     about("режим", "задачи", number, count)
 }

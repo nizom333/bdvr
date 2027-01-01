@@ -87,6 +87,10 @@ const DRAFT: &str = "draft ";
 /// Сколько раз пробовать замок: экран проверяет, жива ли очередь, и на миг берёт его сам.
 const LOCK_TRIES: u32 = 10;
 
+/// Сколько раз и с какой паузой пробует [`Board::hold`]: вместе до полусекунды.
+const HOLD_TRIES: u32 = 25;
+const HOLD_PAUSE: Duration = Duration::from_millis(20);
+
 /// Сколько раз пробовать включить WAL: рядом новую доску может создавать другой процесс.
 const WAL_TRIES: u32 = 250;
 
@@ -528,10 +532,18 @@ impl Board {
     }
 
     /// Замок очереди доски в папке `dir`; `None` — его держит идущая очередь или взять не вышло.
+    /// Пробует не раз: отпущенный замок ещё миг держит программа, которую в это время запускает другой поток.
     pub fn hold(dir: &Path) -> Option<File> {
-        let file = File::create(dir.join("lock")).ok()?;
-        file.try_lock().ok()?;
-        Some(file)
+        for left in (0..HOLD_TRIES).rev() {
+            // Открываем заново: пока ждали, доску могли убрать вместе с замком.
+            let file = File::create(dir.join("lock")).ok()?;
+            match file.try_lock() {
+                Ok(()) => return Some(file),
+                Err(fs::TryLockError::WouldBlock) if left > 0 => thread::sleep(HOLD_PAUSE),
+                Err(_) => return None,
+            }
+        }
+        None
     }
 
     /// Запоминает, чья это доска: без пути `bdvr clean` удалит её только пустой. Доски заводят и команды, которые

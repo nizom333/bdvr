@@ -826,3 +826,5 @@
       Проверено `tests/stale.rs`, `cli_short`, `native/tests/board.rs` и `bdvr check` на задачах самого проекта.
 - [x] Замечания ревью автоматики (bdvr-auto.22, `src/kinds.rs`, `docs/queue.md`, `docs/DONE.md`): незаданный ответ вида — `wait`, поэтому агент решает сам, только когда разрешил каждый подошедший вид; глава о предложениях и пункт bdvr-auto.7 исправлены.
       Проверено `tests/kinds.rs`, `driver`, `how`, `settings` и тестом `a_question_without_an_answer_is_given_back_to_its_agent` в `tests/cli.rs`.
+- [x] Плавающий провал полного прогона (bdvr-auto.24, `src/board.rs`): `Board::hold` пробует занятый замок до полусекунды, потому что отпущенный ещё миг держит запускаемая рядом программа, и уборка оставляла доску.
+      Проверено `tests/board.rs` и `tests/clean.rs`.

@@ -4,6 +4,8 @@ use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use bdvr::board::Board;
@@ -488,4 +490,25 @@ fn a_branch_that_got_a_copy_meanwhile_stays() {
     git(&p.main, &["worktree", "add", "-q", &p.copy("t-1").display().to_string(), "t-1"]);
     assert_eq!(clean.remove(&found.items, &tasks, &|_| {}).unwrap().count, 0);
     assert!(p.copy("t-1").exists());
+}
+
+/// Здесь, а не в `tests/board.rs`: там чужие запуски сбивают проверки `running`, а он спрашивает один раз.
+#[test]
+fn a_released_lock_is_taken_again_while_other_threads_start_programs() {
+    let dir = TempDir::new().unwrap();
+    let board = Board::open(dir.path(), Path::new("/p/shop")).unwrap();
+    let stop = AtomicBool::new(false);
+    let refused = thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    Command::new("true").status().unwrap();
+                }
+            });
+        }
+        let refused = (0..2000).filter(|_| Board::hold(board.dir()).is_none()).count();
+        stop.store(true, Ordering::Relaxed);
+        refused
+    });
+    assert_eq!(refused, 0);
 }

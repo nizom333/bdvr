@@ -123,7 +123,7 @@ export interface Ahead {
 /** Когда понадобится человек; сколько он будет отвечать — предположение. */
 export interface Need {
   what: What
-  stop: 'answer' | 'start' | 'plan' | 'criteria' | 'own' | 'read' | 'land'
+  stop: 'answer' | 'start' | 'plan' | 'criteria' | 'own' | 'check' | 'accept' | 'read' | 'land'
   from: Moment
   to: Moment
 }
@@ -237,6 +237,8 @@ export interface Row {
   stops: Step['name'][]
   /** Ждущая спрашивает, а не стоит с бедой. */
   asks: boolean
+  /** Стоит на остановке: к какому шагу её пустит слово человека. */
+  held?: Before | null
   /** Ждёт лимита или сервера: до этого времени. */
   paused: string | null
   /** «Делаю сам»: код пишет человек. Без `folder` копия ещё готовится; `passed` — прошло ли сохранённое проверку проекта. */
@@ -294,9 +296,12 @@ export interface Changes {
   files: { path: string; added: number; removed: number }[]
 }
 
+export type Before = 'check' | 'accept' | 'merge'
+
 export interface Ask {
-  /** `held` — всё прошло, ждёт разрешения влить; `check` — не прошла проверку; `plan` — показывает план, кода нет. */
+  /** `held` — ждёт разрешения пойти к шагу `before`; `check` — не прошла проверку; `plan` — показывает план, кода нет. */
   kind: 'question' | 'dialog' | 'held' | 'check' | 'consent' | 'plan' | 'other'
+  before?: Before | null
   /** Задачу можно вернуть без ответа словами. */
   retry: boolean
   /** Когда задан вопрос: тот же заголовок в другое время — новый вопрос. */

@@ -561,6 +561,8 @@
 - [x] Правила «когда звать» по видам задач (bdvr-auto.1, `src/kinds.rs`, ключи `stops.*` и список `kinds`): вид задачи останавливает её перед кодом и перед слиянием, проект остановки только добавляет.
 - [x] «Если бы так было последние 7 ночей», ядро без экрана (bdvr-auto.4, `src/whatif.rs`): по доске и журналу считает зовы по ночам при заданных правилах и называет задачи, что прошли бы без остановки, а человек их потом правил. Проверено `tests/whatif.rs` и прогоном на копии доски этого проекта.
       Проверено `tests/kinds.rs`, `settings.rs`, `how.rs`, `engine.rs`, `driver.rs`, `finish.rs`, `view.rs` и запуском `bdvr config`.
+- [x] Остановки перед проверкой и перед приёмкой (bdvr-auto.2, слова `check` и `accept` в `stops.*`, `kinds::Before`, `src/finish.rs`, `src/forecast.rs`, `src/view.rs`): согласие названо шагом, поэтому разрешение проверить не разрешает влить.
+      Проверено `tests/kinds.rs`, `finish.rs`, `engine.rs`, `view.rs`, `forecast.rs` и тестом `stops_before_the_check_and_the_acceptance_are_let_go_one_by_one` в `tests/cli.rs`.
 
 ## Меньше токенов (bdvr-7cp)
 

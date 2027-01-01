@@ -116,7 +116,7 @@ pub fn held(stand: &Stand) -> Screen {
     stand.board.put(how::KEY, &how).expect("настройки очереди");
     let mut queue = Queue::new(Target::Epic("shop-e".into()), Timestamp::UNIX_EPOCH);
     let mark = bdvr_desk::diff::review(home, project, "a").map(|r| r.tip).unwrap_or_default();
-    let why = Why::Check { flaw: Flaw::Held { mark }, repeated: false };
+    let why = Why::Check { flaw: Flaw::Held { mark, before: bdvr::kinds::Before::Merge }, repeated: false };
     let since = Timestamp::UNIX_EPOCH;
     queue.parked.push(Parked { issue: "a".into(), session: None, since, why, words: Words::GoOn });
     stand.board.save(&queue).expect("очередь");

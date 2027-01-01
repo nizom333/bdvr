@@ -21,7 +21,7 @@ use crate::environ;
 use crate::flow::{Flow, Push};
 use crate::gate::Gate;
 use crate::guard;
-use crate::kinds::Touched;
+use crate::kinds::{Before, Touched};
 use crate::places;
 use crate::proc::{self, Cmd};
 use crate::remote::{self, Sent};
@@ -155,10 +155,12 @@ pub enum Flaw {
     AcceptBroken {
         what: String,
     },
-    /// Всё прошло, но задача помечена «с остановкой»: вливать разрешает человек. `mark` — коммит,
-    /// на который это разрешение: новый коммит задачи спросит снова, а чужие — нет.
+    /// Остановка: пустить работу к шагу `before` разрешает человек. `mark` — коммит, на который это
+    /// разрешение: новый коммит задачи спросит снова, а чужие — нет.
     Held {
         mark: String,
+        #[serde(default)]
+        before: Before,
     },
     /// Проверка безопасности коммитов сессии не ответила в срок: вливать без неё решает человек.
     Unreviewed,
@@ -307,9 +309,9 @@ pub trait Outside {
     /// Позвать его уведомлением: сказанное само не решится, хотя работа идёт дальше.
     fn call(&self, _why: &str) {}
     fn close(&self, issue: &str) -> Result<()>;
-    /// Ждёт ли слияние слова человека сейчас: метку и правила меняют и у идущей очереди.
+    /// Ждёт ли шаг `_before` слова человека сейчас: метку и правила меняют и у идущей очереди.
     /// `touched` — что задача изменила; спрашивают, только когда от этого зависит ответ.
-    fn stops(&self, _issue: &str, _touched: &dyn Fn() -> Result<Touched>) -> Result<bool> {
+    fn stops(&self, _issue: &str, _before: Before, _touched: &dyn Fn() -> Result<Touched>) -> Result<bool> {
         Ok(false)
     }
     /// Номера остальных задач: по ним узнают чужие коммиты.
@@ -447,9 +449,15 @@ impl Finish {
         // До первой команды git: настройки репозитория решают, что ещё она выполнит.
         let now = self.untouched(out)?;
         let Some(work) = &self.work else {
+            let hold = |before| {
+                let head = places::git(&self.project, &["rev-parse", "HEAD"]).join("");
+                let same = |seen: &str| self.only_others(seen, &head, out);
+                self.hold(before, &head, &same, &|| self.touched_alone(&head), out)
+            };
+            hold(Before::Check)?;
+            hold(Before::Accept)?;
             let accepted = self.accept(&self.project, None, out)?;
-            let head = places::git(&self.project, &["rev-parse", "HEAD"]).join("");
-            self.hold(&head, &|seen| self.only_others(seen, &head, out), &|| self.touched_alone(&head), out)?;
+            hold(Before::Merge)?;
             self.record_alone();
             self.sum_up(&summary(None, accepted));
             return Ok(out.close(&self.issue)?);
@@ -595,6 +603,8 @@ impl Finish {
                 return Err(Flaw::CheckChanged);
             }
         }
+        // Последним перед запуском: смотреть работу, которую отсюда вернут агенту, человеку незачем.
+        self.hold_tips(Before::Check, work, &tips, out)?;
         let mut checked = None;
         if let Some((_, script)) = work.project_file(&tips.into, CHECK)? {
             let at = work.dir(&self.issue);
@@ -609,6 +619,7 @@ impl Finish {
         for race in 1..=RACES {
             let judged = early.take().map_or_else(|| self.judge(work, out), Ok)?;
             let Judged { tips, overlap, accepted, checked } = judged;
+            self.hold_tips(Before::Accept, work, &tips, out)?;
             // Только с разрешения: приёмка убирает за собой правки в копии, а с ними убрала бы и
             // начатое проснувшимся агентом.
             let acceptance = self.accept(&copy, Some(work), out).map_err(|f| f.over(&overlap))?;
@@ -619,9 +630,7 @@ impl Finish {
             if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
                 return Err(Flaw::Moved { files });
             }
-            if tips.task != tips.into {
-                self.hold(&tips.task, &|seen| work.only_caught_up(seen, &tips), &|| work.shape(&tips), out)?;
-            }
+            self.hold_tips(Before::Merge, work, &tips, out)?;
             // До слияния: после обрыва сразу за ним этих строк было бы уже не узнать.
             let fresh: Vec<String> = accepted.into_iter().filter(|line| !told.contains(line)).collect();
             if !fresh.is_empty() {
@@ -672,26 +681,38 @@ impl Finish {
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
     }
 
-    /// Встаёт перед слиянием, если этого просит её режим или вид и согласия на эту работу нет. `same` — та же
+    fn hold_tips(&self, before: Before, work: &Work, tips: &Tips, out: &dyn Outside) -> Result<(), Flaw> {
+        // Ничего своего у задачи нет, или оно влито до обрыва: смотреть нечего.
+        if tips.task == tips.into {
+            return Ok(());
+        }
+        self.hold(before, &tips.task, &|seen| work.only_caught_up(seen, tips), &|| work.shape(tips), out)
+    }
+
+    /// Встаёт перед шагом, если этого просит режим или вид задачи и согласия на эту работу нет. `same` — та же
     /// ли работа, что в коммите, на который согласились: его номер меняют и чужие коммиты.
     fn hold(
         &self,
+        before: Before,
         mark: &str,
         same: &dyn Fn(&str) -> Result<bool>,
         touched: &dyn Fn() -> Result<Touched>,
         out: &dyn Outside,
     ) -> Result<(), Flaw> {
-        if !out.stops(&self.issue, touched)? {
+        if !out.stops(&self.issue, before, touched)? {
             return Ok(());
         }
-        // Среди согласий есть и не коммиты: названия тестов, отпечатки настроек.
-        let commits = self.agreed.iter().filter(|a| a.len() == mark.len() && a.bytes().all(|b| b.is_ascii_hexdigit()));
-        for seen in commits {
+        let commits = self.agreed.iter().filter_map(|a| before.agreed(a));
+        for seen in commits.filter(|seen| seen.len() == mark.len()) {
             if seen == mark || same(seen)? {
                 return Ok(());
             }
         }
-        Err(Flaw::Held { mark: mark.to_owned() })
+        if before == Before::Accept {
+            // Путь задачи показывает, где она встала, по последней отметке.
+            out.accepting();
+        }
+        Err(Flaw::Held { mark: mark.to_owned(), before })
     }
 
     /// Все ли коммиты в папке проекта после `seen` — чужие: без общей ветки туда коммитят и соседи. Чужой

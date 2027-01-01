@@ -22,7 +22,7 @@ use crate::forecast::Forecast;
 use crate::forest::{Forest, GROUP_PREFIX, Target};
 use crate::how::How;
 use crate::journal::{Journal, Spend};
-use crate::kinds::{self, Touched};
+use crate::kinds::{self, Before, Touched};
 use crate::list::{self, Known, Line, Mark};
 use crate::model::Issue;
 use crate::pace::Span;
@@ -188,6 +188,9 @@ pub struct Row {
     pub stops: Vec<StepName>,
     /// Ждущая спрашивает, а не стоит с бедой.
     pub asks: bool,
+    /// Стоит на остановке: к какому шагу её пустит слово человека.
+    #[serde(default)]
+    pub held: Option<Before>,
     /// Ждёт лимита или сервера: до этого времени.
     pub paused: Option<Timestamp>,
     /// Код пишет человек, и очередь ждёт, что он сдаст его или отдаст агенту.
@@ -228,10 +231,18 @@ fn mode(shot: &Shot, is: &Issue) -> (Mode, bool) {
     (mode, own)
 }
 
-/// Встанет ли задача перед слиянием: своим режимом, правилом вида или «всегда».
-fn merge_stop(shot: &Shot, is: &Issue) -> bool {
+/// Перед каким шагом задача стоит и ждёт разрешения.
+fn held_before(parked: &Parked) -> Option<Before> {
+    match parked.why {
+        Why::Check { flaw: Flaw::Held { before, .. }, .. } => Some(before),
+        _ => None,
+    }
+}
+
+/// Встанет ли сданная задача перед этим шагом: своим режимом, правилом вида или «всегда».
+fn stops_before(shot: &Shot, is: &Issue, step: Before) -> bool {
     let how = shot.how.as_ref().unwrap_or(&shot.settled);
-    kinds::before_merge(is, how.always, &how.rules, None, &Touched::default())
+    kinds::before(step, is, how.always, &how.rules, None, &Touched::default())
 }
 
 /// Покажет ли задача план до кода. Взятую себе человек пишет без плана.
@@ -361,7 +372,7 @@ pub struct Tokens {
 pub enum AskKind {
     Question,
     Dialog,
-    /// Всё прошло, ждёт разрешения влить.
+    /// Ждёт разрешения пойти дальше: к шагу [`Ask::before`].
     Held,
     /// Работа не прошла проверку.
     Check,
@@ -375,6 +386,9 @@ pub enum AskKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
     pub kind: AskKind,
+    /// Перед каким шагом задача стоит, если это остановка.
+    #[serde(default)]
+    pub before: Option<Before>,
     /// Задачу можно вернуть без ответа словами.
     pub retry: bool,
     /// Когда задачу отложили с этим вопросом; `None` — диалог открыт в самой сессии.
@@ -464,6 +478,7 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
     let engine = shot.queue.as_ref().map(|q| Engine::new(q.clone()));
     Ask {
         kind,
+        before: parked.and_then(held_before),
         retry: engine.as_ref().is_some_and(|e| e.takes_retry(id)),
         since: parked.map(|p| p.since),
         title: text(&title),
@@ -619,7 +634,7 @@ impl Rows<'_> {
             complexity: Level::of(is),
             risky: rate::risky(is),
             bug: is.issue_type == "bug",
-            stop: merge_stop(self.shot, is),
+            stop: stops_before(self.shot, is, Before::Merge),
             mode: mode(self.shot, is).0,
             own: mode(self.shot, is).1,
             epic: self.epic(&is.id),
@@ -633,6 +648,7 @@ impl Rows<'_> {
             defer: false,
             stops: Vec::new(),
             asks: false,
+            held: None,
             paused: None,
             mine: None,
             take: false,
@@ -692,8 +708,10 @@ impl Rows<'_> {
         if open && (how.ask && step.is_none() || shows_plan) {
             stops.push(StepName::Code);
         }
-        if open && self.forest.get(id).is_some_and(|is| merge_stop(self.shot, is)) {
-            stops.push(StepName::Merge);
+        for before in Before::ALL.into_iter().filter(|_| open) {
+            if self.forest.get(id).is_some_and(|is| stops_before(self.shot, is, before)) {
+                stops.push(StepName::from(before));
+            }
         }
         let asks =
             row.mark == Mark::Yours && parked.is_none_or(|p| matches!(p.why, Why::Question { .. } | Why::Dialog));
@@ -712,6 +730,7 @@ impl Rows<'_> {
             defer: open && !held,
             stops,
             asks,
+            held: parked.and_then(held_before),
             paused,
             mine: queue.zip(parked).and_then(|(q, p)| mine(q, p)),
             // Без записи об очереди не узнать, есть ли у задач свои копии.

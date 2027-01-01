@@ -159,8 +159,8 @@ const sheetTitle = computed(() => {
 })
 /** Чем согласие на листе подтверждается; `null` — вливать отсюда нечего. */
 const sheetLand = computed(() => {
-  if (landing.value) return { since: landing.value.since }
-  return card.value?.ask?.kind === 'held' ? { since: card.value.ask.since } : null
+  if (landing.value) return { since: landing.value.since, before: 'merge' as const }
+  return card.value?.ask?.kind === 'held' ? { since: card.value.ask.since, before: card.value.ask.before ?? ('merge' as const) } : null
 })
 watch([path, selected], () => (sheet.value = undefined))
 

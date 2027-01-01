@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useTemplateRef, watch } from 'vue'
-import type { Core, ReviewFile } from '../../../core'
+import type { Before, Core, ReviewFile } from '../../../core'
 import { refused, type Words } from '../../../words'
 import Icon from '../Icon.vue'
 import Button from '../parts/Button.vue'
@@ -17,7 +17,7 @@ const props = defineProps<{
   shown: Shown
   title: string
   /** Есть, когда задача или эпик ждут «Влить». */
-  land: { since: string | null } | null
+  land: { since: string | null; before: Before } | null
   /** С какого файла начать. */
   first?: string
   /** Откуда вырос: туда и уходит. */
@@ -95,7 +95,7 @@ const close = () => sheet.value?.shut()
     </div>
     <footer v-if="land">
       <span :role="trouble ? 'alert' : undefined">{{ trouble || (shown.review ? words.read.left(shown.unread) : '') }}</span>
-      <Button kind="black" :disabled="busy || !shown.review || shown.unread > 0" @click="land"><Icon name="done" />{{ words.land }}</Button>
+      <Button kind="black" :disabled="busy || !shown.review || shown.unread > 0" @click="land"><Icon name="done" />{{ words.pass[props.land!.before] }}</Button>
     </footer>
     <p v-else-if="trouble" role="alert">{{ trouble }}</p>
   </Sheet>

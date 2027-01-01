@@ -20,7 +20,7 @@ const { busy, trouble, tell } = useTell(props.words)
 const report = ref(false)
 const root = useTemplateRef('root')
 const title = computed(() => {
-  if (props.ask.kind === 'held') return props.words.held
+  if (props.ask.kind === 'held') return props.words.held[props.ask.before ?? 'merge']
   if (props.ask.kind === 'check') return props.words.checkFails
   if (props.ask.kind === 'consent') return props.words.needsConsent
   return props.ask.answers ? props.words.asks : props.words.needsYou
@@ -79,7 +79,7 @@ watch(key, () => {
       <button v-if="card.report" type="button" class="link" :aria-expanded="report" @click="report = !report">{{ words.done_ }}</button>
     </p>
     <p v-if="report && card.report" class="details">{{ card.report }}</p>
-    <Held v-if="ask.kind === 'held'" :issue="card.id" :allowed="ask.retry" v-bind="{ path, busy, shown, words, core }" @land="land" @changes="(from, file) => emit('changes', from, file)">
+    <Held v-if="ask.kind === 'held'" :issue="card.id" :allowed="ask.retry" :before="ask.before ?? 'merge'" v-bind="{ path, busy, shown, words, core }" @land="land" @changes="(from, file) => emit('changes', from, file)">
       <Reply :key="`${ask.since} ${ask.title}`" :ask="ask" :words="words" :busy="busy" :choices="choices" :answer="answer" />
     </Held>
     <Reply v-else :key="`${ask.since} ${ask.title}`" :ask="ask" :words="words" :busy="busy" :choices="choices" :answer="answer" />

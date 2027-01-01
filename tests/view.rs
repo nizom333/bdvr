@@ -10,6 +10,7 @@ use bdvr::forecast::Stop;
 use bdvr::forecast::{Ahead, Took, What};
 use bdvr::forest::{Forest, Target};
 use bdvr::how::{self, How};
+use bdvr::kinds::Before;
 use bdvr::model::Issue;
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::Shot;
@@ -157,13 +158,23 @@ fn the_card_says_the_mode_the_model_and_the_stop_the_task_waits_at() {
     ]);
     s.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
     let q = s.queue.as_mut().unwrap();
-    q.parked[0].why = Why::Check { flaw: Flaw::Held { mark: "c1".into() }, repeated: false };
+    q.parked[0].why = Why::Check { flaw: Flaw::Held { mark: "c1".into(), before: Before::Merge }, repeated: false };
 
     let card = View::of(&s, t(30)).about(&s, "b", &[]).card.unwrap();
     assert!(card.stop && card.started);
     assert_eq!((card.planned.model.as_deref(), card.planned.effort.as_deref()), (Some("opus"), Some("high")));
     let ask = card.ask.unwrap();
     assert!(ask.kind == AskKind::Held && ask.retry && ask.answers);
+    assert_eq!(ask.before, Some(Before::Merge));
+    for before in [Before::Check, Before::Accept] {
+        let flaw = Flaw::Held { mark: "c1".into(), before };
+        s.queue.as_mut().unwrap().parked[0].why = Why::Check { flaw, repeated: false };
+        let view = View::of(&s, t(30));
+        let row = view.queue.iter().find(|r| r.id == "b").unwrap();
+        assert_eq!((row.held, row.retry.is_some()), (Some(before), true));
+        let ask = view.about(&s, "b", &[]).card.unwrap().ask.unwrap();
+        assert!(ask.kind == AskKind::Held && ask.before == Some(before) && ask.retry, "{ask:?}");
+    }
 
     let other = View::of(&s, t(30)).about(&s, "c", &[]).card.unwrap();
     assert!(!other.stop && !other.started);
@@ -894,11 +905,11 @@ fn a_task_labelled_to_stop_shows_it_in_its_row() {
 fn stops_of_the_kind_are_seen_ahead_in_the_row() {
     let mut s = shot();
     let mut how = How::default();
-    how.rules.set(bdvr::kinds::Kind::Medium, bdvr::kinds::Rule { code: true, merge: true });
+    how.rules.set(bdvr::kinds::Kind::Medium, bdvr::kinds::Rule { code: true, check: true, accept: true, merge: true });
     s.how = Some(how);
     let view = View::of(&s, t(30));
     let row = view.queue.iter().find(|r| r.id == "c").unwrap();
-    assert_eq!(row.stops, [StepName::Code, StepName::Merge]);
+    assert_eq!(row.stops, [StepName::Code, StepName::Check, StepName::Accept, StepName::Merge]);
 }
 
 #[test]

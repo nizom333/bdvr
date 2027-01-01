@@ -11,7 +11,6 @@ pub const READING: &str = "Читаю изменения…";
 pub const NO_LINES: &str = "Строк для показа нет";
 pub const CUT: &str = "Показано не всё: дальше читайте в редакторе";
 pub const ALL_READ: &str = "Всё отмеченное прочитано";
-pub const LAND: &str = "Влить";
 
 pub fn left(count: usize) -> String {
     format!("Осталось прочитать {count}")

@@ -1,4 +1,5 @@
 //! Слова инспектора.
+use bdvr::kinds::Before;
 use bdvr::rate::Level;
 use bdvr::view::{Mode, StepName};
 
@@ -16,7 +17,13 @@ pub const KEPT: &str = "Ответ записан и не потеряется: 
 pub const ASKS: &str = "Агент спрашивает";
 pub const NEEDS_YOU: &str = "Нужно ваше решение";
 pub const CONSENT: &str = "Нужно ваше согласие";
-pub const HELD: &str = "Остановка перед слиянием";
+pub fn held(before: Before) -> &'static str {
+    match before {
+        Before::Check => "Остановка перед проверкой",
+        Before::Accept => "Остановка перед приёмкой",
+        Before::Merge => "Остановка перед слиянием",
+    }
+}
 pub const FAILED: &str = "Не проходит проверку";
 pub const DONE_ALREADY: &str = "Что\u{a0}уже\u{a0}сделано";
 pub const OTHERS: &str = "Пока вы думаете, остальные задачи идут.";
@@ -34,6 +41,15 @@ pub const UNMET: &str = "Убрать этот критерий";
 pub const AUTO_OFF: &str = "Сразу отдаю модели сильнее — выключить";
 pub const AUTO_ON: &str = "Впредь сразу отдавать модели сильнее";
 pub const LAND: &str = "Влить";
+
+/// Слово на кнопке, что отпускает остановку.
+pub fn pass(before: Before) -> &'static str {
+    match before {
+        Before::Check => "Проверить",
+        Before::Accept => "К приёмке",
+        Before::Merge => LAND,
+    }
+}
 pub const EPIC: &str = "Эпик";
 pub const GROUP: &str = "Группа";
 

@@ -31,6 +31,7 @@ use jiff::Timestamp;
 fn ask(options: &[&str]) -> Ask {
     Ask {
         kind: AskKind::Question,
+        before: None,
         retry: false,
         since: Some(Timestamp::UNIX_EPOCH),
         title: "Когда возвращать?".into(),

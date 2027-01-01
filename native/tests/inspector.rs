@@ -201,7 +201,7 @@ fn stands_again(stand: &Stand, mut card: Card, view: View, desk: &mut Desk) {
     let mut queue = stand.board.queue().expect("доска").expect("очередь");
     queue.parked[0].since = since;
     let mark = bdvr_desk::diff::review(&stand.home, &stand.project, "a").expect("разница").tip;
-    queue.parked[0].why = Why::Check { flaw: Flaw::Held { mark }, repeated: false };
+    queue.parked[0].why = Why::Check { flaw: Flaw::Held { mark, before: bdvr::kinds::Before::Merge }, repeated: false };
     stand.board.save(&queue).expect("очередь");
     card.ask.as_mut().expect("вопрос").since = Some(since);
     desk.know(card).expect("карточка");

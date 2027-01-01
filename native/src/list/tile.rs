@@ -57,6 +57,7 @@ pub fn tile(view: &View, row: &Row, now: Timestamp) -> Option<Tile> {
     let plan = row.mode == Mode::Step && step == 0 && !row.asks && row.stops.contains(&StepName::Code);
     let (word, glyph) = match () {
         () if step == 3 => (words::LAND, None),
+        () if row.held.is_some() => (words::HELD, None),
         () if plan => (words::PLAN, Some(Icon::Pause)),
         () if row.asks => (words::ASK, Some(Icon::Ask)),
         () => (words::STUCK, Some(Icon::Warn)),

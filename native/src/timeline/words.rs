@@ -85,6 +85,8 @@ pub fn stop(stop: Stop) -> &'static str {
         Stop::Plan => "согласиться с планом",
         Stop::Criteria => "нужны критерии готовности",
         Stop::Own => "делаете вы",
+        Stop::Check => "посмотреть до проверки",
+        Stop::Accept => "посмотреть до приёмки",
         Stop::Read => "прочитать до слияния",
         Stop::Land => "влить готовое",
     }

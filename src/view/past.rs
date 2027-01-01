@@ -11,6 +11,7 @@ use crate::flow::Land;
 use crate::forecast::{self, Forecast, Given, Moment, Spent, What};
 use crate::forest::{Forest, Target};
 use crate::how::How;
+use crate::kinds::Before;
 use crate::model::Issue;
 use crate::rules;
 use crate::screen::{self, Shot};
@@ -59,6 +60,16 @@ pub enum StepName {
     Release,
     /// Ветка выпусков: то, что видят пользователи.
     Live,
+}
+
+impl From<Before> for StepName {
+    fn from(step: Before) -> Self {
+        match step {
+            Before::Check => Self::Check,
+            Before::Accept => Self::Accept,
+            Before::Merge => Self::Merge,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

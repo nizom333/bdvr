@@ -26,7 +26,7 @@ async function open(editor: string | null) {
   } as unknown as Core
   const host = defineComponent(() => {
     const shown = useReview(core, ru, () => '/p', () => 'shop-6', () => 1)
-    return () => h(Changes, { core, words: ru, path: '/p', shown, title: 'Задача', land: { since: 's' }, from: new DOMRect() })
+    return () => h(Changes, { core, words: ru, path: '/p', shown, title: 'Задача', land: { since: 's', before: 'merge' as const }, from: new DOMRect() })
   })
   const page = mount(host, { attachTo: document.body })
   await flushPromises()

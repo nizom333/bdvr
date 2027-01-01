@@ -17,7 +17,7 @@ mod tell;
 mod term;
 mod words;
 
-pub(crate) use words::{MODES, SENT};
+pub(crate) use words::{MODES, SENT, pass};
 
 use std::collections::{HashMap, HashSet};
 

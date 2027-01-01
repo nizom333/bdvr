@@ -20,7 +20,7 @@ use bdvr::finish::{self, Finish, Flaw, Outside, Proof, Times};
 use bdvr::flaky;
 use bdvr::flow::{Flow, Land, Push};
 use bdvr::gate::Gate;
-use bdvr::kinds::{self, Touched};
+use bdvr::kinds::{self, Before, Touched};
 use bdvr::model::Issue;
 use bdvr::release::{self, Released};
 use bdvr::remote;
@@ -99,12 +99,12 @@ struct Project {
 }
 
 impl Outside for Project {
-    fn stops(&self, _: &str, touched: &dyn Fn() -> anyhow::Result<Touched>) -> anyhow::Result<bool> {
+    fn stops(&self, _: &str, before: Before, touched: &dyn Fn() -> anyhow::Result<Touched>) -> anyhow::Result<bool> {
         if let Some(rules) = &*self.kinds.borrow() {
             let is = serde_json::from_str(r#"{"id": "x", "labels": ["complexity:simple"]}"#).unwrap();
-            return Ok(kinds::before_merge(&is, false, rules, None, &touched()?));
+            return Ok(kinds::before(before, &is, false, rules, None, &touched()?));
         }
-        Ok(self.held.get())
+        Ok(self.held.get() && before == Before::Merge)
     }
     fn neighbours(&self, _: &str) -> anyhow::Result<Vec<String>> {
         Ok(vec!["t-10".into(), "t-1.2".into()])
@@ -597,13 +597,15 @@ fn a_task_with_a_stop_is_merged_only_after_the_person_agrees_to_this_very_commit
     let at = p.task(&[("a.txt", "2\n")]);
     p.held.set(true);
 
-    let Err(Flaw::Held { mark }) = p.finish() else { panic!("должна встать перед слиянием") };
+    let Err(Flaw::Held { mark, .. }) = p.finish() else {
+        panic!("должна встать перед слиянием")
+    };
     assert_eq!(p.rel("a.txt"), "1");
     assert!(p.closed.borrow().is_empty());
 
     p.commit(&at, &[("a.txt", "3\n")]);
     let again = p.finish_with(std::slice::from_ref(&mark));
-    let Err(Flaw::Held { mark }) = again else {
+    let Err(Flaw::Held { mark, .. }) = again else {
         panic!("новый коммит спрашивают снова: {again:?}")
     };
 
@@ -611,12 +613,87 @@ fn a_task_with_a_stop_is_merged_only_after_the_person_agrees_to_this_very_commit
     assert_eq!(p.rel("a.txt"), "3");
 }
 
+fn stopped_everywhere() -> Option<kinds::Rules> {
+    let mut rules = kinds::Rules::default();
+    rules.set(kinds::Kind::Simple, kinds::Rule { check: true, accept: true, merge: true, ..Default::default() });
+    Some(rules)
+}
+
+/// До согласия шаг не запускают, а каждое согласие пускает ровно до следующей остановки.
+#[test]
+fn stops_before_the_check_and_the_acceptance_start_nothing_until_the_person_agrees() {
+    let ran = tempfile::tempdir().unwrap();
+    let (check, accept) = (ran.path().join("check"), ran.path().join("accept"));
+    let (p, _) = early(&format!("touch '{}'", check.display()));
+    p.accept("discount", &format!("touch '{}'\n", accept.display()));
+    p.task(&[("a.txt", "2\n")]);
+    p.kinds.replace(stopped_everywhere());
+
+    let mut agreed = Vec::new();
+    for (step, seen) in [(Before::Check, [false; 2]), (Before::Accept, [true, false]), (Before::Merge, [true; 2])] {
+        let found = p.finish_with(&agreed);
+        let Err(Flaw::Held { mark, before }) = found else { panic!("{step:?}: {found:?}") };
+        assert_eq!((before, [check.exists(), accept.exists()]), (step, seen));
+        assert_eq!((p.rel("a.txt").as_str(), p.closed.borrow().len()), ("1", 0));
+        agreed.push(step.consent(&mark));
+    }
+    p.finish_with(&agreed).unwrap();
+    assert_eq!(p.rel("a.txt"), "2");
+}
+
+#[test]
+fn the_check_started_ahead_of_the_permission_stops_too() {
+    for stirred in [false, true] {
+        let ran = tempfile::tempdir().unwrap();
+        let (p, _) = early(&format!("touch '{}'", ran.path().join("check").display()));
+        p.task(&[("a.txt", "2\n")]);
+        p.kinds.replace(stopped_everywhere());
+        let found = p.finish_early(stirred, || ());
+        assert!(matches!(found, Err(Flaw::Held { before: Before::Check, .. })), "{found:?}");
+        assert!(!ran.path().join("check").exists());
+    }
+}
+
+/// Чужое слияние, пока человек смотрел, второй раз не спрашивают, а свою новую правку — да.
+#[test]
+fn consent_to_the_check_outlives_what_others_brought_but_not_a_new_edit_of_the_task() {
+    let (p, _) = early("true");
+    let at = p.task(&[("a.txt", "2\n")]);
+    p.kinds.replace(stopped_everywhere());
+    let held = |agreed: &[String]| match p.finish_with(agreed) {
+        Err(Flaw::Held { mark, before }) => (before, before.consent(&mark)),
+        other => panic!("должна встать: {other:?}"),
+    };
+    let (_, consent) = held(&[]);
+    p.commit(&p.main(), &[("b.txt", "чужое\n")]);
+    assert_eq!(held(std::slice::from_ref(&consent)).0, Before::Accept);
+    p.commit(&at, &[("a.txt", "3\n")]);
+    assert_eq!(held(&[consent]).0, Before::Check);
+}
+
+#[test]
+fn without_a_shared_branch_the_stop_before_the_acceptance_holds_it() {
+    let p = Project::new();
+    let ran = p.main().join("../ran-accept");
+    p.accept("discount", &format!("touch '{}'\n", ran.display()));
+    p.kinds.replace(stopped_everywhere());
+    let run = |agreed: &[String]| Finish { work: None, ..p.job(agreed, Gate::default()) }.run(None, &p);
+    let mut agreed = Vec::new();
+    for step in Before::ALL {
+        let found = run(&agreed);
+        let Err(Flaw::Held { mark, before }) = found else { panic!("{step:?}: {found:?}") };
+        assert_eq!((before, ran.exists()), (step, step == Before::Merge));
+        agreed.push(step.consent(&mark));
+    }
+    assert_eq!(run(&agreed), Ok(()));
+}
+
 /// Вид узнаётся и по тому, что задача изменила на самом деле: описание об этом могло молчать.
 #[test]
 fn a_rule_of_a_kind_holds_the_merge_by_the_files_the_task_really_changed() {
     let rules = |kind| {
         let mut rules = kinds::Rules::default();
-        rules.set(kind, kinds::Rule { code: false, merge: true });
+        rules.set(kind, kinds::Rule { merge: true, ..Default::default() });
         Some(rules)
     };
     let (access, migration) = ("src/auth/login.rs", "db/migrations/1.sql");
@@ -631,7 +708,7 @@ fn a_rule_of_a_kind_holds_the_merge_by_the_files_the_task_really_changed() {
         p.task(&[(file, "2\n")]);
         p.kinds.replace(rules(kind));
         match p.finish() {
-            Err(Flaw::Held { mark }) if holds => {
+            Err(Flaw::Held { mark, .. }) if holds => {
                 p.finish_with(&[mark]).unwrap();
             }
             other => assert!(!holds && other.is_ok(), "{kind:?} {file}: {other:?}"),
@@ -644,7 +721,7 @@ fn a_rule_of_a_kind_holds_the_merge_by_the_files_the_task_really_changed() {
 fn a_rule_of_a_kind_holds_work_without_a_shared_branch() {
     let (p, _) = early("true");
     let mut rules = kinds::Rules::default();
-    rules.set(kinds::Kind::Database, kinds::Rule { code: false, merge: true });
+    rules.set(kinds::Kind::Database, kinds::Rule { merge: true, ..Default::default() });
     p.kinds.replace(Some(rules));
     let job = Finish { work: None, ..p.job(&[], Gate::default()) };
     finish::anew(&job.logs, Some(&p.main())).unwrap();
@@ -661,7 +738,7 @@ fn a_rule_of_a_kind_holds_work_without_a_shared_branch() {
 #[test]
 fn consent_to_merge_outlives_what_others_brought_but_not_a_new_edit_of_the_task() {
     let held = |p: &Project, agreed: &[String]| match p.finish_with(agreed) {
-        Err(Flaw::Held { mark }) => mark,
+        Err(Flaw::Held { mark, .. }) => mark,
         other => panic!("должна встать перед слиянием: {other:?}"),
     };
     let (p, _) = early("true");
@@ -743,22 +820,22 @@ fn without_a_shared_branch_consent_outlives_the_commits_of_others() {
     let run = |agreed: &[String]| Finish { work: None, ..p.job(agreed, Gate::default()) }.run(None, &p);
     let named = |text: &str| git(&p.main(), &["commit", "-q", "--allow-empty", "-m", text]);
     named("t-1: работа");
-    let Err(Flaw::Held { mark }) = run(&[]) else { panic!("должна встать") };
+    let Err(Flaw::Held { mark, .. }) = run(&[]) else { panic!("должна встать") };
     named("t-1: ещё правка");
     assert!(matches!(run(std::slice::from_ref(&mark)), Err(Flaw::Held { .. })), "своё новое спрашивают снова");
-    let Err(Flaw::Held { mark }) = run(&[]) else { panic!("должна встать") };
+    let Err(Flaw::Held { mark, .. }) = run(&[]) else { panic!("должна встать") };
     named("t-10, t-1.2: чужое");
     assert_eq!(run(&[mark]), Ok(()));
 
     // Чей это коммит, из него не видно: он может быть и этой задачи.
     for text in ["без номера", "t-99: такой задачи нет", "правка\n\nкак в t-10"] {
-        let Err(Flaw::Held { mark }) = run(&[]) else { panic!("должна встать") };
+        let Err(Flaw::Held { mark, .. }) = run(&[]) else { panic!("должна встать") };
         named(text);
         assert!(matches!(run(&[mark]), Err(Flaw::Held { .. })), "{text}");
     }
 
     // Историю переписали: виденного в ней больше нет.
-    let Err(Flaw::Held { mark }) = run(&[]) else { panic!("должна встать") };
+    let Err(Flaw::Held { mark, .. }) = run(&[]) else { panic!("должна встать") };
     git(&p.main(), &["commit", "-q", "--amend", "--allow-empty", "-m", "переписано"]);
     assert!(matches!(run(&[mark]), Err(Flaw::Held { .. })));
 }

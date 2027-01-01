@@ -4,12 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::AddAssign;
 
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::finish::Flaw;
 use crate::flaky;
 use crate::forest::{Forest, Hold, Set, Target};
+use crate::hours::Week;
 use crate::journal::{Halt, HaltKind, Pulse};
 use crate::kinds::{self, Kind, Past, Rules};
 use crate::machine::Strain;
@@ -724,6 +726,9 @@ pub struct View<'a> {
     /// Когда запрошен список задач, из которого `forest`.
     pub listed: Timestamp,
     pub now: Timestamp,
+    /// Часы, в которые берут новые задачи, и пояс, по которому их считать.
+    pub hours: Week,
+    pub zone: TimeZone,
     pub parallel: usize,
     /// `queue.ahead`: сданная задача, пока её проверяют и вливают, места не занимает.
     pub ahead: bool,
@@ -783,6 +788,13 @@ pub struct View<'a> {
     /// Потрачено с начала этой очереди и за сегодня; считается, только когда есть такой предел.
     pub spent: u64,
     pub spent_today: u64,
+}
+
+impl View<'_> {
+    /// До какого времени новых задач не брать; `None` — сейчас часы очереди.
+    pub fn shut(&self) -> Option<Timestamp> {
+        self.hours.closed_until(self.now, &self.zone)
+    }
 }
 
 /// Что сделать. После каждого решения, кроме `Wait`, `Paused` и `Finished`, движок
@@ -1612,7 +1624,9 @@ impl Engine {
         }
         let set = self.left(&set);
         // Только когда есть что не брать: иначе очередь, дошедшая до конца, встала бы из-за денег.
-        if let Some(why) = self.over(v).filter(|_| self.untaken(&set, v.forest)) {
+        // И не вне часов: к их началу могут настать новые сутки со своим пределом.
+        let may = v.shut().is_none() && self.untaken(&set, v.forest);
+        if let Some(why) = self.over(v).filter(|_| may) {
             return self.stop_at(why);
         }
         self.take(&set, v)
@@ -2210,7 +2224,7 @@ impl Engine {
 
     /// Готовые задачи, которые очередь начала бы прямо сейчас, потяни компьютер ещё одну сессию.
     pub fn startable(&self, v: &View) -> Vec<String> {
-        if self.queue.pause.is_some() || !self.room(v) {
+        if self.queue.pause.is_some() || v.shut().is_some() || !self.room(v) {
             return Vec::new();
         }
         let set = v.forest.set(&self.queue.target).map(|s| self.left(&s)).unwrap_or_default();
@@ -2297,7 +2311,10 @@ impl Engine {
             return self.settled();
         }
         // Время пришло: по снятому сроку видно, что очередь начала сама.
-        self.queue.begin = None;
+        let shut = v.shut().is_some();
+        if !shut {
+            self.queue.begin = None;
+        }
         let q = &self.queue;
         if self.begun(v) && q.jobs.is_empty() && !q.parked.iter().any(|p| p.why.waits()) {
             return self.stop_at(Pause::NothingReady);
@@ -2319,6 +2336,10 @@ impl Engine {
                 self.stop_at(Pause::NothingReady)
             };
         };
+        // После выбора, а не до него: сделанная очередь кончается, а вставшая зовёт человека и вне часов.
+        if shut {
+            return Decision::Wait;
+        }
         // Раньше оценки и лимитов: на неё не уходит ни одного токена.
         if !self.queue.bare.contains(&next) && unclear(v, &next) {
             return self.park(&next, None, Why::NoCriteria, v.now);

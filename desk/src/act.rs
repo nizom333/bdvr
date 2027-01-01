@@ -490,9 +490,10 @@ fn resume_demand(home: &Path, project: &Path, board: &Board) -> Result<Demand> {
     }
     let week_limit = how.as_ref().map(|h| h.week_limit);
     let patience = how.as_ref().map(|h| h.patience);
+    let hours = how.as_ref().map(|h| h.hours);
     let accept = how.as_ref().is_some_and(|h| h.accepts());
     let (parallel, ask) = (how.as_ref().map(|h| h.parallel), how.map(|h| h.ask));
-    Ok(Demand::Resume { parallel, ask, week_limit, patience, budget: None, day_budget: None, accept })
+    Ok(Demand::Resume { parallel, ask, week_limit, patience, hours, budget: None, day_budget: None, accept })
 }
 
 /// Ставит задачам режим. Все проверяются раньше первой правки: отказ не должен оставить половину сделанной.
@@ -933,6 +934,7 @@ mod tests {
             ask: None,
             week_limit: None,
             patience: None,
+            hours: None,
             budget: None,
             day_budget: None,
             accept: false,

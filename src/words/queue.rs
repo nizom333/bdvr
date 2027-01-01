@@ -1000,6 +1000,22 @@ pub fn session_works(session: &str) -> String {
     format!("над ней уже работает сессия {session}: подожду")
 }
 
+/// Не часы очереди (`queue.hours`): начатое она доводит.
+pub fn off_hours(until: Timestamp) -> String {
+    format!("сейчас не часы очереди: новых задач не беру, продолжу в {}", clock(until))
+}
+
+/// Настали часы очереди, и она начала следующее без человека (`queue.auto_start`).
+pub fn woken(target: &Target) -> String {
+    format!("настали часы очереди: {}", chain_next(target))
+}
+
+pub const NOTHING_TO_WAKE: &str = "настали часы очереди, но начинать нечего: готовых задач нет";
+
+pub fn not_woken(why: &str) -> String {
+    format!("настали часы очереди, но начать не вышло: {why}")
+}
+
 /// Задержка одной строкой `bdvr status`: кто ждёт и почему.
 pub fn delay(delay: &Delay) -> String {
     let wait = if delay.tasks.len() == 1 { "ждёт" } else { "ждут" };
@@ -1014,6 +1030,7 @@ fn delayed_why(why: &Delayed) -> String {
         Delayed::Disk { free, need } => cramped(*free, *need),
         Delayed::File { path, .. } => format!("{} — {path}", delayed_task(why)),
         Delayed::Session { session } => session_works(session),
+        Delayed::Hours { until } => off_hours(*until),
         Delayed::Machine { strain } => strained_why(*strain).into(),
     }
 }
@@ -1027,6 +1044,7 @@ pub fn delayed_task(why: &Delayed) -> String {
         Delayed::Disk { .. } => "мало места на диске".into(),
         Delayed::File { with, .. } => format!("общий файл с {with}"),
         Delayed::Session { session } => format!("занята сессией {session}"),
+        Delayed::Hours { until } => format!("не часы очереди: с {}", clock(*until)),
         Delayed::Machine { strain: Strain::Load } => "компьютер перегружен".into(),
         Delayed::Machine { strain: Strain::Memory } => "не хватает памяти".into(),
     }

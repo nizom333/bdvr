@@ -10,11 +10,13 @@ use bdvr::engine::{
 };
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
+use bdvr::hours::Week;
 use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::kinds::{Answer, Before, Kind, Past, Rule, Rules};
 use bdvr::machine::Strain;
 use bdvr::rate::Level;
 use bdvr::words;
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
@@ -56,6 +58,8 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         forest: f,
         listed: now,
         now,
+        hours: Week::ALWAYS,
+        zone: TimeZone::UTC,
         parallel,
         ahead: false,
         ask: false,
@@ -2804,6 +2808,48 @@ fn a_queue_set_for_later_takes_nothing_before_its_time() {
     assert_eq!(e.step(&view(&f, t(3599), 1)), Decision::Wait);
     assert!(jobs(&e).is_empty(), "до срока очередь никого не запускает");
     assert_eq!(e.step(&view(&f, t(3600), 1)), launch("a"));
+}
+
+/// Вне часов очереди новая задача не берётся, начатая доводится, а сделанная очередь кончается.
+#[test]
+fn outside_its_hours_a_queue_takes_nothing_new_and_finishes_what_it_began() {
+    let day = "2027-01-02T12:00:00Z".parse::<Timestamp>().unwrap();
+    let night = "2027-01-02T23:00:00Z".parse::<Timestamp>().unwrap();
+    let hours: Week = "23-9".parse().unwrap();
+    let f = pair("open", "open");
+    let at = |now| View { hours, ..view(&f, now, 1) };
+
+    let mut e = engine();
+    assert_eq!(e.step(&at(day)), Decision::Wait);
+    assert!(jobs(&e).is_empty() && e.queue().pause.is_none());
+    assert_eq!(e.startable(&at(day)), Vec::<String>::new());
+    assert_eq!(e.step(&at(night)), launch("a"));
+
+    // Начатую вне часов доводят: сданную работу проверяют, как всегда.
+    let mut begun = engine();
+    assert_eq!(begun.step(&at(night)), launch("a"));
+    begun.launched("a", "q1".into(), night);
+    let later = day + SignedDuration::from_hours(24);
+    begun.sessions(busy(&["q1"]), later);
+    assert_eq!(begun.step(&at(later)), Decision::Wait);
+    assert_eq!(jobs(&begun), ["a"], "идущую задачу конец часов не трогает");
+
+    let done = pair("closed", "closed");
+    assert_eq!(engine().step(&View { hours, ..view(&done, day, 1) }), Decision::Finished);
+}
+
+/// Назначенное начало ждёт и часов очереди: срок снимается, когда она и правда начала.
+#[test]
+fn a_time_set_outside_the_hours_waits_for_them() {
+    let day = "2027-01-02T12:00:00Z".parse::<Timestamp>().unwrap();
+    let mut e = engine();
+    e = Engine::new(Queue { begin: Some(day), ..e.queue().clone() });
+    let f = pair("open", "open");
+    let at = |now| View { hours: "23-9".parse().unwrap(), ..view(&f, now, 1) };
+    assert_eq!(e.step(&at(day)), Decision::Wait);
+    assert_eq!(e.queue().begin, Some(day));
+    assert_eq!(e.step(&at("2027-01-02T23:00:00Z".parse().unwrap())), launch("a"));
+    assert_eq!(e.queue().begin, None);
 }
 
 /// Группа, где названные задачи идут «По шагам».

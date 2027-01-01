@@ -4329,6 +4329,70 @@ fn a_planned_start_is_taken_by_the_leader_or_by_the_next_run() {
     assert!(s.run(&["stop"]).status.success());
 }
 
+/// Расписание «с этого часа на столько-то»: сейчас открыто или, со сдвигом, ещё нет.
+fn hours_from(shift: i8, long: i8) -> String {
+    let hour = Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system()).hour();
+    format!("{}-{}", (hour + shift) % 24, (hour + shift + long) % 24)
+}
+
+/// Настали часы очереди: готовое из «Дальше» начинается один раз, сколько бы окон ни позвало, и убранного
+/// человеком не берёт. Сделанное за эти часы второй очереди не начинает.
+#[test]
+fn a_queue_wakes_once_in_its_hours_and_takes_the_next_ready_target() {
+    let s = Stand::new("wakes_once");
+    let tasks = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:alone"]},
+{"id":"shop-2","status":"open","title":"Поиск","labels":["group:search"]},
+{"id":"shop-3","status":"open","title":"Фильтр","labels":["group:search"]},
+{"id":"shop-4","status":"open","title":"Отчёт","labels":["group:tail"]}]"#;
+    s.file("tasks.json", tasks);
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+    // Убранное прежней очередью: её саму человек остановил.
+    let mut before = Queue::new(Target::Group("old".into()), Timestamp::now());
+    before.dropped = ["shop-1".to_owned(), "shop-2".to_owned()].into();
+    board.save(&before).unwrap();
+    assert!(s.run(&["stop"]).status.success());
+
+    assert!(s.run(&["wake"]).status.success());
+    assert!(board.queue().unwrap().is_none() && !board.running(), "без расписания — как раньше");
+
+    assert!(s.run(&["config", "set", "queue.hours", &hours_from(0, 3)]).status.success());
+    assert!(s.run(&["wake"]).status.success());
+    assert!(!board.running(), "самой начинать не просили");
+
+    assert!(s.run(&["config", "set", "queue.auto_start", "true"]).status.success());
+    let windows = [(); 2].map(|()| s.command(&["wake"]).spawn().unwrap());
+    for mut window in windows {
+        assert!(window.wait().unwrap().success());
+    }
+    s.until(&["log"], "сессия sshop-3");
+    let since = Instant::now();
+    while board.running() {
+        assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
+        thread::sleep(Duration::from_millis(200));
+    }
+    assert!(s.run(&["wake"]).status.success());
+
+    let log = text(&s.run(&["log"]));
+    assert_eq!(log.matches("настали часы очереди").count(), 1, "{log}");
+    assert!(!log.contains("сессия sshop-2") && !log.contains("сессия sshop-4"), "{log}");
+    assert!(!board.running());
+}
+
+/// Вне часов `run` ждёт: об этом сказано в ленте и в `status`.
+#[test]
+fn a_queue_outside_its_hours_says_when_it_goes_on() {
+    let s = Stand::new("off_hours");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    assert!(s.run(&["config", "set", "queue.hours", &hours_from(2, 3)]).status.success());
+
+    assert!(s.run(&["run", "--group", "rel", "--detach"]).status.success());
+
+    s.until(&["log"], "сейчас не часы очереди: новых задач не беру, продолжу в ");
+    s.until(&["status"], "сейчас не часы очереди: новых задач не беру, продолжу в ");
+    assert!(!text(&s.run(&["log"])).contains("сессия sshop-1"));
+    assert!(s.run(&["stop"]).status.success());
+}
+
 /// Убранную человеком задачу «сама» не берёт и через очередь: эпик, где осталась она одна, пропущен,
 /// а в группе с другими задачами она так и числится убранной.
 #[test]

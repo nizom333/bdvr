@@ -19,7 +19,7 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet call_command launches fixes stronger silence log_days account";
+    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet call_command launches fixes stronger silence log_days account hours auto_start present";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
@@ -577,6 +577,27 @@ fn a_key_skipped_in_the_project_file_is_not_written_there() {
     let every = settings::find("retro.every").unwrap();
     assert_eq!(settings::refusal(&[], every, Some(&Value::Int(3)), false), None);
     assert_eq!(settings::refusal(&[], every, None, true), None, "записанное прежней версией убрать можно");
+}
+
+#[test]
+fn hours_are_the_persons_own_and_wrong_ones_are_refused_with_words() {
+    for key in ["queue.hours", "queue.present"] {
+        let entry = settings::find(key).unwrap();
+        let good = entry.parse("пн-пт 23-9").unwrap();
+        assert_eq!(good, entry.parse("mon-fri 23-9").unwrap(), "{key}");
+        for bad in ["", "ночью", "25-3", "9-9:30", "fri-", "mon-fri"] {
+            let why = format!("{:#}", entry.parse(bad).unwrap_err());
+            assert!(why.contains("mon-fri 23-9, sat-sun 0-24"), "{key} {bad:?}: {why}");
+        }
+        // Чужой проект не решает, когда работает ваш компьютер.
+        let why = settings::refusal(&[], entry, Some(&good), true);
+        assert!(why.is_some_and(|why| why.contains("только в вашем файле")), "{key}");
+    }
+    // Проект может только выключить начало без человека.
+    let start = |on: bool| layer(Origin::Project, &format!(r#"{{"queue":{{"auto_start":{on}}}}}"#));
+    let person = layer(Origin::Person, r#"{"queue":{"auto_start":true}}"#);
+    assert_eq!(value("queue.auto_start", &[start(true)]).0, Value::Bool(false));
+    assert_eq!(value("queue.auto_start", &[start(false), person]).0, Value::Bool(false));
 }
 
 #[test]

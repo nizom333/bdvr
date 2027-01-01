@@ -5,6 +5,7 @@ use bdvr::config::Stamp;
 use bdvr::engine::{Patience, Queue};
 use bdvr::flow::{Flow, Land, Push};
 use bdvr::forest::Target;
+use bdvr::hours::Week;
 use bdvr::how::{self, How, Uncalled};
 use bdvr::kinds::{Answer, Kind, Rules};
 use bdvr::settings::{self, Checks, Layer, Origin, Value};
@@ -320,6 +321,15 @@ fn resume_takes_the_call_command_the_person_has_now() {
     assert_eq!(how.call_command.as_deref(), Some("/bin/mine"));
     how.revise(None, &[]);
     assert_eq!(how.call_command, None);
+}
+
+#[test]
+fn resume_takes_the_hours_the_person_has_now() {
+    let mut how = How::new(Layer::flags([]), Vec::new());
+    assert_eq!(how.hours, Week::ALWAYS);
+    let said = how.revise(None, &file(r#"{"queue":{"hours":"mon-fri 23-9"}}"#));
+    assert_eq!(how.hours, "mon-fri 23-9".parse().unwrap());
+    assert_eq!(said, ["настройка queue.hours: было —, стало mon-fri 23-9"]);
 }
 
 #[test]

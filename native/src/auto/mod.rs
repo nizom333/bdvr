@@ -1,14 +1,18 @@
 //! «Автоматика»: когда звать человека и что решать самой. Читается и пишется в фоне.
 mod aside;
 mod epic;
+mod log;
 mod own;
+mod suggest;
 mod when;
 pub(crate) mod words;
 mod write;
 
+use bdvr::advice::Advice;
 use bdvr::kinds::Rules;
 use bdvr::whatif::WhatIf;
 use bdvr_desk::auto::Seen;
+use bdvr_desk::decided::Log;
 use gpui::prelude::*;
 use gpui::{Context, Role, ScrollHandle, Task, Window, div, px};
 
@@ -17,6 +21,8 @@ use crate::settings::words as asks;
 use crate::state::Room;
 use crate::theme::{Theme, radius};
 
+/// Номер вкладки «Решила сама» в переключателе.
+const TAB_LOG: usize = 1;
 /// Ширина прогноза и с какой ширины комнаты он встаёт сбоку от таблицы (640 из макета и поля).
 const ASIDE: f32 = 328.;
 const BESIDE: f32 = 640. + ASIDE + 42.;
@@ -43,6 +49,13 @@ pub struct Auto {
     /// Ослабляющее, на которое ждём согласия.
     consent: Option<(String, Option<Rules>)>,
     form: Option<own::Form>,
+    /// Решения и отклонённые предложения; читаются, пока открыта их вкладка.
+    log: Option<Log>,
+    log_open: bool,
+    log_asked: u64,
+    /// Считается при смене правил и записи, а не на кадре.
+    advice: Vec<Advice>,
+    doing: log::Doing,
     /// Ширина середины окна.
     room: f32,
 }
@@ -69,6 +82,11 @@ impl Auto {
             told: Vec::new(),
             consent: None,
             form: None,
+            log: None,
+            log_open: false,
+            log_asked: 0,
+            advice: Vec::new(),
+            doing: Default::default(),
             room: 0.,
         };
         this.sync(cx);
@@ -88,6 +106,8 @@ impl Auto {
             // Всё виденное и спрошенное — о прежнем проекте. Начатые записи доходят до него сами.
             (self.seen, self.forecast, self.error, self.consent, self.form) = Default::default();
             (self.told, self.pending) = Default::default();
+            (self.log, self.advice, self.doing, self.log_open) = Default::default();
+            self.log_asked += 1;
             if let Some(writing) = self.writing.take() {
                 writing.detach();
             }
@@ -100,6 +120,13 @@ impl Auto {
             self.load(cx);
         }
         (self.here, self.writes) = (here, writes);
+        let log_open = here && self.shared.state.read(cx).auto_tab() == TAB_LOG;
+        if log_open && !self.log_open {
+            self.load_log(cx);
+        } else if !log_open && self.log_open {
+            self.doing.leave();
+        }
+        self.log_open = log_open;
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -130,11 +157,23 @@ impl Auto {
     fn recount(&mut self, cx: &mut Context<Self>) {
         let source = self.shared.state.read(cx).automation();
         let seen = self.seen.as_ref();
-        self.forecast = source.zip(seen).and_then(|(source, seen)| source.forecast(seen, &seen.rules, seen.always));
+        let both = source.as_ref().zip(seen);
+        self.forecast = both.and_then(|(source, seen)| source.forecast(seen, &seen.rules, seen.always));
+        let kept = self.log.as_ref().map(|log| log.kept.as_slice());
+        self.advice = both.zip(kept).map_or_else(Vec::new, |((source, seen), kept)| source.advice(seen, kept));
     }
 
     fn header(&self, c: Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let middle = Segmented::new("auto-tabs", &self.shared, 0).choice(words::TAB_WHEN, Some(Icon::Bell));
+        let state = self.shared.state.clone();
+        let middle = Segmented::new("auto-tabs", &self.shared, self.shared.state.read(cx).auto_tab())
+            .choice(words::TAB_WHEN, Some(Icon::Bell))
+            .choice(words::TAB_LOG, Some(Icon::Spec))
+            .on_pick(move |tab, _, cx| {
+                state.update(cx, |state, cx| {
+                    state.show_auto_tab(tab);
+                    cx.notify();
+                })
+            });
         crate::top::screen(&self.shared, c, words::TITLE.into(), words::SAID.into(), middle, cx)
     }
 
@@ -174,26 +213,33 @@ impl Auto {
     }
 }
 
+impl Auto {
+    fn when_tab(&mut self, c: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let body = div().flex().flex_col();
+        if self.seen.is_none() {
+            let placed = self.shared.state.read(cx).automation().is_some();
+            let missing = if placed { words::READING } else { words::NOTHING };
+            return body.when(self.error.is_none(), |b| b.child(div().text_color(c.dim).child(missing)));
+        }
+        let beside = self.room >= BESIDE;
+        let width = self.room - 28. - if beside { ASIDE + 14. } else { 0. };
+        let table = self.when(c, width, cx).flex_1().min_w_0();
+        let aside = self.aside(c).map(|a| if beside { a.w(px(ASIDE)).flex_none() } else { a.mt(px(16.)) });
+        let both = div().flex().items_start().gap(px(14.)).when(!beside, |d| d.flex_col().items_stretch());
+        body.child(both.child(table).children(aside))
+    }
+}
+
 impl Render for Auto {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
         let header = self.header(c, cx);
+        let log = self.shared.state.read(cx).auto_tab() == TAB_LOG;
         // Поля у содержимого, а не у области прокрутки: полоса ложится в поле.
         let body = div().flex().flex_col().px(px(14.)).pt(px(16.)).pb(px(12.)).child(self.notices(c, cx));
-        let body = match self.seen.is_some() {
-            false => {
-                let placed = self.shared.state.read(cx).automation().is_some();
-                let missing = if placed { words::READING } else { words::NOTHING };
-                body.when(self.error.is_none(), |b| b.child(div().text_color(c.dim).child(missing)))
-            }
-            true => {
-                let beside = self.room >= BESIDE;
-                let width = self.room - 28. - if beside { ASIDE + 14. } else { 0. };
-                let table = self.when(c, width, cx).flex_1().min_w_0();
-                let aside = self.aside(c).map(|a| if beside { a.w(px(ASIDE)).flex_none() } else { a.mt(px(16.)) });
-                let both = div().flex().items_start().gap(px(14.)).when(!beside, |d| d.flex_col().items_stretch());
-                body.child(both.child(table).children(aside))
-            }
+        let body = match log {
+            true => body.child(self.log_view(c, self.room - 28., cx)),
+            false => body.child(self.when_tab(c, cx)),
         };
         div()
             .size_full()
@@ -201,7 +247,7 @@ impl Render for Auto {
             .flex_col()
             .pt_3()
             .child(header.px(px(14.)))
-            .child(div().flex_1().min_h_0().child(self.scroll.area("auto", &c, body)))
+            .child(div().flex_1().min_h_0().child(self.scroll.area(if log { "auto-log" } else { "auto" }, &c, body)))
     }
 }
 

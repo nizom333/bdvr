@@ -4,6 +4,40 @@ use bdvr::kinds::{Answer, Kind};
 pub const TITLE: &str = "Автоматика";
 pub const SAID: &str = "когда звать вас и что решать самой";
 pub const TAB_WHEN: &str = "Когда звать";
+pub const TAB_LOG: &str = "Решила сама";
+pub const READING_LOG: &str = "Читаю записи очереди…";
+pub const LAST_NIGHT: &str = "Прошлой ночью решила без вас";
+pub const EMPTY: &str = "С прошлого вечера решать без вас было нечего. Здесь появится, что очередь сделала сама: \
+    влила, повторила проверку, отдала вопрос агенту, с причиной и возвратом.";
+pub const QUEUE: &str = "Очередь";
+pub const DONE: &str = "сделано";
+pub const ANSWER: &str = "Изменить ответ";
+pub const FLAKY: &str = "Завести задачу";
+pub const REPLY: &str = "Ответ агенту";
+pub const SEND: &str = "Отправить";
+pub const LEAVE: &str = "Оставить";
+pub const CAN_LET_GO: &str = "Эти задачи можно отпустить";
+pub const CALL_EARLIER: &str = "Звать раньше по таким задачам";
+pub const LET_GO: &str = "Пусть решает сама";
+pub const SHOW_PLAN: &str = "Показывать план";
+pub const HOLD_MERGE: &str = "Ждать перед слиянием";
+pub const AS_IS: &str = "Оставить как есть";
+
+pub fn revert(base: &str) -> String {
+    format!("Убрать из {base}")
+}
+
+pub fn ask_revert(what: &str, base: &str) -> String {
+    format!(
+        "Убрать «{what}» из {base}? В {base} уйдёт коммит отмены, задача откроется снова. \
+        Если ветка отправляется на сервер, коммит уйдёт и туда."
+    )
+}
+
+pub fn undo_advice(kind: &str, said: &str) -> String {
+    format!("{kind}: {}", said.to_lowercase())
+}
+
 pub const READING: &str = "Читаю правила проекта…";
 pub const NOTHING: &str = "Проект не выбран.";
 

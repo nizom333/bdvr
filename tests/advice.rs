@@ -189,3 +189,17 @@ fn an_own_kind_is_advised_by_its_sign() {
     assert_eq!(offered(&all), [("тексты", Turn::Loosen, NONE)]);
     assert_eq!(all[0].apply(&mine).own[0].rule, NONE);
 }
+
+#[test]
+fn an_advice_about_answers_alone_says_so() {
+    let rule = |answer| json!({"code": false, "check": false, "accept": false, "merge": false, "answer": answer});
+    let one: Advice = serde_json::from_value(json!({
+        "subject": {"name": "stops.simple", "sign": null},
+        "turn": "loosen", "from": rule("30"), "to": rule("now"), "count": 12, "of": 12,
+    }))
+    .unwrap();
+    assert_eq!(
+        words::advice(&one),
+        "«Простые»: подряд принято без правок задач: 12. Можно отпустить: не ждать ответа на вопросы."
+    );
+}

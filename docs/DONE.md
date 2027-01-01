@@ -806,3 +806,5 @@
       Проверено `tests/advice.rs`; экрана и команды ещё нет.
 - [x] Часы очереди (bdvr-auto.9, `src/hours.rs`, `src/engine.rs`, `src/app/queue.rs`, `desk/src/wake.rs`): вне `queue.hours` новых задач не берут, начатое доводят, срок сказан в ленте и `bdvr status`; с `queue.auto_start` готовое начинается само один раз за часы, зовёт программа в строке меню.
       Проверено `tests/hours.rs`, `engine`, `driver` и `cli` (два вызова разом начинают одну очередь); экрана расписания ещё нет, `queue.present` пока только хранится.
+- [x] Вкладка «Решила сама» в окне на GPUI (bdvr-auto.8, `native/src/auto/log.rs`, `suggest.rs`, `desk/src/decided.rs`, `src/undo.rs`): решения ночи с причиной и возвратом, предложения принять или отклонить.
+      Проверено `native/tests/auto.rs`, `tests/decided.rs`, `tests/advice.rs`, тестом в `desk/src/decided.rs` и `scripts/native-look.sh AutoLog`.

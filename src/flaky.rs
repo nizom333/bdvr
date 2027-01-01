@@ -3,9 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use anyhow::{Result, ensure};
 use jiff::Timestamp;
 
-use crate::board::Flaky;
+use crate::board::{Board, Flaky};
+use crate::tasks::Door;
+use crate::words;
 
 /// Сколько раз строка должна упасть, чтобы завести о ней задачу.
 pub const TIMES: usize = 3;
@@ -139,6 +142,22 @@ pub fn unfiled(all: &[Flaky], issue: &str, filed: impl Fn(&str) -> bool) -> Vec<
         new.push(Repeat { key: first.clone(), seen: all.iter().filter_map(line).collect() });
     }
     new
+}
+
+/// Заводит задачи о проверках, что мигнули у `issue`: записывает их там же, где очередь, и второй задачи не заведёт.
+/// Отдаёт номера и названия заведённых.
+pub fn file(board: &Board, tasks: &Door, issue: &str) -> Result<Vec<(String, String)>> {
+    let filed = |key: &str| board.note::<String>(&note(key)).ok().flatten().is_some();
+    let new = unfiled(&board.flaky()?, issue, filed);
+    ensure!(!new.is_empty(), "{issue}: нестабильных проверок без своей задачи нет");
+    let mut all = Vec::new();
+    for repeat in new {
+        let (title, text) = words::unstable_task(&repeat);
+        let id = tasks.found(None, &title, &text)?;
+        board.put(&note(&repeat.key), &id)?;
+        all.push((id, title));
+    }
+    Ok(all)
 }
 
 /// Последняя строка без имени («Error 1») ни о чём не говорит: такое падение узнают по всему выводу.

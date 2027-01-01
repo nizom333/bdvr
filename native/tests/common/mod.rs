@@ -269,6 +269,7 @@ fn root(screen: Screen, dark: bool, live: Option<Live>, memory: Option<PathBuf>,
     }
     if let Some(shot) = screen.auto {
         root.shared().state.clone().update(cx, |state, cx| {
+            state.show_auto_tab(shot.tab);
             state.automate_by(Arc::new(auto::Ready::new(shot)));
             state.go_to(Room::Auto);
             cx.notify();

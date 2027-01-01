@@ -455,6 +455,9 @@ enum Command {
         /// Очистить список
         #[arg(long)]
         clear: bool,
+        /// Завести отложенную задачу о проверке, что мигнула у этой задачи, не дожидаясь третьего раза
+        #[arg(long, value_name = "ЗАДАЧА", conflicts_with = "clear")]
+        task: Option<String>,
     },
     /// Показать, чего стоила каждая задача, и сводку по сложности, а с ID — на что ушли запросы её сессий
     Spend {
@@ -939,7 +942,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Status { json, sessions: true, .. } => commands::sessions(&root, &home, &main, &tasks()?, json)?,
         Command::Status { json, .. } => commands::status(&root, &home, main, json)?,
         Command::Log { issue } => commands::log(&root, &main, &tasks()?, issue)?,
-        Command::Flaky { clear } => commands::flaky(&root, &main, clear)?,
+        Command::Flaky { task: Some(issue), .. } => commands::file_flaky(&root, &main, &tasks()?, &issue)?,
+        Command::Flaky { clear, .. } => commands::flaky(&root, &main, clear)?,
         Command::Spend { issue, since, json } => {
             return commands::spend(&root, &home, main.clone(), &tasks()?, issue, since, json);
         }

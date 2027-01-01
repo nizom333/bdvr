@@ -18,6 +18,7 @@ use sha2::{Digest as _, Sha256};
 use crate::accept::{self, Check, Prints};
 use crate::board::Flaky;
 use crate::config::{self, Personal, Stamp};
+use crate::decided::Case;
 use crate::digest;
 use crate::environ;
 use crate::finish::{self, Accepted, Accepting, CHECK, CHECK_TAIL, Flaw, Outside, Proof};
@@ -751,8 +752,20 @@ impl Ending {
     /// Записывает, что общая ветка с вершиной `tip` дошла до основной. После остановки тот же конец спецификации идёт
     /// заново, а влито было один раз.
     fn record(&self, base: &str, range: Range, tip: &str, out: &dyn Outside) -> Result<()> {
+        let past = self.past();
+        // Слитого самим человеком очередь не начинала: в `going` его нет.
+        let ours = past.going.as_ref().is_some_and(|(_, to)| to == tip);
+        let agreed = self.seen() || past.shown.is_some() && !self.accept_changes;
+        if ours && !agreed && self.flow.land == Land::Auto {
+            let (into, base, to) = (self.work.into.clone(), base.to_owned(), tip.to_owned());
+            out.decided(Case::Landed { into, base, to, tasks: self.ids() });
+        }
         out.landed(base, range);
         self.remember(&Past { going: None, landed: Some(tip.to_owned()), ..self.past() })
+    }
+
+    fn ids(&self) -> Vec<String> {
+        self.tasks.iter().map(|t| t.id.clone()).collect()
     }
 
     /// Человек правил прямо в общей ветке и мог забыть закоммитить: влилось бы без его правок.
@@ -1271,6 +1284,11 @@ impl Ending {
             return Ok(None);
         }
         out.look(&places, (tips.into.clone(), tips.task.clone()));
+        if self.work.base.is_some() && self.accept_changes && self.flow.land == Land::Auto {
+            let places = places.iter().map(|p| format!("{} — {}", p.place, p.why)).collect();
+            let (into, to) = (self.work.into.clone(), tips.task.clone());
+            out.decided(Case::Risky { into, to, places, tasks: self.ids() });
+        }
         // Двух остановок подряд не нужно: готовое человек и так посмотрит целиком.
         if self.work.base.is_some() && !self.accept_changes && self.flow.land == Land::Auto {
             return Ok(Some(Whole::Read { places, code, range: (tips.into.clone(), tips.task.clone()) }));

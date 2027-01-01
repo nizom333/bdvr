@@ -7,6 +7,7 @@ use anyhow::{Result, anyhow, bail};
 use bdvr::board::{Delay, Demand, Reason};
 use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
+use bdvr::decided::{Case, Decided};
 use bdvr::dolt::Down;
 use bdvr::driver::{self, End, Memory, Options, Outcome, World};
 use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, State, Tried, WholeRun, Why, Words};
@@ -66,6 +67,7 @@ struct Fake {
     /// Другие аккаунты, где есть запас.
     spare: Vec<String>,
     phases: Vec<(String, Phase, Timestamp)>,
+    decided: Vec<Decided>,
     sleeps: Vec<(Timestamp, Timestamp)>,
     launches: usize,
     wakes: usize,
@@ -251,6 +253,7 @@ impl Fake {
             replanned: Vec::new(),
             spare: Vec::new(),
             phases: Vec::new(),
+            decided: Vec::new(),
             sleeps: Vec::new(),
             launches: 0,
             wakes: 0,
@@ -470,6 +473,9 @@ impl Memory for Fake {
 }
 
 impl World for Fake {
+    fn decided(&mut self, one: Decided) {
+        self.decided.push(one);
+    }
     fn report(&mut self, issue: &str) -> Option<Report> {
         self.reports.get(issue).cloned()
     }
@@ -1282,6 +1288,12 @@ fn a_question_nobody_answers_goes_back_to_its_agent_to_decide() {
     }
     assert_eq!(told(&w, "агент решит сам"), 1, "{:?}", w.said);
     assert_eq!(told(&w, "Человек не ответил за 30 минут: агент решает сам; он советовал: синий"), 1, "{:?}", w.said);
+    let [Decided { issue: Some(issue), case: Case::Answered { question, advised, waited, .. }, .. }] = &w.decided[..]
+    else {
+        panic!("{:?}", w.decided)
+    };
+    assert!(issue == "t-0" && question.starts_with("синий?") && *waited >= 1800, "{:?}", w.decided);
+    assert_eq!(advised.as_deref(), Some("синий"));
 }
 
 #[test]
@@ -1382,6 +1394,10 @@ fn a_stronger_model_takes_over_after_the_same_error_twice() {
     assert_eq!(w.retired, ["s0", "r0"], "прежняя закрыта до новой");
     assert_eq!(told(&w, "sonnet не справился, дальше opus: новая сессия r0 вместо s0"), 1, "{:?}", w.said);
     assert!(q.raised.is_empty(), "сделанной подъём не нужен");
+    let [Decided { case: Case::Stronger { level: Level::Hard, from, .. }, .. }] = &w.decided[..] else {
+        panic!("{:?}", w.decided)
+    };
+    assert_eq!(from, "s0");
 }
 
 #[test]
@@ -1430,6 +1446,22 @@ fn night_goes_on_after_the_limit_resets() {
     assert_eq!((out, q.done), (Outcome::Finished, vec!["t-0".to_owned(), "t-1".into()]));
     assert_eq!((w.launches, w.words), (2, vec![Words::Halted]));
     assert!(w.now > "2026-12-19T15:00:00Z".parse().unwrap());
+    assert!(matches!(w.decided[..], [Decided { issue: None, case: Case::AfterLimit { .. }, .. }]), "{:?}", w.decided);
+}
+
+#[test]
+fn a_start_by_the_clock_is_a_decision_and_a_word_of_the_person_is_not() {
+    for (word, decisions) in [(None, 1), (Some(Demand::Begin { at: None, parallel: 1 }), 0)] {
+        let mut w = Fake::new(&[Plan::Closes]);
+        w.demands = word.into_iter().map(|word| (600, word)).collect();
+        let mut queue = Queue::new(Target::Project, w.now);
+        queue.begin = Some(w.now + SignedDuration::from_hours(1));
+        let mut engine = Engine::new(queue);
+        assert_eq!(driver::run(&mut engine, &mut w, OPT).unwrap(), Outcome::Finished, "{:?}", w.said);
+        let by_clock = |one: &&Decided| matches!(one.case, Case::ByClock { .. });
+        assert_eq!(w.decided.iter().filter(by_clock).count(), decisions, "{:?}", w.decided);
+        assert_eq!(engine.queue().begin, None);
+    }
 }
 
 #[test]

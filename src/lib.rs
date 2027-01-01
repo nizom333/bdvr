@@ -19,6 +19,7 @@ pub mod clean;
 pub mod clip;
 pub mod compose;
 pub mod config;
+pub mod decided;
 pub mod digest;
 pub mod dock;
 pub mod dolt;

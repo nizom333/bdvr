@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::accept::{self, Answer, Check, Prints};
 use crate::board::Flaky;
 use crate::config::{Personal, Stamp};
+use crate::decided::Case;
 use crate::dotdir;
 use crate::ending::SCRIPT;
 use crate::environ;
@@ -369,6 +370,8 @@ pub trait Outside {
     fn ranges(&self) -> Vec<Range>;
     /// Работа целиком влита в основную ветку `base`. Прошла ли она там полный прогон, говорит `fit`: влить мог и сервер.
     fn landed(&self, _base: &str, _range: Range) {}
+    /// Это очередь решила без человека.
+    fn decided(&self, _case: Case) {}
     /// Этот коммит прошёл полный прогон.
     fn fit(&self, _commit: &str) {}
     /// Эти изменения задачи очередь приняла без человека: их посмотрит ревью всей работы. `at` —
@@ -630,12 +633,13 @@ impl Finish {
             if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
                 return Err(Flaw::Moved { files });
             }
-            self.hold_tips(Before::Merge, work, &tips, out)?;
+            let agreed = self.hold_tips(Before::Merge, work, &tips, out)?;
             // До слияния: после обрыва сразу за ним этих строк было бы уже не узнать.
             let fresh: Vec<String> = accepted.into_iter().filter(|line| !told.contains(line)).collect();
             if !fresh.is_empty() {
                 out.accepted(&fresh, &format!("{}..{}", tips.into, tips.task))?;
                 fresh.iter().for_each(|line| out.say(&words::accepted_change(line)));
+                out.decided(Case::Accepted { into: work.into.clone(), lines: fresh.clone() });
                 told.extend(fresh);
             }
             if !overlap.is_empty() {
@@ -663,6 +667,12 @@ impl Finish {
                 }
                 self.sum_up(&sum);
                 if let Some(landed) = landed {
+                    // Своей работы после обрыва уже не видно, и остановки не было: о согласии говорит прежняя отметка.
+                    let agreed = agreed || !moves && self.agreed.iter().any(|a| Before::Merge.agreed(a).is_some());
+                    // Раньше `forwarded`, как и отчёт.
+                    if !agreed && self.by_person.is_none() {
+                        out.decided(Case::Merged { into: work.into.clone(), to: landed.1.clone() });
+                    }
                     out.forwarded(landed);
                 }
                 if moves {
@@ -681,16 +691,16 @@ impl Finish {
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
     }
 
-    fn hold_tips(&self, before: Before, work: &Work, tips: &Tips, out: &dyn Outside) -> Result<(), Flaw> {
+    fn hold_tips(&self, before: Before, work: &Work, tips: &Tips, out: &dyn Outside) -> Result<bool, Flaw> {
         // Ничего своего у задачи нет, или оно влито до обрыва: смотреть нечего.
         if tips.task == tips.into {
-            return Ok(());
+            return Ok(false);
         }
         self.hold(before, &tips.task, &|seen| work.only_caught_up(seen, tips), &|| work.shape(tips), out)
     }
 
     /// Встаёт перед шагом, если этого просит режим или вид задачи и согласия на эту работу нет. `same` — та же
-    /// ли работа, что в коммите, на который согласились: его номер меняют и чужие коммиты.
+    /// ли работа, что в коммите, на который согласились: его номер меняют и чужие коммиты. `true` — человек согласился.
     fn hold(
         &self,
         before: Before,
@@ -698,14 +708,14 @@ impl Finish {
         same: &dyn Fn(&str) -> Result<bool>,
         touched: &dyn Fn() -> Result<Touched>,
         out: &dyn Outside,
-    ) -> Result<(), Flaw> {
+    ) -> Result<bool, Flaw> {
         if !out.stops(&self.issue, before, touched)? {
-            return Ok(());
+            return Ok(false);
         }
         let commits = self.agreed.iter().filter_map(|a| before.agreed(a));
         for seen in commits.filter(|seen| seen.len() == mark.len()) {
             if seen == mark || same(seen)? {
-                return Ok(());
+                return Ok(true);
             }
         }
         if before == Before::Accept {

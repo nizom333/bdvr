@@ -28,6 +28,7 @@ use bdvr::brief;
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::clean::{self, Clean, Kind};
 use bdvr::config::{self, Personal, Stamp};
+use bdvr::decided::{self, Case, Decided};
 use bdvr::digest;
 use bdvr::driver::{self, End, Memory, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
@@ -720,6 +721,8 @@ pub(crate) struct Hands {
     pub(crate) epic: String,
     /// Общая ветка; пусто — её нет.
     pub(crate) into: String,
+    /// Влить велел сам человек: сдал свою работу или принял чужую как есть.
+    pub(crate) told: bool,
 }
 
 impl Hands {
@@ -880,9 +883,20 @@ impl Outside for Hands {
     fn flaky(&self, tail: &str) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         let one = Flaky { at: Timestamp::now(), issue: self.name.clone(), tail: tail.to_owned() };
+        let line = flaky::failures(tail).into_iter().next().unwrap_or_default();
+        let case = Case::Repeated { fell: one.at, line };
         if let Err(e) = board.add_flaky(&one).and_then(|()| self.unstable(&board)) {
             self.say(&format!("нестабильная проверка не записана: {e:#}"));
         }
+        self.keep(&board, case);
+    }
+
+    fn decided(&self, case: Case) {
+        if self.told && matches!(case, Case::Merged { .. }) {
+            return;
+        }
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        self.keep(&board, case);
     }
 
     fn flakes(&self) -> Vec<Flaky> {
@@ -951,8 +965,9 @@ impl Outside for Hands {
 
     fn landed(&self, base: &str, range: Range) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
-        let one = digest::Landed { at: Timestamp::now(), name: self.name.clone(), base: base.to_owned(), range };
-        if let Err(e) = digest::landed(&board, one) {
+        let at = Timestamp::now();
+        let one = digest::Landed { at, name: self.name.clone(), base: base.to_owned(), range };
+        if let Err(e) = digest::landed(&board, one).and_then(|()| decided::landed(&board, &self.into, base, at)) {
             self.say(&format!("слияние не записано для сводки: {e:#}"));
         }
     }
@@ -1008,6 +1023,14 @@ impl Outside for Hands {
 }
 
 impl Hands {
+    fn keep(&self, board: &Board, case: Case) {
+        let one = Decided { at: Timestamp::now(), issue: Some(self.name.clone()), case };
+        // Без записи человек узнает об этом только из ленты: работу это не держит.
+        if let Err(e) = decided::add(board, one) {
+            self.say(&words::not_kept(&format!("{e:#}")));
+        }
+    }
+
     /// Настройки git, на которые согласился человек.
     fn prints(&self) -> Result<Option<Prints>> {
         self.board.lock().unwrap_or_else(PoisonError::into_inner).note(GIT)
@@ -1363,6 +1386,7 @@ impl Real {
             board: Arc::clone(&self.proofs),
             epic: ending.name.clone(),
             into: ending.work.into.clone(),
+            told: false,
         };
         thread::spawn(move || {
             let run = panic::catch_unwind(AssertUnwindSafe(|| ending.run(&hands)));
@@ -2119,7 +2143,7 @@ impl Real {
         })
     }
 
-    fn hands(&self, is: &Issue) -> Hands {
+    fn hands(&self, is: &Issue, told: bool) -> Hands {
         Hands {
             claude: self.claude.clone(),
             tasks: self.tasks.clone(),
@@ -2129,6 +2153,7 @@ impl Real {
             board: Arc::clone(&self.proofs),
             epic: if is.parent.is_empty() { &is.id } else { &is.parent }.clone(),
             into: self.work.as_ref().map(|w| w.into.clone()).unwrap_or_default(),
+            told,
         }
     }
 
@@ -2394,7 +2419,7 @@ impl World for Real {
         self.end_trial(None);
         let stop = Arc::new(AtomicBool::new(false));
         let (turn, news, hands, halt) =
-            (Arc::clone(&self.turn), self.news.0.clone(), self.hands(is), Arc::clone(&stop));
+            (Arc::clone(&self.turn), self.news.0.clone(), self.hands(is, false), Arc::clone(&stop));
         let (finish, issue) = (self.finish(is, Vec::new(), Arc::default()), is.id.clone());
         let path = config::person(&self.claude.home);
         let thread = thread::spawn(move || {
@@ -2450,8 +2475,9 @@ impl World for Real {
                 return;
             }
         };
+        let told = mine || self.board.queue().ok().flatten().is_some_and(|q| q.handed.contains(&is.id));
         finish.by_person = mine.then(|| is.title.clone());
-        let (turn, news, hands) = (Arc::clone(&self.turn), self.news.0.clone(), self.hands(is));
+        let (turn, news, hands) = (Arc::clone(&self.turn), self.news.0.clone(), self.hands(is, told));
         let path = config::person(&self.claude.home);
         thread::spawn(move || {
             // Поток другой проверки мог упасть: её беда — не наша.
@@ -2866,6 +2892,14 @@ impl World for Real {
         });
         if let Err(e) = kept {
             eprintln!("{e:#}");
+        }
+    }
+
+    fn decided(&mut self, one: Decided) {
+        // Через ту же связь, что и проверки: две связи разом потеряли бы одну из записей.
+        let kept = decided::add(&self.proofs.lock().unwrap_or_else(PoisonError::into_inner), one);
+        if let Err(e) = kept {
+            self.say(None, &words::not_kept(&format!("{e:#}")));
         }
     }
 

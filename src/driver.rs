@@ -9,6 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::board::{Delay, Demand, Reason};
 use crate::claude::{Agent, Unlisted};
+use crate::decided::{self, Case, Decided};
 use crate::dolt::Down;
 use crate::engine::{
     AFTER_SLEEP, Cost, Decision, Engine, Job, LAUNCH_GRACE, Parked, Patience, Pause, Queue, Raise, Saved, Session,
@@ -233,6 +234,8 @@ pub trait World: Memory {
     fn phase(&mut self, _issue: &str, _at: Timestamp, _phase: Phase) {}
     /// Компьютер проспал это время.
     fn slept(&mut self, _from: Timestamp, _to: Timestamp) {}
+    /// Очередь решила это без человека.
+    fn decided(&mut self, _one: Decided) {}
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1043,6 +1046,9 @@ impl Eyes {
                     return Ok(None);
                 }
                 world.say(Some(issue), &words::decides_itself(waited, advised));
+                let (question, advised) = (question.clone(), advised.map(str::to_owned));
+                let case = Case::Answered { question, advised, asked: *asked, waited: waited.as_secs() };
+                world.decided(Decided { at: world.now(), issue: Some(issue.to_owned()), case });
                 return Ok(Some(true));
             }
         }
@@ -1067,6 +1073,8 @@ impl Eyes {
             [view.spent, view.spent_today] = spent.unwrap_or_default();
             let strained = engine.strained(&view);
             let decision = engine.step(&view);
+            // Раньше очереди: упавшая между ними решит то же снова, а второй записи не будет.
+            decided::between(&before, engine.queue(), view.now).into_iter().for_each(|one| world.decided(one));
             // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
             self.record(engine, world, &before)?;
             self.tell_clashes(world, engine.queue(), engine.clashes(&view), &mut delays);

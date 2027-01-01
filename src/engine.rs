@@ -2293,10 +2293,12 @@ impl Engine {
 
     /// Берёт следующую задачу, если есть место.
     fn take(&mut self, set: &Set, v: &View) -> Decision {
-        let q = &self.queue;
-        if q.begin.is_some_and(|at| v.now < at) {
+        if self.queue.begin.is_some_and(|at| v.now < at) {
             return self.settled();
         }
+        // Время пришло: по снятому сроку видно, что очередь начала сама.
+        self.queue.begin = None;
+        let q = &self.queue;
         if self.begun(v) && q.jobs.is_empty() && !q.parked.iter().any(|p| p.why.waits()) {
             return self.stop_at(Pause::NothingReady);
         }

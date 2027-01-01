@@ -27,11 +27,13 @@ use bdvr::claude::{self, Claude, Question, Reply};
 use bdvr::clean::{Clean, Kept, Kind, Overview};
 use bdvr::compose;
 use bdvr::config;
+use bdvr::decided;
 use bdvr::digest;
 use bdvr::driver;
 use bdvr::engine::{Engine, Parked, Queue, Why};
 use bdvr::environ;
 use bdvr::finish;
+use bdvr::flaky;
 use bdvr::flow::{Flow, Push};
 use bdvr::forest::{self, Forest, Hold, Target};
 use bdvr::found;
@@ -1565,6 +1567,22 @@ pub(crate) fn log(root: &Path, project: &Path, tasks: &Door, issue: Option<Strin
     Ok(())
 }
 
+/// Заводит задачи о проверках, что мигнули у `issue`: записывает их там же, где очередь, и второй задачи она не заведёт.
+pub(crate) fn file_flaky(root: &Path, project: &Path, tasks: &Door, issue: &str) -> Result<()> {
+    let board = Board::open(root, project)?;
+    let filed = |key: &str| board.note::<String>(&flaky::note(key)).ok().flatten().is_some();
+    let new = flaky::unfiled(&board.flaky()?, issue, filed);
+    ensure!(!new.is_empty(), "{issue}: нестабильных проверок без своей задачи нет");
+    for repeat in new {
+        let (title, text) = words::unstable_task(&repeat);
+        let id = tasks.found(None, &title, &text)?;
+        board.put(&flaky::note(&repeat.key), &id)?;
+        println!("отложена в {id}: {}", plain(&title));
+    }
+
+    Ok(())
+}
+
 pub(crate) fn flaky(root: &Path, project: &Path, clear: bool) -> Result<()> {
     let board = Board::open(root, project)?;
     if clear {
@@ -1643,6 +1661,7 @@ pub(crate) fn digest(root: &Path, project: &Path, since: Option<String>, json: b
     let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None, build: vec![] };
     // Отправленного человеком на доске нет. Не вышло посмотреть — лучше напомнить лишний раз.
     all.held.retain(|held| remote::waits(&work, &held.server, &held.branch).unwrap_or(true));
+    decided::possible(&board, &work, &mut all.decided)?;
     println!("{}", if json { all.json()? } else { words::digest(&all) });
 
     Ok(())

@@ -237,3 +237,9 @@ Shift+Enter как перевод строки и мышь работают, п�
 | `spent` | `tokens` всего, из них `review` и `rating` (оценка), `micros` — миллионные доли доллара по прайсу API, `tasks[]`: `issue`, `title`, `tokens`, `micros` |
 | `read[]` | что прочесть: `issue`, `title`, `why`, `files[]`, `command` — показывает изменения, запускать в папке проекта |
 | `accepted[]` | принятое без вас (`queue.accept_changes`): `issue`, `title`, `line` |
+| `decided[]` | что очередь решила сама: `at`, `issue` (`null` — вся очередь), `title`, `case`, `what`, `why`, `back[]` — чем вернуть |
+
+`case` — одно из `repeated`, `after_limit`, `merged`, `landed`, `stronger`, `answered`, `accepted`, `risky`, `by_clock`; что они значат — в [главе об очереди](queue.md#что-очередь-решила-сама).
+В `back[]` у каждого возврата `what` (`revert`, `answer` или `flaky`), `issue`, `base` (ветка отката, иначе `null`) и `command`; у спецификации откатов несколько, по одному на задачу, выполнять по порядку.
+Сделанного или уже невозможного возврата в `back[]` нет: откат сводка пробует собрать в git, не двигая веток.
+Пройдёт ли после отката проверка проекта, заранее не известно: об этом скажет сам `bdvr revert`.

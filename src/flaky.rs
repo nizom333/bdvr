@@ -117,6 +117,30 @@ pub fn repeated(all: &[Flaky], since: impl Fn(&str) -> Option<Timestamp>) -> Opt
     best
 }
 
+/// По каким строкам узнают это падение.
+pub fn keys(tail: &str) -> Vec<String> {
+    failures(tail).iter().map(|line| key(tail, line)).collect()
+}
+
+/// Падения `issue`, о которых задачи ещё нет: человек просит завести её, не дожидаясь третьего раза.
+pub fn unfiled(all: &[Flaky], issue: &str, filed: impl Fn(&str) -> bool) -> Vec<Repeat> {
+    let mut new: Vec<Repeat> = Vec::new();
+    for one in all.iter().filter(|f| f.issue == issue) {
+        let keys = keys(&one.tail);
+        let Some(first) =
+            keys.first().filter(|_| !keys.iter().any(|key| filed(key) || new.iter().any(|r| r.key == *key)))
+        else {
+            continue;
+        };
+        let line = |f: &Flaky| {
+            let lines = failures(&f.tail).into_iter();
+            lines.zip(self::keys(&f.tail)).find(|(_, key)| key == first).map(|(line, _)| (f.at, f.issue.clone(), line))
+        };
+        new.push(Repeat { key: first.clone(), seen: all.iter().filter_map(line).collect() });
+    }
+    new
+}
+
 /// Последняя строка без имени («Error 1») ни о чём не говорит: такое падение узнают по всему выводу.
 fn key(tail: &str, line: &str) -> String {
     undated(if names_failure(line) { line } else { tail })

@@ -153,10 +153,20 @@ fn sentence_breaks(line: &str) -> bool {
             '(' if !code => depth += 1,
             ')' if !code => depth -= 1,
             '.' | '!' | '?' | '…' if !code && depth == 0 && chars.get(i + 1) == Some(&' ') => {
-                let word: String = chars[..=i].iter().rev().take_while(|c| !c.is_whitespace()).collect::<Vec<_>>().into_iter().rev().collect();
+                let word: String = chars[..=i]
+                    .iter()
+                    .rev()
+                    .take_while(|c| !c.is_whitespace())
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
                 let next = chars.get(i + 2).copied().unwrap_or(' ');
                 let number = word.trim_end_matches('.').chars().all(|c| c.is_ascii_digit());
-                if (next.is_uppercase() || next == '«' || next == '`') && !number && !ABBREVIATIONS.contains(&word.as_str()) {
+                if (next.is_uppercase() || next == '«' || next == '`')
+                    && !number
+                    && !ABBREVIATIONS.contains(&word.as_str())
+                {
                     return true;
                 }
             }

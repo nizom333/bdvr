@@ -1,5 +1,6 @@
 //! Слишком большая задача — на части по порядку критериев, без модели. Обратное `bdvr merge`: план —
-//! без bd и без диска, `apply` пишет план. Делит только команда человека.
+//! без bd и без диска, `apply` пишет план, `undo` возвращает недоделанное. Делят команда человека и очередь
+//! с `queue.split`.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -201,4 +202,49 @@ fn write(tasks: &Door, checks: &Path, tree: &Path, plan: &Plan) -> Result<Vec<St
     let first = plan.parts.first().context("нет частей")?;
     tasks.trim(keep, &first.description, &first.acceptance, plan.hold, &plan.mark)?;
     Ok(ids)
+}
+
+/// Части законченного деления по порядку. Метка с исходной снимается вместе с её лишними критериями, поэтому
+/// одно отсутствие метки ничего не значит: деление могло и не начаться.
+pub fn finished(forest: &Forest, id: &str) -> Option<Vec<String>> {
+    let x = forest.get(id).filter(|x| !x.splitting() && rate::oversized(x).is_none())?;
+    let own = format!("{PART_PREFIX}{id}:");
+    let number = |l: &String| l.strip_prefix(&own)?.rsplit(':').next()?.parse::<usize>().ok();
+    let mut parts: Vec<(usize, &str)> =
+        forest.issues().filter_map(|p| Some((p.labels.iter().find_map(number)?, p.id.as_str()))).collect();
+    parts.sort_unstable();
+    let ids: Vec<String> =
+        [x.id.as_str()].into_iter().chain(parts.iter().map(|(_, id)| *id)).map(str::to_owned).collect();
+    (ids.len() > 1).then_some(ids)
+}
+
+/// Собирает недоделанное деление обратно: ждавшие снова ждут исходную, проверки у неё, заведённые части
+/// закрыты как её дубли. Критерии исходная отдаёт последней командой `apply`, поэтому они ещё целы. Метка
+/// деления снимается последней: оборванный возврат можно повторить. Без неё возвращать нечего.
+pub fn undo(tasks: &Door, checks: &Path, tree: &Path, forest: &Forest, id: &str) -> Result<()> {
+    let x = forest.get(id).ok_or_else(|| anyhow::anyhow!("нет задачи {id}"))?;
+    let Some(mark) = x.labels.iter().find(|l| l.starts_with(SPLITTING_PREFIX)) else { return Ok(()) };
+    let own = format!("{PART_PREFIX}{id}:{}:", mark.trim_start_matches(SPLITTING_PREFIX));
+    let label = |p: &Issue| p.labels.iter().find(|l| l.starts_with(&own)).cloned();
+    let parts: Vec<(&Issue, String)> = forest.issues().filter_map(|p| Some((p, label(p)?))).collect();
+    let part = |id: &str| parts.iter().any(|(p, _)| p.id == id);
+    for waiter in forest.issues().filter(|w| !w.closed() && !part(&w.id)) {
+        let on: Vec<&str> = waiter.blockers().filter(|b| part(b)).collect();
+        if !on.is_empty() && !waiter.blockers().any(|b| b == id) {
+            tasks.block(&waiter.id, id)?;
+        }
+        for part in on {
+            tasks.unblock(&waiter.id, part)?;
+        }
+    }
+    for (part, label) in &parts {
+        accept::transfer(checks, tree, &part.id, id)?;
+        accept::remove(checks, tree, &part.id, None)?;
+        if !part.closed() {
+            tasks.duplicate(&part.id, id)?;
+        }
+        // По ней новое деление приняло бы закрытую часть за готовую, и её критерии пропали бы.
+        tasks.unlabel(&part.id, label)?;
+    }
+    tasks.unhide(id, std::slice::from_ref(mark))
 }

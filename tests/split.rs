@@ -2,9 +2,12 @@
 
 use std::collections::HashSet;
 
+use bdvr::accept;
 use bdvr::forest::{Forest, Hold};
 use bdvr::merge;
-use bdvr::split::{Plan, plan};
+use bdvr::split::{self, Plan, plan};
+use bdvr::store::{Id, New, Store};
+use bdvr::tasks::{Door, Kind};
 use serde_json::{Value, json};
 
 const WHERE: &str = "## Where to look\n- `src/a.rs`\n";
@@ -136,4 +139,57 @@ fn a_broken_split_is_finished_without_a_second_copy_of_a_part() {
 
     original["description"] = big(14)["description"].clone();
     assert!(split(vec![original]).unwrap_err().contains("изменены"));
+}
+
+/// Возврат недоделанного: критерии, проверки и ждущие снова у исходной, и её можно поделить опять.
+#[test]
+fn a_broken_split_is_put_back_together() {
+    let root = tempfile::tempdir().unwrap();
+    let (home, project) = (root.path().join("home"), root.path().join("project"));
+    std::fs::create_dir(&project).unwrap();
+    let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status();
+    assert!(git.unwrap().success());
+    let store = Store::create(&home.join(".config/bdvr"), &project, "shop", "Анна").unwrap();
+    let text = lines(1, 13);
+    let labels = ["group:rel".to_owned()];
+    let new = |id, links| New {
+        id: Id::Named(id),
+        title: "Оплата",
+        description: &text,
+        labels: &labels,
+        links,
+        ..New::default()
+    };
+    store.add(&new("a", &[])).unwrap();
+    store.add(&new("b", &[("blocks", "shop-a")])).unwrap();
+    let (door, checks) = (Door::named(Kind::Own, &home, &project), root.path().join("accept"));
+    let (script, limit) = ("test -e paid.txt\n", std::time::Duration::from_secs(60));
+    accept::add(&checks, &project, "shop-a", Some("paid"), "оплата", script, &project, limit).unwrap();
+    let forest = || Forest::new(door.list().unwrap());
+    let fresh = || plan(&forest(), "shop-a", &HashSet::new()).unwrap();
+    let held = |id: &str| accept::list(&checks, &project, id).unwrap().len();
+
+    // Части заведены, `shop-b` уже ждёт последнюю, а на несуществующей всё встаёт.
+    let mut broken = fresh();
+    broken.waiters.push("shop-zzz".into());
+    assert!(split::apply(&door, &checks, &project, &broken).is_err());
+    let last = fresh().parts[2].id.clone().unwrap();
+    assert!(forest().get("shop-b").unwrap().blockers().eq([last.as_str()]));
+    // Проверки тоже успели уйти.
+    accept::transfer(&checks, &project, "shop-a", &last).unwrap();
+    accept::remove(&checks, &project, "shop-a", None).unwrap();
+    assert_eq!(split::finished(&forest(), "shop-a"), None);
+
+    split::undo(&door, &checks, &project, &forest(), "shop-a").unwrap();
+    let now = forest();
+    let a = now.get("shop-a").unwrap();
+    assert_eq!((a.status, &a.labels[..], &a.description), (bdvr::model::Status::Open, &labels[..], &text));
+    assert!(now.get("shop-b").unwrap().blockers().eq(["shop-a"]));
+    assert_eq!((held("shop-a"), held(&last)), (1, 0));
+    assert!(now.issues().filter(|p| !["shop-a", "shop-b"].contains(&p.id.as_str())).all(|p| p.closed()));
+    // Повтор ничего не портит, а новое деление заводит новые части.
+    split::undo(&door, &checks, &project, &now, "shop-a").unwrap();
+    let ids = split::apply(&door, &checks, &project, &fresh()).unwrap();
+    assert!(ids.len() == 3 && !ids.contains(&last), "{ids:?}");
+    assert_eq!(split::finished(&forest(), "shop-a"), Some(ids));
 }

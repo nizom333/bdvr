@@ -141,7 +141,7 @@ pub enum Demand {
         /// `queue.week_limit`, если настройку поменяли.
         #[serde(default)]
         week_limit: Option<u32>,
-        /// `queue.launches`, `queue.fixes` и `queue.silence`.
+        /// Все настройки из [`Patience`].
         #[serde(default)]
         patience: Option<Patience>,
         /// `queue.hours`; записала прежняя версия или очередь без настроек — `None`.

@@ -808,3 +808,5 @@
       Проверено `tests/hours.rs`, `engine`, `driver` и `cli` (два вызова разом начинают одну очередь); экрана расписания ещё нет, `queue.present` пока только хранится.
 - [x] Вкладка «Решила сама» в окне на GPUI (bdvr-auto.8, `native/src/auto/log.rs`, `suggest.rs`, `desk/src/decided.rs`, `src/undo.rs`): решения ночи с причиной и возвратом, предложения принять или отклонить.
       Проверено `native/tests/auto.rs`, `tests/decided.rs`, `tests/advice.rs`, тестом в `desk/src/decided.rs` и `scripts/native-look.sh AutoLog`.
+- [x] Пределы починок и деление больших задач (bdvr-auto.12, `src/settings.rs`, `src/ending.rs`, `src/driver.rs`, `src/split.rs`, `src/app/queue.rs`): `queue.whole_fixes` и `queue.remerges` вместо чисел в коде, 0 — сразу зовёт человека; с `queue.split` большую задачу очередь делит до начала, а не вышло — ведёт целой.
+      Проверено `tests/settings.rs`, `how`, `finish`, `driver`, `split` и `cli` (отказ `bd` на каждом шаге деления).

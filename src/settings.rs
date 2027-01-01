@@ -557,6 +557,27 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "queue.whole_fixes",
+        section: Section::Queue,
+        kind: Kind::Int { min: 0, max: 10 },
+        default: Value::Int(engine::MAX_WHOLE_FIXES),
+        only_stronger: true,
+    },
+    Entry {
+        key: "queue.remerges",
+        section: Section::Queue,
+        kind: Kind::Int { min: 0, max: 10 },
+        default: Value::Int(engine::MAX_REMERGES),
+        only_stronger: true,
+    },
+    Entry {
+        key: "queue.split",
+        section: Section::Queue,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: true,
+    },
+    Entry {
         key: "queue.log_days",
         section: Section::Queue,
         kind: Kind::Int { min: 1, max: u32::MAX },
@@ -1288,12 +1309,15 @@ impl Entry {
             (_, Value::Bool(b)) => {
                 let off = matches!(
                     self.key,
-                    "queue.accept_changes" | "queue.land_groups" | "queue.stronger" | hours::AUTO_START
+                    "queue.accept_changes" | "queue.land_groups" | "queue.stronger" | "queue.split" | hours::AUTO_START
                 ) || self.section == Section::Clean;
                 Some((*b != off).into())
             }
             (Kind::Percent, Value::Int(n)) => usize::try_from(*n).ok().map(|n| usize::MAX - n),
-            (_, Value::Int(n)) if self.key == "queue.cap_tokens_bug" => {
+            // Меньше починок без человека — строже.
+            (_, Value::Int(n))
+                if matches!(self.key, "queue.cap_tokens_bug" | "queue.whole_fixes" | "queue.remerges") =>
+            {
                 usize::try_from(*n).ok().map(|n| usize::MAX - n)
             }
             (_, Value::Int(n)) => usize::try_from(*n).ok(),

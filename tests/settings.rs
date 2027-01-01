@@ -19,7 +19,7 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet call_command launches fixes stronger silence log_days account hours auto_start present";
+    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet call_command launches fixes stronger silence whole_fixes remerges split log_days account hours auto_start present";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
@@ -84,6 +84,8 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         ("queue.launches", 3),
         ("queue.fixes", 3),
         ("queue.silence", 60),
+        ("queue.whole_fixes", 2),
+        ("queue.remerges", 2),
         ("checks.task_minutes", 20),
         ("checks.final_minutes", 120),
         ("checks.accept_minutes", 5),
@@ -92,6 +94,9 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     }
     assert!(parse("queue.launches", "0").is_err() && parse("queue.launches", "11").is_err());
     assert!(parse("queue.fixes", "0").is_ok() && parse("queue.fixes", "11").is_err());
+    for key in ["queue.whole_fixes", "queue.remerges"] {
+        assert!(parse(key, "0").is_ok() && parse(key, "10").is_ok() && parse(key, "11").is_err(), "{key}");
+    }
     assert!(parse("queue.silence", "9").is_err() && parse("queue.silence", "10").is_ok());
     assert!(parse("checks.task_minutes", "0").is_err() && parse("checks.accept_minutes", "0").is_err());
     assert!(parse("checks.final_minutes", "0").is_err() && parse("checks.final_minutes", "600").is_ok());
@@ -102,13 +107,31 @@ fn an_untouched_setting_keeps_todays_behaviour() {
 }
 
 #[test]
-fn a_project_file_can_only_turn_the_stronger_model_off() {
-    let set = |origin, on: bool| layer(origin, &format!(r#"{{"queue":{{"stronger":{on}}}}}"#));
-    assert_eq!(value("queue.stronger", &[]), (Value::Bool(false), Origin::Default));
-    let off = [set(Origin::Project, false), set(Origin::Person, true)];
-    assert_eq!(value("queue.stronger", &off), (Value::Bool(false), Origin::Project));
-    let on = [set(Origin::Project, true), set(Origin::Person, false)];
-    assert_eq!(value("queue.stronger", &on), (Value::Bool(false), Origin::Person));
+fn a_project_file_can_only_turn_the_stronger_model_and_splitting_off() {
+    for key in ["queue.stronger", "queue.split"] {
+        let name = key.strip_prefix("queue.").unwrap();
+        let set = |origin, on: bool| layer(origin, &format!(r#"{{"queue":{{"{name}":{on}}}}}"#));
+        assert_eq!(value(key, &[]), (Value::Bool(false), Origin::Default));
+        let off = [set(Origin::Project, false), set(Origin::Person, true)];
+        assert_eq!(value(key, &off), (Value::Bool(false), Origin::Project));
+        let on = [set(Origin::Project, true), set(Origin::Person, false)];
+        assert_eq!(value(key, &on), (Value::Bool(false), Origin::Person));
+        assert_eq!(value(key, &[set(Origin::Project, true)]), (Value::Bool(false), Origin::Default));
+    }
+}
+
+/// Больше починок без человека — слабее: поднять их вправе только он.
+#[test]
+fn a_project_file_can_only_lower_the_repairs_of_the_whole() {
+    for key in ["queue.whole_fixes", "queue.remerges"] {
+        let name = key.strip_prefix("queue.").unwrap();
+        let set = |origin, n: u32| layer(origin, &format!(r#"{{"queue":{{"{name}":{n}}}}}"#));
+        let (project, person) = (Origin::Project, Origin::Person);
+        assert_eq!(value(key, &[set(project, 5)]), (Value::Int(2), Origin::Default), "{key}");
+        assert_eq!(value(key, &[set(project, 0)]), (Value::Int(0), Origin::Project), "{key}");
+        assert_eq!(value(key, &[set(project, 5), set(person, 4)]), (Value::Int(4), Origin::Person), "{key}");
+        assert_eq!(value(key, &[set(project, 1), set(person, 4)]), (Value::Int(1), Origin::Project), "{key}");
+    }
 }
 
 #[test]

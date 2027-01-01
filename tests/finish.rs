@@ -1390,6 +1390,31 @@ fn acceptance_tells_a_missing_behaviour_from_a_broken_check() {
     assert_eq!(p.finish(), Ok(()));
 }
 
+/// Чужие коммиты в основной ветке: за каждым прогоном — новый. Повторов столько, сколько велено.
+#[test]
+fn a_base_moved_again_and_again_is_followed_as_many_times_as_set() {
+    for (remerges, runs) in [(0, 1), (2, 3), (3, 4)] {
+        let p = Project::new();
+        // Каждый коммит — со своим файлом: тому же дереву новый прогон не нужен.
+        let moves = format!(
+            r#"echo x >> '{}'
+cd '{}' && unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+blob=$(echo $$ | git hash-object -w --stdin)
+tree=$( (git ls-tree develop; printf '100644 blob %s\tn%s\n' "$blob" $$) | git mktree)
+git update-ref refs/heads/develop "$(git commit-tree -p develop -m чужое "$tree")"
+"#,
+            p.dir.path().join("runs").display(),
+            p.main().display()
+        );
+        p.shared(&[(".bdv/final", &moves)]);
+        p.task(&[("a.txt", "2\n")]);
+        assert_eq!(p.finish(), Ok(()));
+        let error = Ending { remerges, ..p.landing(&["t-1"]) }.run(&p).unwrap_err().to_string();
+        assert_eq!(error, "ветку rel всё время кто-то двигает");
+        assert_eq!(p.runs(), runs, "повторов {remerges}");
+    }
+}
+
 /// Отпечатки, какие очередь запоминает, запуская сессию.
 fn launched(p: &Project) {
     let checks = accept::list(&p.dir.path().join("accept"), &p.main(), "t-1").unwrap();
@@ -2594,6 +2619,7 @@ impl Project {
             person: self.person.borrow().clone(),
             review: Default::default(),
             minutes: 120,
+            remerges: 2,
             later: self.later.borrow().clone(),
             accept: self.dir.path().join("accept"),
             accept_limit: self.times.get().accept,

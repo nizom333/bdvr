@@ -969,7 +969,7 @@ fn session_that_cannot_be_woken_is_replaced() {
 
 #[test]
 fn the_person_sets_how_many_times_to_try() {
-    let few = Patience { launches: 1, fixes: 0, silence: 10, stronger: true };
+    let few = Patience { launches: 1, fixes: 0, silence: 10, stronger: true, ..Patience::default() };
     let mut q = Queue::new(Target::Group("rel".into()), t(0));
     q.launches.insert("a".into(), 1);
     let mut e = Engine::new(q);

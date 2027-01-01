@@ -26,8 +26,8 @@ pub const LAUNCH_GRACE: SignedDuration = SignedDuration::from_secs(20);
 /// Сколько место закрытой задачи ждёт, пока её сессия доделает слияние и уборку.
 pub const CLOSED_HOLD: SignedDuration = SignedDuration::from_mins(10);
 
-/// Сколько раз пробовать задачу и сколько ждать молчащую сессию: настройки `queue.launches`,
-/// `queue.fixes`, `queue.silence` и `queue.stronger`, умолчания — константы ниже.
+/// Что очередь делает сама, прежде чем звать человека: настройки `queue.launches`, `queue.fixes`,
+/// `queue.silence`, `queue.stronger`, `queue.whole_fixes`, `queue.remerges` и `queue.split`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Patience {
@@ -37,11 +37,25 @@ pub struct Patience {
     pub silence: u32,
     /// Брать ли после неудачных исправлений модель сильнее.
     pub stronger: bool,
+    /// Сколько задач об упавшем полном прогоне заводить подряд.
+    pub whole_fixes: u32,
+    /// Сколько раз начинать конец спецификации заново, если основную ветку сдвинули.
+    pub remerges: u32,
+    /// Делить ли слишком большую задачу до начала.
+    pub split: bool,
 }
 
 impl Default for Patience {
     fn default() -> Self {
-        Self { launches: MAX_LAUNCHES, fixes: MAX_FIXES, silence: SILENCE_MINUTES, stronger: false }
+        Self {
+            launches: MAX_LAUNCHES,
+            fixes: MAX_FIXES,
+            silence: SILENCE_MINUTES,
+            stronger: false,
+            whole_fixes: MAX_WHOLE_FIXES,
+            remerges: MAX_REMERGES,
+            split: false,
+        }
     }
 }
 
@@ -54,6 +68,12 @@ impl Patience {
 /// Сколько раз очередь запускает одну задачу, прежде чем отложить её: каждый запуск платит
 /// за начало заново, а задача, которая ждёт человека, от них не сдвинется.
 pub const MAX_LAUNCHES: u32 = 3;
+
+/// Сколько задач об упавшем полном прогоне заводить подряд, прежде чем звать человека.
+pub const MAX_WHOLE_FIXES: u32 = 2;
+
+/// Сколько раз повторять конец спецификации, если ветку сдвинули, пока шли прогон и ревью.
+pub const MAX_REMERGES: u32 = 2;
 
 /// Сколько раз подряд очередь сама продолжает сессию, которая закончила ход, не закрыв
 /// задачу: дальше та, похоже, не может.

@@ -843,6 +843,11 @@ impl Outside for Hands {
         self.tasks.found(self.issue.as_deref(), &words::title(&f.what), &text)
     }
 
+    fn put_off(&self, f: &Finding, mark: &str) -> Result<String> {
+        let text = words::minor_defect(f, mark);
+        self.tasks.found_once(self.issue.as_deref(), &words::title(&f.what), &text, mark)
+    }
+
     // Не прочиталось или не записалось — проверка просто запустится ещё раз.
     fn proven(&self, proof: &Proof) -> Option<String> {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);

@@ -24,7 +24,7 @@ use bdvr::model::Issue;
 use bdvr::release::{self, Released};
 use bdvr::remote;
 use bdvr::revert::{Revert, Span, Undo};
-use bdvr::review::{Blind, Finding, Found, Kind, Look, Place, Rules, Seen};
+use bdvr::review::{Blind, Finding, Found, Kind, Look, Place, Rules, Seen, Weight};
 use bdvr::spans::Stage;
 use bdvr::words;
 use bdvr::work::{Work, is_risky};
@@ -81,6 +81,10 @@ struct Project {
     /// Что человека просили прочесть.
     looked: RefCell<Vec<Place>>,
     beyond: RefCell<Vec<Place>>,
+    /// Отложенные задачи о мелких замечаниях: отметка и о чём; ID — по месту в списке.
+    put_off: RefCell<Vec<(String, String)>>,
+    /// Замечание, задача о котором не заводится.
+    refused: RefCell<Option<&'static str>>,
     /// Что сделать посреди сверки настроек git и на какой по счёту.
     midway: RefCell<Option<Midway>>,
     /// Что сделать, как только очередь скажет строку с таким началом или возьмётся за «запись о слиянии»; один раз.
@@ -158,6 +162,17 @@ impl Outside for Project {
     }
     fn found(&self, finding: &Finding) -> Result<String> {
         Ok(format!("t-9 {}", finding.place))
+    }
+    fn put_off(&self, finding: &Finding, mark: &str) -> Result<String> {
+        if *self.refused.borrow() == Some(finding.what.as_str()) {
+            bail!("диск полон");
+        }
+        let mut all = self.put_off.borrow_mut();
+        let at = all.iter().position(|(old, _)| old == mark).unwrap_or_else(|| {
+            all.push((mark.to_owned(), finding.what.clone()));
+            all.len() - 1
+        });
+        Ok(format!("t-9{at}"))
     }
     fn proven(&self, proof: &Proof) -> Option<String> {
         let proofs = self.proofs.borrow();
@@ -277,6 +292,8 @@ impl Project {
             asked: RefCell::default(),
             looked: RefCell::default(),
             beyond: RefCell::default(),
+            put_off: RefCell::default(),
+            refused: RefCell::default(),
             midway: RefCell::default(),
             when: RefCell::default(),
             landed: RefCell::default(),
@@ -1897,8 +1914,12 @@ fn merged_but_not_closed_is_finished_by_a_repeat() {
 }
 
 fn finding(what: &str, ours: bool) -> Finding {
-    let (kind, rule) = (Kind::Defect, String::new());
-    Finding { place: "a.txt:1".into(), what: what.into(), example: "0 → 1".into(), ours, kind, rule }
+    let (kind, weight, rule) = (Kind::Defect, Weight::Serious, String::new());
+    Finding { place: "a.txt:1".into(), what: what.into(), example: "0 → 1".into(), ours, kind, weight, rule }
+}
+
+fn minor(what: &str) -> Finding {
+    Finding { weight: Weight::Minor, ..finding(what, true) }
 }
 
 #[test]
@@ -2657,6 +2678,94 @@ fn after_the_last_round_only_the_person_gives_more() {
     assert_eq!(end.run(&p).unwrap(), Whole::Passed);
     end.tidy().unwrap();
     assert_eq!(ending::give_rounds(&logs, &rules, 1).unwrap(), 2, "следующей работе прежние круги не достаются");
+}
+
+/// Ревью с одним кругом: первый же — последний.
+fn one_round(p: &Project, tasks: &[&str]) -> Ending {
+    Ending { review: Rules { rounds: 1, ..Rules::default() }, ..p.landing(tasks) }
+}
+
+#[test]
+fn minor_findings_of_the_last_round_become_tasks_and_do_not_hold_the_merge() {
+    let p = Project::counted("true", "true");
+    p.shared(&[("a.txt", "2\n")]);
+    p.answers(vec![minor("опечатка"), minor("лишний пробел")]);
+    assert_eq!(one_round(&p, &["t-1"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!((git(&p.main(), &["show", "develop:a.txt"]).as_str(), p.runs()), ("2", 1));
+    let whats: Vec<_> = p.put_off.borrow().iter().map(|(_, what)| what.clone()).collect();
+    assert_eq!(whats, ["опечатка", "лишний пробел"]);
+    let said = p.said.borrow().join("\n");
+    assert!(said.contains("отложено в t-90: a.txt:1: опечатка") && said.contains("отложено в t-91"), "{said}");
+    let told: Vec<_> = p.beyond.borrow().iter().map(|b| b.why.clone()).collect();
+    assert!(told[0].contains("t-90: опечатка") && told[1].contains("t-91: лишний пробел"), "{told:?}");
+}
+
+#[test]
+fn before_the_last_round_minor_findings_are_fixed_too() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    let all = vec![finding("минус", true), minor("опечатка")];
+    p.answers(all.clone());
+    for _ in 0..2 {
+        assert_eq!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Defects { findings: all.clone(), last: false });
+    }
+    assert!(p.put_off.borrow().is_empty());
+}
+
+#[test]
+fn a_serious_finding_of_the_last_round_holds_the_merge_without_the_minor_ones() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    p.answers(vec![minor("опечатка"), finding("минус", true)]);
+    let minus = |last| Whole::Defects { findings: vec![finding("минус", true)], last };
+    for _ in 0..2 {
+        assert_eq!(one_round(&p, &["t-1"]).run(&p).unwrap(), minus(true));
+    }
+    assert_eq!(p.put_off.borrow().len(), 1);
+    assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "1");
+    // Данный круг чинит только серьёзное, а об отложенном ревью знает.
+    ending::give_rounds(&p.dir.path().join("logs"), &Rules { rounds: 1, ..Rules::default() }, 1).unwrap();
+    assert_eq!(one_round(&p, &["t-1"]).run(&p).unwrap(), minus(false));
+    p.shared(&[("a.txt", "3\n")]);
+    assert_eq!(one_round(&p, &["t-1", "t-2"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(*p.recalled.borrow().last().unwrap(), [minor("опечатка")]);
+}
+
+#[test]
+fn a_minor_finding_that_was_not_recorded_holds_the_merge() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    p.answers(vec![minor("опечатка"), minor("лишний пробел")]);
+    *p.refused.borrow_mut() = Some("опечатка");
+    // Влить без ревью тоже нельзя: замечание пропало бы.
+    for unseen in [false, false, true] {
+        let error = Ending { unseen, ..one_round(&p, &["t-1"]) }.run(&p).unwrap_err().to_string();
+        assert!(error.contains("диск полон") && error.contains("a.txt:1: опечатка"), "{error}");
+        assert!(!error.contains("лишний пробел"), "{error}");
+    }
+    assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "1");
+    *p.refused.borrow_mut() = None;
+    assert_eq!(one_round(&p, &["t-1"]).run(&p).unwrap(), Whole::Passed);
+    let whats: Vec<_> = p.put_off.borrow().iter().map(|(_, what)| what.clone()).collect();
+    assert_eq!(whats, ["лишний пробел", "опечатка"]);
+    assert_eq!(p.shown.borrow().len(), 1, "за второе ревью не платят");
+}
+
+/// Очередь убили, когда задача уже заведена, а память о ревью ещё прежняя.
+#[test]
+fn a_repeat_after_a_cut_record_does_not_make_a_second_task() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    p.answers(vec![minor("опечатка"), finding("минус", true)]);
+    let file = p.dir.path().join("logs/review.json");
+    assert!(matches!(one_round(&p, &["t-1"]).run(&p).unwrap(), Whole::Defects { .. }));
+    let mut memory: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    memory["findings"] = memory["all"][0].clone();
+    memory["put_off"] = serde_json::json!([]);
+    fs::write(&file, memory.to_string()).unwrap();
+    let minus = Whole::Defects { findings: vec![finding("минус", true)], last: true };
+    assert_eq!(one_round(&p, &["t-1"]).run(&p).unwrap(), minus);
+    assert_eq!(p.put_off.borrow().len(), 1);
 }
 
 /// Круг без замечаний человека не зовёт, даже последний: упал прогон — исправление посмотрят.

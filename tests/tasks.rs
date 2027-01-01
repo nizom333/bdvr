@@ -5,6 +5,8 @@ use std::path::Path;
 use std::process::Command;
 
 use bdvr::board::Board;
+use bdvr::forest::Forest;
+use bdvr::model::Status;
 use bdvr::store::{New, Store};
 use bdvr::tasks::{Door, Kind};
 
@@ -65,4 +67,30 @@ fn a_task_closed_since_its_session_is_found_even_when_open_again() {
     // Новую сессию считают заново.
     mark(Some("b"));
     assert!(!gone());
+}
+
+/// Мелкое замечание ревью: повтор после сбоя узнаёт свою задачу по отметке, даже закрытую.
+#[test]
+fn a_marked_task_is_made_once_and_waits_outside_the_epic() {
+    let root = tempfile::tempdir().unwrap();
+    let (home, project) = (root.path().join("home"), root.path().join("project"));
+    std::fs::create_dir(&project).unwrap();
+    git(&project, &["init", "-q"]);
+    git(&project, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let store = Store::create(&home.join(".config/bdvr"), &project, "shop", "Анна").unwrap();
+    let epic = store.add(&New { title: "Оплата", issue_type: "epic", ..New::default() }).unwrap();
+    let door = Door::named(Kind::Own, &home, &project);
+    let add = |mark: &str| door.found_once(Some(&epic), "Опечатка", &format!("{mark}\n\nтекст"), mark).unwrap();
+    let id = add("Отметка: 1.");
+    assert_eq!(add("Отметка: 1."), id);
+    let forest = Forest::new(door.list().unwrap());
+    assert_eq!(forest.get(&id).unwrap().status, Status::Deferred);
+    assert!(forest.open_in(&epic).is_empty(), "эпик её не ждёт");
+    // Человек взялся за неё сам: обратно её не откладывают.
+    door.undefer(&id).unwrap();
+    assert_eq!(add("Отметка: 1."), id);
+    assert_eq!(door.list().unwrap().iter().find(|is| is.id == id).unwrap().status, Status::Open);
+    door.close(&id).unwrap();
+    assert_eq!(add("Отметка: 1."), id);
+    assert_ne!(add("Отметка: 2."), id);
 }

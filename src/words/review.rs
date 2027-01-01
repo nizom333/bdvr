@@ -18,6 +18,24 @@ pub fn risky_task(issue: &str, title: &str) -> String {
 /// Вид находки: сделанное, о чём задача не просила.
 pub const BEYOND: &str = "сверх задачи";
 
+/// Мелкое замечание последнего круга стало задачей `id`.
+pub fn put_off(id: &str, what: &str) -> String {
+    format!("мелкое замечание ревью отложено в {id}: {what}")
+}
+
+/// Мелкие замечания последнего круга не записались задачами: `left` — всё, что ещё держит слияние.
+pub fn not_put_off(left: &[Finding], error: &str) -> String {
+    format!(
+        "не вышло завести задачу о мелком замечании ревью ({error}), слияние ждёт. Повторить — bdvr resume. Остались замечания:\n{}",
+        points(left)
+    )
+}
+
+/// Описание отложенной задачи о мелком замечании последнего круга. По отметке `mark` повтор узнаёт уже заведённую.
+pub fn minor_defect(f: &Finding, mark: &str) -> String {
+    format!("Мелкое замечание последнего круга ревью, слияния не держало. {mark}\n\n{}", old_defect(f))
+}
+
 pub fn broken_rule(rule: &str) -> String {
     format!("нарушено правило «{rule}»: ")
 }
@@ -136,7 +154,7 @@ pub fn defects(findings: &[Finding], earlier: &[Vec<Finding>]) -> (String, Strin
     ("Исправить замечания ревью".into(), text)
 }
 
-/// Описание отложенной задачи о давнем дефекте, который ревью нашло по дороге.
+/// Описание отложенной задачи о дефекте: давнем, который ревью нашло по дороге, или мелком.
 pub fn old_defect(f: &Finding) -> String {
     let rule = if f.rule.is_empty() { String::new() } else { broken_rule(&f.rule) };
     format!(

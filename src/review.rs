@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::model::Issue;
@@ -104,7 +104,7 @@ pub fn tight(name: &str) -> String {
 }
 
 /// Форма ответа.
-pub const SCHEMA: &str = r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"what":{"type":"string"},"example":{"type":"string"},"ours":{"type":"boolean"},"kind":{"type":"string","enum":["defect","scope","rule"]},"rule":{"type":"string"}},"required":["place","what","example","ours","kind"]}},"read":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"why":{"type":"string"}},"required":["place","why"]}}},"required":["findings","read"]}"#;
+pub const SCHEMA: &str = r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"what":{"type":"string"},"example":{"type":"string"},"ours":{"type":"boolean"},"kind":{"type":"string","enum":["defect","scope","rule"]},"weight":{"type":"string","enum":["serious","minor"]},"rule":{"type":"string"}},"required":["place","what","example","ours","kind","weight"]}},"read":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"why":{"type":"string"}},"required":["place","why"]}}},"required":["findings","read"]}"#;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
@@ -117,6 +117,9 @@ pub struct Finding {
     /// Ответы и память прежней версии вида не называли: тогда искали только дефекты.
     #[serde(default)]
     pub kind: Kind,
+    /// Не названо или непонятно — серьёзное: так и в памяти прежней версии, которая этого не знала.
+    #[serde(default, deserialize_with = "weight")]
+    pub weight: Weight,
     /// У `Kind::Rule` — файл и нарушенное правило.
     #[serde(default)]
     pub rule: String,
@@ -131,6 +134,25 @@ pub enum Kind {
     Scope,
     /// Нарушено записанное правило проекта.
     Rule,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Weight {
+    /// Теряет или портит данные, ослабляет проверки или безопасность, прячет вопрос агента, роняет программу.
+    #[default]
+    Serious,
+    Minor,
+}
+
+fn weight<'de, D: Deserializer<'de>>(from: D) -> Result<Weight, D::Error> {
+    let named = Value::deserialize(from)?;
+    Ok(if named == "minor" { Weight::Minor } else { Weight::Serious })
+}
+
+/// Что держит слияние и что уходит в отложенные задачи. До последнего круга держит всё: исправят и мелкое.
+pub fn holding(findings: Vec<Finding>, last: bool) -> (Vec<Finding>, Vec<Finding>) {
+    findings.into_iter().partition(|f| !last || f.weight == Weight::Serious)
 }
 
 impl Finding {
@@ -196,7 +218,7 @@ const FIXES: &str = "The rest of this work was reviewed before. The diff shows o
 /// Замер 22–24.12.2026: 13 кругов с дефектами из 16 после первого — о файле, который это ревью уже
 /// называло, а два круга подряд потребовали обратного друг другу. Доводов `DECISION:` прежних задач
 /// в этом круге нет, поэтому неисправленное здесь — не повод назвать его снова.
-const EARLIER: &str = "Rounds before that found the defects below in the same files. Each was fixed or turned down with a reason, so report one again only if these changes brought it back. If your own finding asks to undo one of them, say so in `what` and name the behaviour that satisfies both. When it is one more case of the rule these findings are about, go through the other cases of that rule and list every wrong one in the same finding: each case you leave out costs another round.";
+const EARLIER: &str = "Rounds before that found the defects below in the same files. Each was fixed, turned down with a reason or recorded as a separate task, so report one again only if these changes brought it back. If your own finding asks to undo one of them, say so in `what` and name the behaviour that satisfies both. When it is one more case of the rule these findings are about, go through the other cases of that rule and list every wrong one in the same finding: each case you leave out costs another round.";
 
 /// Почему ревью не состоялось.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +285,30 @@ mod tests {
         let rule = one(r#", "kind": "rule", "rule": "CLAUDE.md: без часов""#);
         assert_eq!(rule.text(), "a:1: нарушено правило «CLAUDE.md: без часов»: w\n  e");
         assert_eq!(one(r#", "kind": "scope""#).text(), "a:1: сверх задачи: w\n  e");
+    }
+
+    #[test]
+    fn only_the_minor_findings_of_the_last_round_do_not_hold_the_merge() {
+        let one = |place: &str, more: &str| {
+            let text = format!(r#"{{"place": "{place}", "what": "w", "example": "e", "ours": true{more}}}"#);
+            serde_json::from_str::<Finding>(&text).unwrap()
+        };
+        let all = vec![
+            one("старое", ""),
+            one("мелкое", r#", "weight": "minor""#),
+            one("серьёзное", r#", "weight": "serious""#),
+            one("непонятное", r#", "weight": "Мелочь""#),
+            one("пустое", r#", "weight": null"#),
+            one("нарушено правило", r#", "weight": "minor", "kind": "rule""#),
+        ];
+        let places = |found: &[Finding]| found.iter().map(|f| f.place.clone()).collect::<Vec<_>>();
+        let (hold, later) = holding(all.clone(), true);
+        assert_eq!(places(&hold), ["старое", "серьёзное", "непонятное", "пустое"]);
+        assert_eq!(places(&later), ["мелкое", "нарушено правило"]);
+        assert_eq!(holding(all.clone(), false), (all, Vec::new()));
+        // Память о ревью хранит вид и после записи.
+        let kept: Finding = serde_json::from_value(serde_json::to_value(&later[0]).unwrap()).unwrap();
+        assert_eq!(kept, later[0]);
     }
 
     #[test]

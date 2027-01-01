@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::accept::{self, Check, Prints};
 use crate::board::Flaky;
@@ -66,7 +67,8 @@ pub enum Whole {
     Moved,
     /// Общая ветка не сливается с основной.
     Conflict { base: String, files: String },
-    /// Ревью нашло дефекты; `last` — кругов больше не будет, дальше решает человек.
+    /// Ревью нашло дефекты; `last` — кругов больше не будет, дальше решает человек. Мелких тогда здесь нет:
+    /// они уже отложены.
     Defects { findings: Vec<Finding>, last: bool },
     /// Ревью не состоялось.
     Blind(Blind),
@@ -178,6 +180,8 @@ struct Past {
     findings: Vec<Finding>,
     /// Замечания каждого круга по порядку, `findings` — последним.
     all: Vec<Vec<Finding>>,
+    /// Мелкие замечания последних кругов, ставшие отложенными задачами.
+    put_off: Vec<Finding>,
     /// Что советовали прочитать человеку.
     read: Vec<Place>,
     /// Какое содержимое рискованных мест человеку уже показали.
@@ -862,6 +866,8 @@ impl Ending {
         };
         let proof = proof.filter(|p| left(p, "полный прогон"));
         let accept = accept.filter(|p| left(p, "приёмка эпика"));
+        // Запись прошлого раза могла оборваться: и `--no-review` не вправе влить, потеряв замечание.
+        self.put_off(self.past(), tips, out)?;
         let due = self.due(tips, out)?;
         // До прогона, даже когда ревью идёт после него: ответ уже известен, а прогон бывает долгим.
         if let Due::Spent(findings) = due {
@@ -1159,7 +1165,13 @@ impl Ending {
         // Прежние замечания нужны, когда их файл снова менялся: остальное ревью уже не смотрит.
         let touched = self.work.touched(tips, past.commit.as_deref())?;
         let again = |f: &&Finding| touched.iter().any(|path| path == file(&f.place));
-        let earlier: Vec<Finding> = past.before().iter().flatten().filter(again).cloned().collect();
+        let mut earlier: Vec<Finding> = past.before().iter().flatten().filter(again).cloned().collect();
+        // Отложенное рядом с серьёзным не лежит ни там, ни в `fixes`: названное снова, оно стало бы второй задачей.
+        for f in past.put_off.iter().filter(again) {
+            if !earlier.contains(f) {
+                earlier.push(f.clone());
+            }
+        }
         let look = Look {
             copy,
             rules: &self.review,
@@ -1189,7 +1201,7 @@ impl Ending {
         }
         past.rounds += 1;
         let round = past.rounds;
-        let last = past.rounds >= self.limit() && !ours.is_empty();
+        let last = past.rounds >= self.limit();
         past.read.extend(seen.found.read);
         self.remember(&past)?;
         let secs = since.elapsed().as_secs();
@@ -1209,7 +1221,39 @@ impl Ending {
                 Err(e) => out.say(&format!("был и до этой работы, но задача о нём не создана ({e:#}): {}", f.text())),
             }
         }
-        Ok((!ours.is_empty()).then_some(Whole::Defects { findings: ours, last }))
+        let findings = self.put_off(past, tips, out)?.findings;
+        Ok((!findings.is_empty()).then_some(Whole::Defects { findings, last }))
+    }
+
+    /// Мелкие замечания последнего круга становятся отложенными задачами и слияния больше не держат. Возвращает
+    /// память о ревью без них; не записалось хоть одно — ошибка, и слияние ждёт.
+    fn put_off(&self, mut past: Past, tips: &Tips, out: &dyn Outside) -> Result<Past> {
+        let (_, minor) = review::holding(past.findings.clone(), past.rounds >= self.limit());
+        if minor.is_empty() {
+            return Ok(past);
+        }
+        let (mut places, mut failed) = (Vec::new(), None);
+        for f in minor {
+            let mark = put_off_mark(past.commit.as_deref().unwrap_or_default(), &f);
+            match out.put_off(&f, &mark) {
+                Ok(id) => {
+                    out.say(&words::put_off(&id, &f.text()));
+                    places.push(Place { place: f.place.clone(), why: words::put_off(&id, &f.what) });
+                    past.findings.retain(|left| *left != f);
+                    past.put_off.push(f);
+                }
+                Err(e) => failed = failed.or(Some(e)),
+            }
+        }
+        if !places.is_empty() {
+            // Раньше памяти: оборвись здесь, повтор найдёт те же задачи и назовёт их в итоге снова.
+            out.beyond(&places, (tips.into.clone(), tips.task.clone()));
+            self.remember(&past)?;
+        }
+        match failed {
+            Some(e) => bail!(words::not_put_off(&past.findings, &format!("{e:#}"))),
+            None => Ok(past),
+        }
     }
 
     /// Рискованные места, которые человек ещё не читал. Вливать некуда или так велит
@@ -1420,8 +1464,18 @@ impl Ending {
 
     fn remember(&self, past: &Past) -> Result<()> {
         fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
-        fs::write(self.memory(), serde_json::to_vec(past)?).context("не записать, что видело ревью")
+        // Оборванная запись стёрла бы замечания, а с ними и то, что уже отложено.
+        let part = self.memory().with_extension("part");
+        fs::write(&part, serde_json::to_vec(past)?)
+            .and_then(|()| fs::rename(&part, self.memory()))
+            .context("не записать, что видело ревью")
     }
+}
+
+/// Отметка задачи о замечании ревью, смотревшего `commit`: у повтора она та же, у другой работы — другая.
+fn put_off_mark(commit: &str, f: &Finding) -> String {
+    let hash = format!("{:x}", Sha256::digest([commit, &f.place, &f.what, &f.example].join("\0")));
+    format!("Отметка замечания: {}.", &hash[..16])
 }
 
 /// Что ревью помнит о работе с журналами в `logs`. Не прочиталось — как будто не смотрели.

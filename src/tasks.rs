@@ -312,6 +312,18 @@ impl Door {
         store.add(&New { title, description: text, status: Status::Deferred, links: &links, ..New::default() })
     }
 
+    /// То же, что `found`, но не больше одного раза: `mark` стоит в `text`, и задачу с ней повтор узнаёт.
+    pub fn found_once(&self, from: Option<&str>, title: &str, text: &str, mark: &str) -> Result<String> {
+        let Some(old) = self.list()?.into_iter().find(|is| is.description.contains(mark)) else {
+            return self.found(from, title, text);
+        };
+        // bd заводит и откладывает двумя командами: между ними могли прервать.
+        if self.kind() == Kind::Beads && old.status == Status::Open {
+            self.defer(&old.id)?;
+        }
+        Ok(old.id)
+    }
+
     /// Заводит баг человека.
     pub fn bug(&self, title: &str, text: &str, urgent: bool) -> Result<String> {
         let Some(store) = self.own()? else { return bd::bug(&self.project, title, text, urgent) };

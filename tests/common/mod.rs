@@ -74,6 +74,9 @@ case "$1" in create) echo "$*" >> "$STAND/written"
   case "$*" in *part:*) label=$(echo "$*" | grep -o 'part:[a-z0-9:-]*' | head -1); id=shop-p${label##*:}
     on=$(echo "$*" | grep -o -- '--deps=[a-z0-9-]*' | head -1); on=${on#--deps=}
     sed -i.bak '$ s/]$/,{"id":"'$id'","status":"open","title":"x","labels":["'$label'"],"dependencies":[{"issue_id":"'$id'","depends_on_id":"'$on'","type":"blocks"}]}]/' "$STAND/tasks.json"; echo $id; exit;; esac
+  # Мелкое замечание ревью следующее чтение видит с отметкой: по ней его узнаёт повтор.
+  case "$*" in *"Отметка замечания"*) mark=$(echo "$*" | grep -o 'Отметка замечания: [0-9a-f]*\.' | head -1)
+    sed -i.bak '$ s/]$/,{"id":"shop-8","status":"open","title":"x","description":"'"$mark"'"}]/' "$STAND/tasks.json"; echo shop-8; exit;; esac
   case "$*" in *--parent=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) g=$(echo "$*" | grep -o 'group:[a-z0-9-]*' | head -1); sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple","'"${g:-group:rel}"'"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
   # Отвеченного вопроса больше нет: убери его сам тест, очередь успела бы счесть это ответом раньше `answer`.
@@ -220,6 +223,7 @@ case "$*" in *'"complexity":{"enum"'*)
   case "$*" in *claude-opus-5-55*) echo '{"is_error":true,"subtype":"success","api_error_status":404,"result":"There is an issue with the selected model (claude-opus-5-55).","total_cost_usd":0}'; exit 1;; esac
   [ -e "$STAND/pricey" ] && { rm "$STAND/pricey"; echo '{"is_error":true,"subtype":"error_max_budget_usd","errors":["Reached maximum budget ($2)"],"total_cost_usd":2.01,"usage":{"input_tokens":1000}}'; exit 1; }
   found='{"place":"shop-2.txt:1","what":"--минус","example":"0","ours":true},{"place":"b:1","what":"давнее","example":"1","ours":false}'
+  [ -e "$STAND/minor" ] && found='{"place":"shop-2.txt:1","what":"--опечатка","example":"0","ours":true,"kind":"defect","weight":"minor"}'
   [ -e "$STAND/looked" ] && found=; touch "$STAND/looked"
   echo "{\"structured_output\":{\"findings\":[$found],\"read\":[]},\"total_cost_usd\":1.25,\"usage\":{\"input_tokens\":1000,\"output_tokens\":1000}}"; exit;;
 esac

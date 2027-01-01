@@ -140,6 +140,7 @@ fn an_error_of_two_reviews_becomes_a_lint_rule_once() {
         example: "0.1+0.2".into(),
         ours: true,
         kind: Default::default(),
+        weight: Default::default(),
         rule: String::new(),
     };
     let now = Timestamp::now();

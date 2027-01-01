@@ -1024,6 +1024,31 @@ fn resume_gives_more_review_rounds_only_when_told() {
     assert!(s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-7.txt"));
 }
 
+/// Первый раз задача заводится, а отложить её bd отказал: слияние ждёт, и повтор второй не заводит.
+#[test]
+fn a_minor_finding_of_the_last_round_is_put_off_once_and_the_work_lands() {
+    let s = landing_group("minor_last_round", "true", false);
+    land_groups(&s);
+    assert!(s.run(&["config", "set", "review.rounds", "1"]).status.success());
+    s.file("minor", "");
+    s.file("refuse", "defer shop-8");
+    let before = s.git(&["rev-parse", "develop"]);
+    let out = s.run(&["run", "--group", "rel"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(said.contains("слияние ждёт") && said.contains("shop-2.txt:1: --опечатка"), "{said}");
+    assert_eq!(s.git(&["rev-parse", "develop"]), before);
+    let out = s.run(&["resume"]);
+    let said = text(&out);
+    assert!(out.status.success() && said.contains("влито в develop: "), "{said}");
+    assert!(said.contains("мелкое замечание ревью отложено в shop-8: shop-2.txt:1: --опечатка"), "{said}");
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert_eq!(written.matches("--title=--опечатка").count(), 1, "{written}");
+    assert!(written.contains("defer shop-8") && !written.contains("--labels=group:rel"), "{written}");
+    let digest = text(&s.run(&["digest"]));
+    assert!(digest.contains("отложено в shop-8: --опечатка"), "{digest}");
+}
+
 /// Фоновая очередь на паузе жива: круги ей дают через ту же команду.
 #[test]
 fn a_waiting_background_queue_hears_about_more_rounds() {

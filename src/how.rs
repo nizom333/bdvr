@@ -252,8 +252,8 @@ pub fn call_rules(board: &Board, files: &[Layer], chosen: Option<Rules>) -> Resu
 pub fn send_rules(board: &Board, how: &How) -> Result<()> {
     // Прежнее поручение ещё не прочитано: по самой очереди не видно, что она узнает.
     let pending = board.demands()?.iter().any(|(_, d)| matches!(d, Demand::Rules { .. }));
-    if pending || board.queue()?.is_some_and(|queue| queue.rules != how.rules) {
-        board.demand(&Demand::Rules { rules: how.rules.clone() })?;
+    if pending || board.queue()?.is_some_and(|queue| queue.rules != how.rules || queue.kept != how.project_rules) {
+        board.demand(&Demand::Rules { rules: how.rules.clone(), kept: how.project_rules.clone() })?;
     }
     Ok(())
 }

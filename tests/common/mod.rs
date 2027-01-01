@@ -311,6 +311,8 @@ if [ -e "$STAND/lazy" ]; then ready=; else
   # С --no-branch копии нет: сессия работает в папке проекта и закрывает задачу сама.
   at=".claude/worktrees/$id"; [ -e "$STAND/alone" ] && { at=.; bd close "$id" > /dev/null; }
   number session "$at"
+  # Миграция, о которой описание задачи молчало.
+  [ -e "$STAND/migrates" ] && mkdir -p "$at/db/migrations" && echo 1 > "$at/db/migrations/1.sql"
   (cd "$at" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
   # Запись об отпечатке пропала с доски, пока сессия работала.
   [ -e "$STAND/forget" ] && for b in $(find "$HOME" -name board.db); do sqlite3 "$b" "delete from note where key='git'"; done

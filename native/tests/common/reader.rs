@@ -6,8 +6,8 @@ use anyhow::{Context as _, Result};
 use bdvr_native::app::Root;
 use bdvr_native::state::{Place, Room};
 use gpui::{
-    Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, PlatformInput, TestAppContext, TestDispatcher,
-    VisualTestContext, WindowHandle, px, size,
+    Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, PlatformInput, TestAppContext,
+    TestDispatcher, VisualTestContext, WindowHandle, px, size,
 };
 
 use super::{Screen, root};
@@ -181,6 +181,26 @@ impl Reader {
             window.dispatch_event(PlatformInput::KeyDown(down), cx);
             window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: stroke }), cx);
         });
+        self.settle()
+    }
+
+    /// Ведёт мышь с нажатой левой кнопкой по названным местам и отпускает на последнем.
+    pub fn drag(&mut self, path: &[&str]) -> Result<()> {
+        let nodes = self.nodes()?;
+        let at = |name: &&str| {
+            let node = nodes.iter().find(|n| n.name == *name).and_then(|n| n.bounds);
+            node.map(|b| b.center()).with_context(|| format!("не видно «{name}»"))
+        };
+        let path = path.iter().map(at).collect::<Result<Vec<_>>>()?;
+        let (first, last) = (*path.first().context("пустой путь")?, *path.last().context("пустой путь")?);
+        let none = Modifiers::default();
+        self.cx.simulate_mouse_down(first, MouseButton::Left, none);
+        self.settle()?;
+        for to in path {
+            self.cx.simulate_mouse_move(to, MouseButton::Left, none);
+            self.settle()?;
+        }
+        self.cx.simulate_mouse_up(last, MouseButton::Left, none);
         self.settle()
     }
 

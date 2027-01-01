@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Pause, Queue};
@@ -356,6 +357,7 @@ fn of(shot: &Shot, forest: &Forest, places: &[Vec<Segment>], now: Timestamp) -> 
         places: places.len(),
         stood: shot.stood,
         now,
+        zone: TimeZone::system(),
     })
 }
 

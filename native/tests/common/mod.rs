@@ -57,6 +57,15 @@ pub struct Screen {
     /// Образец «Начать»: что на нём начинают.
     #[serde(default)]
     pub starts: Option<serde_json::Value>,
+    /// Образец тёмный.
+    #[serde(default)]
+    pub dark: bool,
+    /// Выбранное на образце «Начать» время запуска.
+    #[serde(default)]
+    pub at: Option<jiff::Timestamp>,
+    /// Чью карточку образец «Начать» показывает.
+    #[serde(default)]
+    pub picked: Option<String>,
     /// Изменения, строки файлов и чей это лист: git у макета нет.
     #[serde(default)]
     pub review: Option<serde_json::Value>,

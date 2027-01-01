@@ -43,19 +43,19 @@ struct Case {
 }
 
 impl Auto {
-    fn value(&self, key: &str) -> Value {
+    pub(super) fn value(&self, key: &str) -> Value {
         let layers = self.seen.as_ref().map_or(&[][..], |s| &s.layers);
         settings::find(key).map_or(Value::Unset, |entry| settings::resolve(entry, layers).0)
     }
 
     /// Подействует ли запись человека: файл проекта мог решить за него.
-    fn acts(&self, key: &str, value: &Value) -> bool {
+    pub(super) fn acts(&self, key: &str, value: &Value) -> bool {
         let (Some(seen), Ok(entry)) = (&self.seen, settings::find(key)) else { return false };
         let tried = settings::rewritten(&seen.layers, Origin::Person, entry, Some(value.clone()));
         settings::resolve(entry, &tried).0 == *value
     }
 
-    fn by_project(&self, key: &str) -> bool {
+    pub(super) fn by_project(&self, key: &str) -> bool {
         let (Some(seen), Ok(entry)) = (&self.seen, settings::find(key)) else { return false };
         settings::resolve(entry, &seen.layers).1 == Origin::Project
     }

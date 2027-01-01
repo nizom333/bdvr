@@ -1,7 +1,9 @@
 //! «Автоматика»: когда звать человека и что решать самой. Читается и пишется в фоне.
 mod aside;
+mod chores;
 mod epic;
 mod fix;
+mod hours;
 mod log;
 mod own;
 mod suggest;
@@ -25,7 +27,8 @@ use crate::theme::{Theme, radius};
 
 /// Номера вкладок в переключателе.
 const TAB_FIX: usize = 1;
-const TAB_LOG: usize = 2;
+const TAB_TIME: usize = 2;
+pub(crate) const TAB_LOG: usize = 3;
 /// Ширина прогноза и с какой ширины комнаты он встаёт сбоку от таблицы (640 из макета и поля).
 const ASIDE: f32 = 328.;
 const BESIDE: f32 = 640. + ASIDE + 42.;
@@ -59,6 +62,9 @@ pub struct Auto {
     /// Считается при смене правил и записи, а не на кадре.
     advice: Vec<Advice>,
     doing: log::Doing,
+    week: hours::Grid,
+    /// Поле времени итогов: заводится, когда впервые понадобилось.
+    digest_at: Option<chores::Field>,
     /// Ширина середины окна.
     room: f32,
 }
@@ -90,6 +96,8 @@ impl Auto {
             log_asked: 0,
             advice: Vec::new(),
             doing: Default::default(),
+            week: hours::Grid::new(cx),
+            digest_at: None,
             room: 0.,
         };
         this.sync(cx);
@@ -111,6 +119,7 @@ impl Auto {
             (self.told, self.pending) = Default::default();
             (self.log, self.advice, self.doing, self.log_open) = Default::default();
             self.log_asked += 1;
+            self.week.leave();
             if let Some(writing) = self.writing.take() {
                 writing.detach();
             }
@@ -119,6 +128,7 @@ impl Auto {
         }
         if !here {
             (self.consent, self.error) = (None, None);
+            self.week.leave();
         } else if !self.here || writes != self.writes {
             self.load(cx);
         }
@@ -171,6 +181,7 @@ impl Auto {
         let middle = Segmented::new("auto-tabs", &self.shared, self.shared.state.read(cx).auto_tab())
             .choice(words::TAB_WHEN, Some(Icon::Bell))
             .choice(words::TAB_FIX, Some(Icon::Repeat))
+            .choice(words::TAB_TIME, Some(Icon::Time))
             .choice(words::TAB_LOG, Some(Icon::Spec))
             .on_pick(move |tab, _, cx| {
                 state.update(cx, |state, cx| {
@@ -247,6 +258,7 @@ impl Render for Auto {
         let tab = self.shared.state.read(cx).auto_tab();
         let area = match tab {
             TAB_FIX => "auto-fix",
+            TAB_TIME => "auto-time",
             TAB_LOG => "auto-log",
             _ => "auto",
         };
@@ -255,6 +267,11 @@ impl Render for Auto {
         let body = body.child(match tab {
             TAB_FIX if self.seen.is_some() => self.fix(c, cx),
             TAB_FIX => self.missing(c, cx),
+            TAB_TIME if self.seen.is_some() => {
+                let week = self.week(c, cx);
+                week.child(self.chores(c, window, cx))
+            }
+            TAB_TIME => self.missing(c, cx),
             TAB_LOG => self.log_view(c, self.room - 28., cx),
             _ => self.when_tab(c, cx),
         });

@@ -44,6 +44,8 @@ impl Start {
         let after = starting.start().and_then(|s| s.after);
         match starting.at() {
             _ if starting.planned() => words::CANCEL.into(),
+            Some(at) if Some(at) == night(self.shared.state.read(cx).now()) => words::NIGHT_PUT.into(),
+            at @ Some(_) if at == tomorrow(self.shared.state.read(cx).now()) => words::MORNING_PUT.into(),
             Some(at) => words::start_at(&say::clock(at.as_second())),
             None if after.is_some() => words::PUT.into(),
             None => words::START.into(),

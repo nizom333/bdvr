@@ -179,7 +179,7 @@ fn the_planned_start_stands_under_the_title_and_opens_it() -> Result<()> {
     let mut view = Screen::read("Main")?.view;
     let target = Target::Group("speed".into());
     let at = Some(Timestamp::from_second(4_000_000_000)?);
-    view.begins = Some(Plan { target: target.clone(), at, parallel: 1, accept: false, always: false });
+    view.begins = Some(Plan { target: target.clone(), at, parallel: 1, accept: false, always: false, alone: false });
     desk.show(view)?;
     let state = desk.shared()?.state;
     desk.click(BEGINS.0, BEGINS.1)?;

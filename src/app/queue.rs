@@ -474,7 +474,8 @@ fn follow(world: &mut Real, done: &Queue) -> Result<bool> {
     let said = words::chain_next(&target);
     let inside = forest.ids(&target);
     let mut queue = Queue::new(target, Timestamp::now());
-    (queue.always, queue.rules) = (how.always, how.rules.clone());
+    (queue.always, queue.rules, queue.kept) = (how.always, how.rules.clone(), how.project_rules.clone());
+    queue.alone = plan.as_ref().is_some_and(|plan| plan.alone);
     queue.inherit(world.board.raised()?, world.board.unreviewed()?, &forest);
     queue.dropped = dropped.intersection(&inside).cloned().collect();
     queue.budget = done.budget;
@@ -808,8 +809,16 @@ impl Outside for Hands {
             is.labels.push(rate::RISK.into());
         }
         let begun = board.note::<Option<Level>>(&rate::level_note(issue))?.flatten();
-        let touched = if how.rules.idle() { Touched::default() } else { touched()? };
-        Ok(kinds::before(before, &is, how.always, &how.rules, begun, &touched))
+        let away = how.habits.present.closed_until(Timestamp::now(), &TimeZone::system()).is_some();
+        let alone = away && board.queue()?.is_some_and(|q| q.alone);
+        // Снимая остановку, надо знать изменения и без правил: иначе миграция из diff прошла бы мимо человека.
+        let touched = if how.rules.idle() && !alone { Touched::default() } else { touched()? };
+        let (always, rules) = if alone {
+            kinds::unattended(&is, how.always, &how.rules, &how.project_rules, begun, &touched)
+        } else {
+            (how.always, &how.rules)
+        };
+        Ok(kinds::before(before, &is, always, rules, begun, &touched))
     }
 
     fn neighbours(&self, issue: &str) -> Result<Vec<String>> {
@@ -3252,11 +3261,11 @@ pub(crate) fn start(
         world.picks.lifted(world.model.as_deref(), own, Some(r.level)).0 == Some(r.level.model())
     });
     queue.inherit(raised, world.board.unreviewed()?, &forest);
-    (queue.always, queue.rules) = (how.always, how.rules.clone());
+    (queue.always, queue.rules, queue.kept) = (how.always, how.rules.clone(), how.project_rules.clone());
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);
     if let Some(plan) = plan {
-        queue.begin = plan.at.or(woken);
+        (queue.begin, queue.alone) = (plan.at.or(woken), plan.alone);
         world.board.set_plan(None)?;
         if let Some(at) = plan.at.filter(|at| *at > Timestamp::now()) {
             world.say(None, &words::begins(at));
@@ -3449,6 +3458,7 @@ pub(crate) fn resume(
     let mut engine = Engine::new(queue);
     engine.call_always(how.always);
     engine.call_rules(how.rules.clone());
+    engine.keep_rules(how.project_rules.clone());
     let claude = queue_claude(&board, home, project);
     for id in &gone {
         driver::start_over(&mut engine, &mut Past { board: &board, claude: &claude }, id)?;

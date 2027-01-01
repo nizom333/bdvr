@@ -77,6 +77,20 @@ impl Habits {
 impl Week {
     /// Без расписания: в любое время.
     pub const ALWAYS: Self = Self([ALL_DAY; 7]);
+    /// Ни одного часа; настройкой не записывается: без отрезков текста нет.
+    pub const NEVER: Self = Self([0; 7]);
+
+    /// Отмечен ли час; день — с нуля от понедельника.
+    pub fn marked(self, day: usize, hour: usize) -> bool {
+        self.0[day] & 1 << hour != 0
+    }
+
+    pub fn mark(&mut self, day: usize, hour: usize, on: bool) {
+        match on {
+            true => self.0[day] |= 1 << hour,
+            false => self.0[day] &= !(1 << hour),
+        }
+    }
 
     /// Часы из настройки `key`; не задана — в любое время.
     pub fn of(key: &str, layers: &[Layer]) -> Self {

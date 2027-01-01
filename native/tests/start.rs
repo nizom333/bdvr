@@ -113,7 +113,7 @@ fn a_choice_changes_the_button_and_the_cards() -> Result<()> {
     click(&mut desk, TROUBLE)?;
     assert_eq!(cards(&mut desk)?.1, Some(0));
     click(&mut desk, NIGHT)?;
-    assert_eq!(button(&mut desk)?, "Начать в 23:00");
+    assert_eq!(button(&mut desk)?, "Поставить на ночь");
     click(&mut desk, ONE)?;
     let state = desk.shared()?.state;
     assert_eq!(desk.update(|cx| state.read(cx).starting().parallel()), 1);
@@ -166,7 +166,7 @@ fn keys_work_after_the_field_of_own_time_is_gone_with_the_cursor() -> Result<()>
     desk.key("cmd-a")?;
     desk.type_text("23:00")?;
     desk.key("enter")?;
-    assert_eq!(button(&mut desk)?, "Начать в 23:00");
+    assert_eq!(button(&mut desk)?, "Поставить на ночь");
     desk.key("cmd-[")?;
     assert_eq!(where_now(&mut desk)?.0, Room::Queue);
     Ok(())
@@ -246,7 +246,7 @@ fn the_main_button_sets_the_start_and_the_same_place_cancels_it() -> Result<()> 
 fn a_set_start_is_cancelled_by_the_same_button() -> Result<()> {
     let (home, live) = project("cancel")?;
     let board = Board::open(&home.join(".config/bdvr"), &live.place.project)?;
-    let plan = Plan { target: epic(), at: None, parallel: 2, accept: false, always: false };
+    let plan = Plan { target: epic(), at: None, parallel: 2, accept: false, always: false, alone: false };
     board.set_plan(Some(&plan))?;
     let mut screen = Screen::read("Start")?;
     screen.ahead.as_mut().expect("ahead макета")["plan"] = serde_json::to_value(&plan)?;
@@ -308,6 +308,26 @@ fn a_late_refusal_is_not_said_under_another_target() -> Result<()> {
     desk.settle()?;
     let said = desk.update(|cx| state.read(cx).starting().refused().map(str::to_owned));
     assert_eq!(said, None);
+    std::fs::remove_dir_all(&home)?;
+    Ok(())
+}
+
+/// Место «Ночью решать самой» на образце «Night».
+const ALONE: (f32, f32) = (996., 215.);
+
+#[test]
+fn deciding_alone_at_night_is_said_and_goes_into_the_start() -> Result<()> {
+    let (home, live) = project("alone")?;
+    let board = Board::open(&home.join(".config/bdvr"), &live.place.project)?;
+    let mut desk = Desk::open_with(Screen::read("Night")?, false, SIZE, Some(live), None)?;
+    open(&mut desk)?;
+    let said = |desk: &mut Desk| read(desk, |start, cx| start.night_banner(cx));
+    let waits = "Одна остановка придётся на ночь, задача подождёт до 08:00";
+    assert_eq!(said(&mut desk)?, Some((waits.into(), Some("Ночью решать самой"))));
+    click(&mut desk, ALONE)?;
+    assert_eq!(said(&mut desk)?, Some(("Ночью решит сама".into(), Some("Вернуть остановки"))));
+    click(&mut desk, MAIN)?;
+    assert!(board.plan()?.is_some_and(|plan| plan.alone));
     std::fs::remove_dir_all(&home)?;
     Ok(())
 }

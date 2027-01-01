@@ -365,6 +365,17 @@ impl Rules {
         known.chain(own.into_iter().map(|o| o.rule)).fold(Rule::default(), Rule::join)
     }
 
+    /// Виды задачи, по чьим правилам она идёт: встроенные с заданным правилом и свои по именам.
+    pub fn ruling(&self, is: &Issue, begun: Option<Level>, touched: &Touched) -> (Vec<Kind>, Vec<String>) {
+        if rate::moded(is) {
+            return (Vec::new(), Vec::new());
+        }
+        let (mut known, own) = self.fitting(is, begun, touched);
+        known.retain(|kind| self.get(*kind).is_some());
+        let own = own.into_iter().map(|o| o.name.clone());
+        (known, own.collect())
+    }
+
     /// Виды задачи и свои виды, что к ней подошли.
     pub(crate) fn fitting(&self, is: &Issue, begun: Option<Level>, touched: &Touched) -> (Vec<Kind>, Vec<&Own>) {
         let mut paths = forest::changing(&is.description);
@@ -410,6 +421,21 @@ fn kinds(is: &Issue, begun: Option<Level>, paths: &BTreeSet<String>, checks: boo
         (Kind::Checks, checks || paths.iter().any(|p| work::is_check(p))),
     ];
     levels.into_iter().chain(signs).filter(|(_, on)| *on).map(|(kind, _)| kind).collect()
+}
+
+/// «Всегда» и правила задачи, пока решают без человека. У денег и входа, базы данных и тронутых проверок —
+/// прежние; у остальных остаются только остановки из файла проекта (`kept`): человек снимает свои, а не его.
+pub fn unattended<'a>(
+    is: &Issue,
+    always: bool,
+    rules: &'a Rules,
+    kept: &'a Rules,
+    begun: Option<Level>,
+    touched: &Touched,
+) -> (bool, &'a Rules) {
+    let (kinds, _) = rules.fitting(is, begun, touched);
+    let risky = kinds.iter().any(|kind| Kind::RISKY.contains(kind));
+    if risky { (always, rules) } else { (false, kept) }
 }
 
 /// Показать ли план до кода. `always` — «Звать меня: всегда»; `coded` — код уже есть: задним числом плана

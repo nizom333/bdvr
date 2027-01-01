@@ -817,3 +817,7 @@
       Проверено `native/tests/auto.rs` и `scripts/native-look.sh AutoFix` светлой темой и тёмной в узком окне.
 - [x] Проверка после задачи гоняет только изменённое (bdvr-auto.20, `scripts/parts.sh`, `.bdvr/check`, `Makefile`): новое окно берёт части по изменённому модулю, старое без своих правок только собирается, тексты и закрытые модули проверяют свои тесты; проверено `tests/parts.rs`.
       Правка одного `src/words/queue.rs` (01.01.2027, тот же компьютер, сборка прогрета): `.bdvr/check` до — 777 с и 1128 тестов при load average 84–164, после — 37 с и 85 тестов при load average 18–74.
+- [x] Ночь на экране «Начать» (bdvr-auto.18, `src/forecast.rs`, `src/kinds.rs`, `src/engine.rs`, `native/src/start/night.rs`): прогноз считает часы очереди и человека, «Ночью решать самой» снимает остановки только этого запуска и не у рискованных видов, карточка называет правило задачи.
+      Проверено `tests/forecast.rs`, `engine`, `kinds`, `native/tests/start.rs` и `scripts/native-look.sh Night` тёмной и светлой темой.
+- [x] Вкладка «По часам» в окне на GPUI (bdvr-auto.11, `native/src/auto/hours.rs`, `chores.rs`): часы очереди и человека закрашиваются мышью и клавишами, дела по расписанию включаются и настраиваются на месте.
+      Проверено `native/tests/auto.rs` и `scripts/native-look.sh AutoTime` светлой и тёмной темой, в узком и широком окне.

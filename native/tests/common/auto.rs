@@ -10,7 +10,7 @@ use bdvr::whatif::{Fix, Missed, Night, WhatIf};
 use bdvr_desk::act;
 use bdvr_desk::auto::Seen;
 use bdvr_desk::decided::Log;
-use bdvr_desk::settings::No;
+use bdvr_desk::settings::{No, Schedule};
 use bdvr_native::state::{Automation, Held};
 use jiff::civil::{Time, date};
 use jiff::tz::TimeZone;
@@ -32,6 +32,9 @@ pub struct Shot {
     /// Файл настроек человека, как он лежит на диске.
     #[serde(default)]
     settings: serde_json::Value,
+    /// Расписания доски: уборка и архитектура.
+    #[serde(default)]
+    every: [u32; 2],
 }
 
 /// Строка «Решила сама»: время местное, чтобы на экране было как в макете.
@@ -86,6 +89,7 @@ impl Ready {
             base: "develop".into(),
             release: Some("main".into()),
             hold: true,
+            every: shot.every,
             layers: vec![settings::layer(Origin::Person, &shot.settings.to_string()).0],
             ..Seen::default()
         };
@@ -136,6 +140,11 @@ impl Automation for Ready {
         let entry = settings::find(key).map_err(No::Refused)?;
         seen.layers = settings::rewritten(&seen.layers, Origin::Person, entry, value);
         Ok(false)
+    }
+
+    fn schedule(&self, what: Schedule, every: u32) -> Result<(), String> {
+        self.seen.lock().expect("снимок").every[usize::from(what == Schedule::Arch)] = every;
+        Ok(())
     }
 
     fn log(&self) -> Result<Log, String> {

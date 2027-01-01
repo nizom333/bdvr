@@ -1,5 +1,6 @@
 //! Слова инспектора.
 use bdvr::kinds::Before;
+use bdvr::kinds::Kind;
 use bdvr::rate::Level;
 use bdvr::view::{Mode, StepName};
 
@@ -178,6 +179,13 @@ pub const RULE_OWN: &str = "Этот режим выбрали вы";
 pub const RULE_ALWAYS: &str = "По правилу «звать меня всегда»";
 pub const RULE_RISKY: &str = "По правилу «рискованное читаете перед основной веткой»";
 pub const RULE_AUTO: &str = "По правилу «сливать без остановки»";
+
+/// «По правилу «сложные»»: названы все виды, чьи правила ведут задачу.
+pub fn by_kinds(kinds: &[Kind], own: &[String]) -> String {
+    let known = kinds.iter().map(|&k| crate::auto::words::kind(k).0.to_lowercase());
+    let names: Vec<String> = known.chain(own.iter().cloned()).map(|name| format!("«{name}»")).collect();
+    format!("По правилу {}", names.join(" и "))
+}
 
 pub const STOP_MARK: &str = "остановка";
 pub const WITH_EPIC: &str = "Потом с эпиком";

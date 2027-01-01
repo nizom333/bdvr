@@ -36,6 +36,11 @@ pub(crate) enum Do {
         value: Option<Value>,
         project: bool,
     },
+    /// «Раз в N эпиков» из доски проекта.
+    Every {
+        what: files::Schedule,
+        every: u32,
+    },
     /// Файл настроек целиком; `from` — каким он должен быть сейчас.
     File {
         shared: bool,
@@ -136,6 +141,7 @@ fn perform(home: &Path, project: &Path, one: Do) -> Result<(), Refused> {
             Ok(Some(why)) => Err((None, crate::words::uncalled(why))),
             Err(why) => Err((None, why)),
         },
+        Do::Every { what, every } => files::schedule(home, project, what, every).map_err(|why| (None, why)),
         Do::File { shared, from, to } => {
             if !bdvr::prefs::weakened(home, project, shared, Some(&from), &to).is_empty() {
                 return Err((None, words::WEAKENS.into()));

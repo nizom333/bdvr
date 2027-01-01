@@ -1,5 +1,6 @@
 //! Сессия, режим задачи и её шаги.
 use crate::parts::reach;
+use bdvr::kinds::Kind;
 use bdvr::list::Mark;
 use bdvr::view::{Mode, Row, State as Step, Step as Line, StepName};
 use bdvr_desk::act::{self, Act, Way};
@@ -46,14 +47,23 @@ fn chosen(seen: &Seen) -> Chosen {
 }
 
 /// Почему задача идёт так.
-pub fn rule(mode: Mode, own: bool, risky: bool, always: bool, stops: &[StepName]) -> &'static str {
+pub fn rule(
+    mode: Mode,
+    own: bool,
+    risky: bool,
+    always: bool,
+    stops: &[StepName],
+    kinds: (&[Kind], &[String]),
+) -> String {
     match () {
         () if own && mode == Mode::Stop => words::RULE_CHOSEN,
         () if own => words::RULE_OWN,
         () if always => words::RULE_ALWAYS,
+        () if !kinds.0.is_empty() || !kinds.1.is_empty() => return words::by_kinds(kinds.0, kinds.1),
         () if risky && stops.contains(&StepName::Base) => words::RULE_RISKY,
         () => words::RULE_AUTO,
     }
+    .into()
 }
 
 impl Inspector {
@@ -133,15 +143,16 @@ impl Inspector {
                         .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(words::MODE))
                         .child(list),
                 )
-                .child(
-                    div().text_size(px(size::SMALL)).line_height(px(size::SMALL_LINE)).text_color(c.dim).child(rule(
+                .child(div().text_size(px(size::SMALL)).line_height(px(size::SMALL_LINE)).text_color(c.dim).child(
+                    rule(
                         is.mode,
                         is.own,
                         row.risky,
                         seen.always,
                         &seen.stops,
-                    )),
-                ),
+                        seen.card.as_ref().map_or((&[], &[]), |k| (&k.kinds, &k.own_kinds)),
+                    ),
+                )),
         )
     }
 
@@ -190,7 +201,7 @@ impl Inspector {
                 Some(self.stop_mark(seen, cx).into_any_element())
             } else {
                 let met = s.state == Step::Ahead && (row.stops.contains(&s.name) || seen.stops.contains(&s.name));
-                met.then(|| mark_of(&c, false).into_any_element())
+                met.then(|| mark_of(&c, true).into_any_element())
             };
             list = list.child(
                 div()

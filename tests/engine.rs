@@ -62,6 +62,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         zone: TimeZone::UTC,
         unplugged: false,
         gone: false,
+        absent: false,
         parallel,
         ahead: false,
         ask: false,
@@ -3305,4 +3306,27 @@ fn a_task_marked_as_the_persons_own_is_handed_to_them_when_the_queue_reaches_it(
 
     assert_eq!(e.step(&view(&f, t(0), 1)), Decision::Prepare { issue: "a".into(), session: None });
     assert!(e.queue().mine.contains("a") && e.queue().plans.is_empty(), "план человеку не нужен");
+}
+
+/// «Ночью решать самой»: без человека план по правилу вида не спрашивают, а у базы данных спрашивают.
+#[test]
+fn deciding_alone_skips_the_rule_stops_only_while_the_person_is_away_and_never_for_the_database() {
+    let task = |file: &str| {
+        let t = json!({"id": "a", "title": "a", "status": "open", "labels": ["group:rel"], "created_at": t(0),
+            "description": format!("- [ ] готово\n## Where to look\n- Change: `{file}`\n")});
+        Forest::new(serde_json::from_value(json!([t])).unwrap())
+    };
+    let first = |file: &str, absent| {
+        let mut e = engine();
+        let mut rules = Rules::default();
+        rules.set(Kind::Medium, Rule { code: true, ..Rule::default() });
+        e.call_rules(rules);
+        e.begin(None, true);
+        let f = task(file);
+        e.step(&View { absent, ..view(&f, t(0), 1) })
+    };
+
+    assert_eq!(first("src/pay.rs", true), launch("a"));
+    assert_eq!(first("src/pay.rs", false), plan("a"), "при человеке остановка стоит");
+    assert_eq!(first("db/migrations/1.sql", true), plan("a"));
 }

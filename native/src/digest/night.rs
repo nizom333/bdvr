@@ -116,7 +116,7 @@ impl Summary {
             .child(words::ALL_DECISIONS)
             .on_click(move |_, _, cx| {
                 to.update(cx, |state, cx| {
-                    state.show_auto_tab(2);
+                    state.show_auto_tab(crate::auto::TAB_LOG);
                     state.go_to(Room::Auto);
                     cx.notify();
                 })
@@ -181,7 +181,7 @@ impl Summary {
                 What::Flaky => this.take_back(key.clone(), backs.clone(), cx),
                 // Новый ответ пишут там, где видно всё решение.
                 What::Answer => this.shared.state.update(cx, |state, cx| {
-                    state.show_auto_tab(2);
+                    state.show_auto_tab(crate::auto::TAB_LOG);
                     state.go_to(Room::Auto);
                     cx.notify();
                 }),

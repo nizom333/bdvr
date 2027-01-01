@@ -1043,7 +1043,7 @@ fn the_word_to_go_on_is_answered_by_a_list_read_after_it() {
         accept: false,
     };
     let whole = Some(Pause::Whole { error: "влейте сами".into() });
-    let begin = Demand::Begin { at: None, parallel: 1 };
+    let begin = Demand::Begin { at: None, parallel: 1, alone: false };
     // Пауза до слова, слово, заведена ли перед ним задача, сколько секунд после него `bd` молчит.
     for (pause, word, filed, silent) in [
         (whole.clone(), &go, true, 0),
@@ -1601,7 +1601,7 @@ fn night_goes_on_after_the_limit_resets() {
 
 #[test]
 fn a_start_by_the_clock_is_a_decision_and_a_word_of_the_person_is_not() {
-    for (word, decisions) in [(None, 1), (Some(Demand::Begin { at: None, parallel: 1 }), 0)] {
+    for (word, decisions) in [(None, 1), (Some(Demand::Begin { at: None, parallel: 1, alone: false }), 0)] {
         let mut w = Fake::new(&[Plan::Closes]);
         w.demands = word.into_iter().map(|word| (600, word)).collect();
         let mut queue = Queue::new(Target::Project, w.now);

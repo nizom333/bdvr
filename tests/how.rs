@@ -386,14 +386,14 @@ fn rules_chosen_on_the_board_replace_the_file_of_the_person_but_not_of_the_proje
     // Идущей очереди правила передают, только когда у неё другие.
     let how = board.note::<How>(how::KEY).unwrap().unwrap();
     let mut queue = Queue::new(Target::Project, Timestamp::now());
-    queue.rules = how.rules.clone();
+    (queue.rules, queue.kept) = (how.rules.clone(), how.project_rules.clone());
     board.save(&queue).unwrap();
     how::send_rules(&board, &how).unwrap();
     assert!(board.demands().unwrap().is_empty());
     queue.rules = Rules::default();
     board.save(&queue).unwrap();
     how::send_rules(&board, &how).unwrap();
-    assert!(matches!(&board.demands().unwrap()[..], [(_, Demand::Rules { rules })] if *rules == how.rules));
+    assert!(matches!(&board.demands().unwrap()[..], [(_, Demand::Rules { rules, .. })] if *rules == how.rules));
 }
 
 #[test]

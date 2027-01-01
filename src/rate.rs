@@ -97,6 +97,11 @@ pub fn oversized(is: &Issue) -> Option<usize> {
     (count > limit(is)).then_some(count)
 }
 
+/// Поделят ли задачу, окажись она сложной: до оценки этого не узнать.
+pub fn may_split(is: &Issue) -> bool {
+    !is.closed() && is.issue_type != "epic" && !mine(is) && criteria(is) > HARD_CRITERIA
+}
+
 /// Не сказано, что значит «готово»: нет ни строки `- [ ]` в описании, ни текста в поле критериев.
 /// Готовой такую объявляла бы сама сессия.
 pub fn unspecified(is: &Issue) -> bool {

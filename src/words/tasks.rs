@@ -228,6 +228,18 @@ pub fn split_done(keep: &str, ids: &[String]) -> String {
     format!("{keep} поделена: {}", ids.join(" → "))
 }
 
+pub const SPLIT_BROKEN: &str = "прошлое деление оборвалось";
+
+/// Очередь делила задачу сама, и не вышло.
+pub fn split_failed(why: &str) -> String {
+    format!("поделить не вышло, иду с целой: {why}")
+}
+
+/// Ни поделить, ни вернуть как было: задача осталась спрятанной.
+pub fn split_stuck(why: &str) -> String {
+    format!("деление оборвалось, и вернуть задачу целой пока не вышло, пробую каждую минуту: {why}")
+}
+
 pub fn defer_splitting(id: &str) -> String {
     format!("{id} спрятана на время bdvr split: вернётся сама")
 }

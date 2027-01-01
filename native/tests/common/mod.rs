@@ -75,6 +75,9 @@ pub struct Screen {
     /// Образец снят с открытым листом.
     #[serde(default)]
     pub reading: bool,
+    /// Образец «Итогов».
+    #[serde(default)]
+    pub digest: Option<digest::Shot>,
     /// Образец «Уборки»: такой экран открывают сразу там.
     #[serde(default)]
     pub clean: Option<clean::Shot>,
@@ -260,6 +263,13 @@ fn root(screen: Screen, dark: bool, live: Option<Live>, memory: Option<PathBuf>,
     screen.cards.into_values().for_each(|card| root.know(card, cx));
     root.show(screen.view, cx);
     root.shared().state.clone().update(cx, |state, _| state.open(pane));
+    if let Some(shot) = screen.digest {
+        root.shared().state.clone().update(cx, |state, cx| {
+            state.digest_by(Arc::new(digest::Ready::new(shot)));
+            state.go_to(Room::Digest);
+            cx.notify();
+        });
+    }
     if let Some(shot) = screen.clean {
         root.shared().state.clone().update(cx, |state, cx| {
             state.clean_by(Arc::new(clean::Ready::new(shot)));
@@ -280,6 +290,7 @@ fn root(screen: Screen, dark: bool, live: Option<Live>, memory: Option<PathBuf>,
 
 pub mod auto;
 pub mod clean;
+pub mod digest;
 pub mod reader;
 pub mod settings;
 pub mod tty;

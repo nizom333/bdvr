@@ -810,3 +810,6 @@
       Проверено `native/tests/auto.rs`, `tests/decided.rs`, `tests/advice.rs`, тестом в `desk/src/decided.rs` и `scripts/native-look.sh AutoLog`.
 - [x] Дела по расписанию (bdvr-auto.10, `src/hours.rs`, `src/driver.rs`, `src/app/queue.rs`, `src/machine.rs`): итоги утром одним уведомлением (`queue.digest_at`), вопросы до часов человека (`queue.hold_questions`), сон Mac (`queue.awake`) и розетка (`queue.plugged`), каждое со своим ключом.
       Проверено `tests/hours.rs`, `engine`, `driver`, `cli` и `native/tests/mac.rs`; питание на Windows не узнаётся и не мешает, экрана ещё нет.
+- [x] Пределы починок и деление больших задач (bdvr-auto.12, `src/settings.rs`, `src/ending.rs`, `src/driver.rs`, `src/split.rs`, `src/app/queue.rs`): `queue.whole_fixes` и `queue.remerges` вместо чисел в коде, 0 — сразу зовёт человека; с `queue.split` большую задачу очередь делит до начала, а не вышло — ведёт целой.
+      Проверено `tests/settings.rs`, `how`, `finish`, `driver`, `split` и `cli` (отказ `bd` на каждом шаге деления).
+- [x] Экран «Итоги» в окне на GPUI (bdvr-auto.15, `native/src/digest/`, `desk/src/digest.rs`): ночь и неделя теми же числами, что у `bdvr digest`, ждущее человека решается на месте; проверено `native/tests/digest.rs`, тестом в `desk/src/digest.rs` и `scripts/native-look.sh Digest`.

@@ -141,11 +141,14 @@ impl Side {
         let tasks = state.view().map(|v| v.sections.iter().map(|s| s.rows.len()).sum());
         let tasks = state.rooms().contains(&Room::Tasks).then_some(tasks);
         let clean = state.rooms().contains(&Room::Clean);
+        let digest = state.rooms().contains(&Room::Digest);
         let queue = self.section("queue", Room::Queue, Icon::Queue, words::QUEUE, None, compact, c, cx);
         let tasks =
             tasks.map(|count| self.section("tasks", Room::Tasks, Icon::Tasks, words::TASKS, count, compact, c, cx));
         let clean = clean.then(|| self.section("clean", Room::Clean, Icon::Clean, words::CLEAN, None, compact, c, cx));
-        div().flex().flex_col().mb(px(12.)).child(queue).children(tasks).children(clean)
+        let digest =
+            digest.then(|| self.section("digest", Room::Digest, Icon::Digest, words::DIGEST, None, compact, c, cx));
+        div().flex().flex_col().mb(px(12.)).child(queue).children(tasks).children(digest).children(clean)
     }
 
     /// Внизу панели, под лимитом: настройки — отдельное окно, а не экран этого.

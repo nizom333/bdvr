@@ -21,7 +21,7 @@ use crate::hours::{Habits, Week};
 use crate::journal::Pulse;
 use crate::kinds::{self, Past};
 use crate::machine::Strain;
-use crate::model::Issue;
+use crate::model::{Issue, PART_PREFIX};
 use crate::pace::{Cause, Limits};
 use crate::plan::Plan;
 use crate::rate::{self, Level};
@@ -87,6 +87,17 @@ pub fn stronger(engine: &mut Engine, world: &mut impl World, forest: &Forest, is
     world.say(Some(issue), &said);
 }
 
+/// Чем кончилось деление задачи самой очередью.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Parted {
+    /// Её уже делили, делит человек, или работа над ней начата.
+    Not,
+    /// ID частей по порядку.
+    Into(Vec<String>),
+    /// Не вышло, и почему; задача целая.
+    Whole(String),
+}
+
 /// Всё, что вне очереди.
 pub trait World: Memory {
     fn now(&self) -> Timestamp;
@@ -147,6 +158,8 @@ pub trait World: Memory {
     /// Оценить сложность задачи, чтобы `model` назвала её модель. Оценка стоит денег: зовётся, только
     /// когда от модели зависит, начинать ли задачу.
     fn size(&mut self, issue: &Issue);
+    /// Поделить слишком большую задачу — один раз. Ошибка — задача могла остаться спрятанной, и зовут снова.
+    fn split(&mut self, issue: &str) -> Result<Parted>;
     /// Модель, на которой пойдёт задача; `None` — ещё неизвестна. `raised` здесь и ниже — уровень, на
     /// который задачу подняли.
     fn model(&self, issue: &Issue, raised: Option<Level>) -> Option<String>;
@@ -493,6 +506,9 @@ struct Eyes {
     checking: HashSet<String>,
     /// Оценённые раньше кода ради правил по видам.
     sized: HashSet<String>,
+    /// Большие задачи, которые уже пробовали поделить; со сроком — осталась спрятанной, и тогда вернуть её
+    /// целой пробуют снова.
+    split: HashMap<String, Option<Timestamp>>,
     /// Что о задачах уже отмечено и какие сны ещё не записаны.
     phases: HashMap<String, Phase>,
     naps: Vec<(Timestamp, Timestamp)>,
@@ -565,6 +581,7 @@ impl Eyes {
             told: HashSet::new(),
             checking: HashSet::new(),
             sized: HashSet::new(),
+            split: HashMap::new(),
             phases: HashMap::new(),
             naps: Vec::new(),
             waits: HashSet::new(),
@@ -1099,7 +1116,10 @@ impl Eyes {
             let battery = if plugged { Some(false) } else { world.on_battery() };
             self.unplugged = battery == Some(true);
             // Оценка стоит денег, а до своих часов и без розетки очередь ничего не начнёт.
-            if shut.is_none() && !self.unplugged && !self.rate_first(world, &before) {
+            if shut.is_none()
+                && !self.unplugged
+                && !(self.rate_first(world, &before, opt) && self.split_first(world, &before, opt))
+            {
                 return Ok(false);
             }
             let (later, mut delays) = self.later(world, &before, opt, shut, battery.is_none());
@@ -1688,14 +1708,75 @@ impl Eyes {
         !ours_issue(queue, id) && !queue.dropped.contains(id) && self.forest.get(id).is_some_and(alone)
     }
 
-    /// Оценивает задачи раньше кода, когда от их сложности или риска зависит, показывать ли план.
-    /// `false` — новые метки не прочитались: начинать рано.
-    fn rate_first(&mut self, world: &mut impl World, queue: &Queue) -> bool {
-        if !queue.rules.rates_first() || queue.always || queue.pause.is_some() {
+    /// Делит слишком большие задачи раньше плана и кода, когда так велел человек. `false` — новый список не
+    /// прочитался: начинать рано.
+    fn split_first(&mut self, world: &mut impl World, queue: &Queue, opt: Options) -> bool {
+        if !opt.patience.split || queue.pause.is_some() || queue.begin.is_some_and(|at| world.now() < at) {
+            return true;
+        }
+        // Без списка сессий не видно, не взялся ли за задачу кто-то другой.
+        let Some(agents) = &self.agents else { return true };
+        let taken: HashSet<&str> = agents.iter().flat_map(|a| self.issues_of(a)).collect();
+        let fresh = |id: &str| {
+            !queue.coded.contains(id)
+                && !queue.launches.contains_key(id)
+                && !queue.plans.contains_key(id)
+                && !taken.contains(id)
+                // Части легли бы рядом с ней, а очередь запущена на неё одну.
+                && queue.target.name() != id
+        };
+        let now = world.now();
+        let again = |id: &str| self.split.get(id).is_none_or(|at| at.is_some_and(|at| at <= now));
+        let rows = self.forest.set(&queue.target).into_iter().flat_map(|s| s.0);
+        let ready: HashSet<String> = rows.filter(|r| r.ready).map(|r| r.id).collect();
+        // Часть второй раз не делят; спрятанную оставил упавший посреди деления процесс, и её доделывают.
+        let big = |is: &Issue| {
+            let part = is.labels.iter().any(|l| l.starts_with(PART_PREFIX));
+            let due = ready.contains(&is.id) && rate::oversized(is).is_some();
+            !rate::mine(is) && !part && (due || is.held() && is.splitting())
+        };
+        // Спрятанной в наборе нет, поэтому все задачи цели.
+        let all = self.forest.all_ids(&queue.target).into_iter();
+        let big: Vec<String> = all
+            .filter(|id| again(id) && fresh(id) && self.starts_itself(queue, id))
+            .filter(|id| self.forest.get(id).is_some_and(big))
+            .map(str::to_owned)
+            .collect();
+        let mut changed = false;
+        for id in big {
+            let first = self.split.insert(id.clone(), None).is_none();
+            match world.split(&id) {
+                Ok(Parted::Not) => continue,
+                Ok(Parted::Into(ids)) => world.say(Some(&id), &words::split_done(&id, &ids)),
+                Ok(Parted::Whole(why)) => world.say(Some(&id), &words::split_failed(&why)),
+                Err(e) => {
+                    self.split.insert(id.clone(), Some(now + LOOK_AGAIN));
+                    if !first {
+                        continue;
+                    }
+                    let why = words::split_stuck(&format!("{e:#}"));
+                    world.say(Some(&id), &why);
+                    let called = world.call(Some(&id), &why);
+                    self.heard(world, "уведомление", called);
+                }
+            }
+            changed = true;
+        }
+        !changed || self.read_tasks(world)
+    }
+
+    /// Оценивает задачи раньше кода, когда от их сложности или риска зависит, показывать ли план и на сколько
+    /// частей делить. `false` — новые метки не прочитались: начинать рано.
+    fn rate_first(&mut self, world: &mut impl World, queue: &Queue, opt: Options) -> bool {
+        let plans = queue.rules.rates_first() && !queue.always;
+        if !(plans || opt.patience.split) || queue.pause.is_some() {
             return true;
         }
         let rows = self.forest.set(&queue.target).into_iter().flat_map(|s| s.0).filter(|r| r.ready);
-        let unknown = |is: &Issue| Level::of(is).is_none() && !rate::moded(is);
+        // Ради одного деления маленькую не оценивают: она цела при любой сложности.
+        let unknown = |is: &Issue| {
+            Level::of(is).is_none() && (plans && !rate::moded(is) || opt.patience.split && rate::may_split(is))
+        };
         let new: Vec<Issue> = rows
             .filter(|r| !queue.coded.contains(&r.id) && self.starts_itself(queue, &r.id) && !self.sized.contains(&r.id))
             .filter_map(|r| self.forest.get(&r.id).filter(|is| unknown(is)).cloned())

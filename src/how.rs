@@ -276,6 +276,9 @@ fn patience(layers: &[Layer]) -> Patience {
         fixes: number("queue.fixes", usual.fixes),
         silence: number("queue.silence", usual.silence),
         stronger: value("queue.stronger", layers).on(),
+        whole_fixes: number("queue.whole_fixes", usual.whole_fixes),
+        remerges: number("queue.remerges", usual.remerges),
+        split: value("queue.split", layers).on(),
     }
 }
 
@@ -429,8 +432,9 @@ impl How {
 
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
     /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
-    /// `queue.fixes`, `queue.silence`, `queue.stronger`, `queue.hours`, `queue.call_command` и [`Habits`]: флагов у них
-    /// нет, а неверную модель или короткий срок иначе не исправить. Отдаёт строки о том, что изменилось. Порядок веток меняет `reflow`, правила видов — `rerule`.
+    /// `queue.fixes`, `queue.silence`, `queue.stronger`, `queue.whole_fixes`, `queue.remerges`, `queue.split`,
+    /// `queue.hours`, `queue.call_command` и [`Habits`]: флагов у них нет, а неверную модель или короткий срок
+    /// иначе не исправить. Отдаёт строки о том, что изменилось. Порядок веток меняет `reflow`, правила видов — `rerule`.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
         // Флага у команды нет: берётся нынешняя.
         self.call_command = value("queue.call_command", files).text().map(str::to_owned);
@@ -508,6 +512,8 @@ impl How {
             ("queue.launches", was.launches, now.launches),
             ("queue.fixes", was.fixes, now.fixes),
             ("queue.silence", was.silence, now.silence),
+            ("queue.whole_fixes", was.whole_fixes, now.whole_fixes),
+            ("queue.remerges", was.remerges, now.remerges),
             ("checks.task_minutes", was_checks.task_minutes, now_checks.task_minutes),
             ("checks.final_minutes", was_checks.final_minutes, now_checks.final_minutes),
             ("checks.accept_minutes", was_checks.accept_minutes, now_checks.accept_minutes),
@@ -516,8 +522,10 @@ impl How {
                 said.push(words::changed(key, &Value::Int(was), &Value::Int(now)));
             }
         }
-        if was.stronger != now.stronger {
-            said.push(words::changed("queue.stronger", &Value::Bool(was.stronger), &Value::Bool(now.stronger)));
+        for (key, was, now) in [("queue.stronger", was.stronger, now.stronger), ("queue.split", was.split, now.split)] {
+            if was != now {
+                said.push(words::changed(key, &Value::Bool(was), &Value::Bool(now)));
+            }
         }
         let now = Session::of(files);
         let was = std::mem::replace(&mut self.session, now.clone());

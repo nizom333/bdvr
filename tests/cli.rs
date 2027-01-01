@@ -20,7 +20,7 @@ use bdvr::how::{self, How};
 use bdvr::lesson::{self, Lesson};
 use bdvr::revert::{self, Span};
 use bdvr::spans::{self, Mark, Phase, Stage};
-use bdvr::store::Store;
+use bdvr::store::{Edit, Store};
 use jiff::{SignedDuration, Timestamp};
 
 #[test]
@@ -985,6 +985,126 @@ fn a_group_that_fails_its_full_run_leaves_develop_alone() {
     assert!(!out.status.success() && said.contains("и после исправлений не выходит"), "{said}");
     assert_eq!(s.git(&["rev-parse", "develop"]), before);
     assert!(s.git(&["branch"]).contains("rel-integration"));
+}
+
+/// Чинить прогон самой запретили: человека зовут после первого же провала, с той же причиной.
+#[test]
+fn a_full_run_the_queue_may_not_repair_calls_the_person_at_once() {
+    let s = landing_group("whole_fixes_off", "exit 7", true);
+    land_groups(&s);
+    assert!(s.run(&["config", "set", "queue.whole_fixes", "0"]).status.success());
+    let out = s.run(&["run", "--group", "rel"]);
+    let said = text(&out);
+    assert!(!out.status.success() && said.contains("Полный прогон не проходит. Вывод прогона: "), "{said}");
+    assert!(!said.contains("и после исправлений") && !said.contains("заведена shop-7"), "{said}");
+    // Передумали: `resume` читает предел заново и чинит столько раз, сколько велено.
+    assert!(s.run(&["config", "set", "queue.whole_fixes", "1"]).status.success());
+    // Первый `resume` показывает правку файла человека, второй — согласие с ней.
+    let asked = text(&s.run(&["resume"]));
+    assert!(asked.contains("queue.whole_fixes: 0 → 1"), "{asked}");
+    let said = asked + &text(&s.run(&["resume"]));
+    assert_eq!(said.matches("заведена shop-7: Полный прогон").count(), 1, "{said}");
+    assert!(said.contains("и после исправлений не выходит: Полный прогон не проходит. Вывод"), "{said}");
+}
+
+/// С `queue.split` большую задачу делит сама очередь, до первой сессии: критерии, проверки и ждущие на месте.
+#[test]
+fn a_task_too_big_is_split_by_the_queue_and_done_by_parts() {
+    let s = Stand::new("queue_split");
+    let store = s.own();
+    let text_of: String = (1..=7).map(|n| format!("- [ ] к{n}\n")).collect();
+    store.edit("shop-pay.1", &Edit { description: Some(&text_of), acceptance: Some(""), ..Edit::default() }).unwrap();
+    // Проходит только в копии последней части.
+    s.file("check.sh", "test -s shop-pay.3.txt\n");
+    let add = s.run(&["accept", "add", "shop-pay.1", "--what", "файл", "--file", "../check.sh"]);
+    assert!(add.status.success(), "{}", text(&add));
+    assert!(s.run(&["config", "set", "queue.split", "да"]).status.success());
+
+    let out = s.run(&["run", "--epic", "pay", "--no-review"]);
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(said.matches("shop-pay.1 → shop-pay.3").count(), 1, "{said}");
+    let all = store.list().unwrap();
+    assert!(all.len() == 4 && all.iter().all(|x| x.closed()), "{all:?}");
+    let get = |id: &str| all.iter().find(|x| x.id == id).unwrap();
+    let both = format!("{}{}", get("shop-pay.1").description, get("shop-pay.3").description);
+    assert_eq!(both, text_of);
+    assert!(get("shop-pay.2").blockers().eq(["shop-pay.3"]), "{all:?}");
+    let calls = fs::read_to_string(s.root.join("calls")).unwrap();
+    let at = |id: &str| calls.find(&format!("/bdvr-implement {id}")).unwrap_or_else(|| panic!("{id}: {calls}"));
+    assert!(at("shop-pay.1") < at("shop-pay.3") && at("shop-pay.3") < at("shop-pay.2"));
+}
+
+/// Процесс упал посреди своего деления: следующая очередь его доделывает. Такое же деление без её записи ведёт
+/// человек, и его она не трогает.
+#[test]
+fn a_split_cut_short_is_finished_only_when_the_queue_began_it() {
+    let criteria: String = (1..=7).map(|n| format!("- [ ] к{n}\\n")).collect();
+    for ours in [true, false] {
+        let s = Stand::new(&format!("queue_split_cut_{ours}"));
+        let big = format!(
+            r#"{{"id":"shop-1","status":"open","title":"Оплата","description":"{criteria}","labels":["group:rel"]}}"#
+        );
+        s.file(
+            "tasks.json",
+            &format!(r#"[{big},{{"id":"shop-2","status":"open","title":"Отчёт","labels":["group:rel"]}}]"#),
+        );
+        s.file("refuse", "create --title=Оплата (часть 2");
+        assert!(!s.run(&["split", "1"]).status.success());
+        if ours {
+            let project = s.root.join("project").canonicalize().unwrap();
+            let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+            board.put("split shop-1", &"Going").unwrap();
+        }
+        assert!(s.run(&["config", "set", "queue.split", "да"]).status.success());
+        let mut queue = s.command(&["run", "--group", "rel", "--no-review"]).spawn().unwrap();
+        s.until(&["log", "shop-2"], "влита в rel-integration");
+        // Чужого недоделанного очередь ждёт и сама не кончится.
+        queue.kill().unwrap();
+        queue.wait().unwrap();
+        let said = text(&s.run(&["log", "shop-1"]));
+        assert_eq!(said.contains("shop-1 → shop-p2"), ours, "{said}");
+        let calls = fs::read_to_string(s.root.join("calls")).unwrap();
+        assert_eq!(calls.contains("/bdvr-implement shop-1"), ours, "{said}");
+    }
+}
+
+/// На чём бы деление ни оборвалось, задача идёт целой, а заведённые части — нет.
+#[test]
+fn a_split_the_queue_could_not_finish_leaves_the_task_whole() {
+    let criteria: String = (1..=7).map(|n| format!("- [ ] к{n}\\n")).collect();
+    for (name, refuse) in [
+        ("hide", "update shop-1 --status deferred"),
+        ("part", "create --title=Оплата (часть 2"),
+        ("waiter", "dep add shop-2"),
+        ("last", "update shop-1 --description"),
+    ] {
+        let s = Stand::new(&format!("queue_split_{name}"));
+        s.file(
+            "tasks.json",
+            &format!(
+                r#"[{{"id":"shop-1","status":"open","title":"Оплата","description":"{criteria}","labels":["group:rel"]}},
+{{"id":"shop-2","status":"open","title":"Отчёт","labels":["group:rel"],"dependencies":[{{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}}]}}]"#
+            ),
+        );
+        s.file("check.sh", "test -s shop-1.txt\n");
+        let add = s.run(&["accept", "add", "shop-1", "--what", "файл", "--file", "../check.sh"]);
+        assert!(add.status.success(), "{}", text(&add));
+        assert!(s.run(&["config", "set", "queue.split", "да"]).status.success());
+        s.file("refuse", refuse);
+        let out = s.run(&["run", "--group", "rel", "--no-review"]);
+        let said = text(&out);
+        assert!(out.status.success(), "{name}: {said}");
+        assert!(!s.root.join("refuse").exists(), "{name}: отказа не было: {said}");
+        assert_eq!(said.matches("поделить не вышло, иду с целой").count(), 1, "{name}: {said}");
+        assert!(!said.contains("bdvr split"), "{name}: {said}");
+        let calls = fs::read_to_string(s.root.join("calls")).unwrap();
+        assert!(calls.contains("/bdvr-implement shop-1") && !calls.contains("/bdvr-implement shop-p2"), "{name}");
+        // Проверка вернулась к ней: после отказа последней команды она была уже у части.
+        assert!(text(&s.run(&["accept", "list", "shop-1"])).contains("файл"), "{name}");
+        let now = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+        assert!(!now.contains("splitting:") && !now.contains("part:"), "{name}: {now}");
+    }
 }
 
 #[test]

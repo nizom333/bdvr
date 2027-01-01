@@ -21,7 +21,7 @@ use jiff::{SignedDuration, Timestamp};
 const SIZE: (u32, u32) = (1440, 900);
 const MARGIN: f32 = 8.;
 /// Переключатель «сама» на экране «Main».
-const CHAIN: (f32, f32) = (227., 454.);
+const CHAIN: (f32, f32) = (227., 482.);
 const COMPACT: f32 = if cfg!(target_os = "macos") { 76. } else { 56. };
 
 fn main_screen() -> Result<Screen> {

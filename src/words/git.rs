@@ -620,3 +620,9 @@ pub fn urgent_alone(release: &str, usual: &str) -> String {
 pub fn flow_elsewhere(open: &str, base: &str) -> String {
     format!("папка проекта открыта на {open}, а настройки читаются из неё: переключите её, git switch {base}")
 }
+
+/// Конец спецификации не вышел, и чинить его сама очередь больше не будет.
+pub fn whole_stuck(title: &str, seen: &str, tried: bool) -> String {
+    let after = if tried { "и после исправлений не выходит: " } else { "" };
+    format!("{after}{title}. {seen}")
+}

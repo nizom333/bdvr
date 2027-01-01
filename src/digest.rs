@@ -179,7 +179,7 @@ fn push<T: Serialize + serde::de::DeserializeOwned>(
     board.put(key, &all.split_off(old))
 }
 
-fn title_note(issue: &str) -> String {
+pub fn title_note(issue: &str) -> String {
     format!("title {issue}")
 }
 
@@ -189,7 +189,7 @@ pub fn titled(board: &Board, issue: &str, title: &str) -> Result<()> {
 }
 
 /// Форма `bdvr digest --json`: описана в `docs/screen.md`, её читает бот.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Digest {
     pub since: Timestamp,
     pub until: Timestamp,
@@ -282,9 +282,10 @@ pub struct Accepted {
     pub line: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
+    #[default]
     None,
     Running,
     Standing,

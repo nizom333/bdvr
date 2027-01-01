@@ -7,6 +7,7 @@ pub mod clean;
 pub mod create;
 pub mod decided;
 pub mod diff;
+pub mod digest;
 pub mod feed;
 pub mod fixes;
 pub mod project;

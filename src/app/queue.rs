@@ -30,7 +30,7 @@ use bdvr::clean::{self, Clean, Kind};
 use bdvr::config::{self, Personal, Stamp};
 use bdvr::decided::{self, Case, Decided};
 use bdvr::digest;
-use bdvr::driver::{self, End, Memory, Options, Outcome, World};
+use bdvr::driver::{self, End, Memory, Options, Outcome, Parted, World};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Cost, Engine, Queue, Raise, Tried, WholeRun, Why, Words};
 use bdvr::environ;
@@ -46,6 +46,7 @@ use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::kinds::{self, Before, Rules, Touched};
 use bdvr::lesson::{self, Lesson};
 use bdvr::machine::Strain;
+use bdvr::merge;
 use bdvr::model::{HUMAN_LABEL, Issue, Status};
 use bdvr::notify;
 use bdvr::pace::Limits;
@@ -63,6 +64,7 @@ use bdvr::settings::{self, Layer, Value};
 use bdvr::setup;
 use bdvr::shelf;
 use bdvr::spans::{self, Mark, Phase, Sleep, Stage};
+use bdvr::split;
 use bdvr::study;
 use bdvr::tasks::Door;
 use bdvr::tidy;
@@ -130,8 +132,18 @@ pub(crate) fn whole_note(epic: &str) -> String {
     format!("whole {epic}")
 }
 
-/// Сколько задач об этом заводить подряд, прежде чем звать человека.
-pub(crate) const WHOLE_TRIES: u32 = 2;
+/// Запись доски: на чём остановилось деление этой задачи очередью. Она же — почему второй раз не делят.
+fn split_note(issue: &str) -> String {
+    format!("split {issue}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Cut {
+    Going,
+    /// Не вышло, собираем обратно: доделывать такое деление уже нельзя, его части закрыты.
+    Undoing,
+    Over,
+}
 
 /// Сколько ждать при остановке очереди: проверку задачи (до 20 мин) и уборку полного прогона.
 pub(crate) const HALT_WAIT: Duration = Duration::from_secs(30 * 60);
@@ -1307,6 +1319,7 @@ impl Real {
         let also = also(&work, &how.flow)?;
         let accept_changes = how.passes_risky();
         let (unseen, review, minutes) = (how.no_review, how.review, how.checks.final_minutes);
+        let remerges = how.patience.remerges;
         let full = spec.is_some() || matches!(self.target, Target::Group(_)) && how.land_groups;
         let accept_limit = bdvr::finish::minutes(how.checks.accept_minutes);
         let logs = self.board.checks(&name);
@@ -1353,6 +1366,7 @@ impl Real {
             person,
             review,
             minutes,
+            remerges,
             later,
             accept: self.accept.clone(),
             accept_limit,
@@ -1835,7 +1849,9 @@ impl Real {
             }
         };
         let tries = self.board.note::<u32>(&note)?.unwrap_or(0);
-        if tries >= WHOLE_TRIES {
+        // Из записи доски, как и срок прогона: `resume` мог поменять это у идущей очереди.
+        let most = self.board.note::<How>(how::KEY)?.unwrap_or_default().patience.whole_fixes;
+        if tries >= most {
             // Человек вернёт очередь, когда разберётся: счёт начинается заново.
             self.board.put(&note, &0)?;
             let seen = if failed.is_empty() {
@@ -1843,7 +1859,7 @@ impl Real {
             } else {
                 format!("Не прошло:\n{text}")
             };
-            return Ok(End::Stuck(format!("и после исправлений не выходит: {title}. {seen}")));
+            return Ok(End::Stuck(words::whole_stuck(&title, &seen, tries > 0)));
         }
         let end = if failed.is_empty() { self.open_task(&title, &text)? } else { self.open_again(&failed)? };
         self.board.put(&note, &(tries + 1))?;
@@ -2092,6 +2108,16 @@ impl Real {
         }
     }
 
+    /// Работа над задачей уже начиналась: у неё есть сессия, ветка или рабочая копия.
+    fn worked(&self, id: &str) -> Result<bool> {
+        let branch = rules::task_branch(id);
+        let kept = match &self.work {
+            Some(work) => work.dir(id).exists() || work.has(&branch)?,
+            None => false,
+        };
+        Ok(kept || self.board.costs()?.contains_key(id))
+    }
+
     /// Готовит рабочую копию задачи и её записи; начатую копию берёт как есть.
     fn copy(&mut self, is: &Issue) -> Result<()> {
         // С доски: `resume` мог поменять настройки у идущей очереди.
@@ -2325,6 +2351,47 @@ impl World for Real {
                 self.say(None, &format!("{e:#}. {}", words::UNRATED));
             }
         }
+    }
+
+    fn split(&mut self, id: &str) -> Result<Parted> {
+        let note = split_note(id);
+        let was = self.board.note::<Cut>(&note)?;
+        if was == Some(Cut::Over) {
+            return Ok(Parted::Not);
+        }
+        let forest = Forest::new(self.tasks.list()?);
+        // Метка деления без нашей записи — его ведёт человек.
+        if was.is_none() && (forest.get(id).is_some_and(Issue::splitting) || self.worked(id)?) {
+            return Ok(Parted::Not);
+        }
+        let (checks, tree) = (self.accept.clone(), self.claude.project.clone());
+        let why = if was == Some(Cut::Undoing) {
+            words::SPLIT_BROKEN.to_owned()
+        } else {
+            self.board.put(&note, &Cut::Going)?;
+            let plan = split::plan(&forest, id, &merge::taken(&self.board)?);
+            match plan.and_then(|plan| split::apply(&self.tasks, &checks, &tree, &plan)) {
+                Ok(ids) => {
+                    self.board.put(&note, &Cut::Over)?;
+                    return Ok(Parted::Into(ids));
+                }
+                // Совет повторить команду — человеку, что её набрал, а не здесь.
+                Err(e) => {
+                    let said = e.chain().map(ToString::to_string).filter(|s| *s != words::split_half(id));
+                    said.collect::<Vec<_>>().join(": ")
+                }
+            }
+        };
+        self.board.put(&note, &Cut::Undoing)?;
+        let now = Forest::new(self.tasks.list().with_context(|| why.clone())?);
+        // Отказала уже последняя команда или её запись: деление на деле кончено.
+        if let Some(ids) = split::finished(&now, id) {
+            self.board.put(&note, &Cut::Over)?;
+            return Ok(Parted::Into(ids));
+        }
+        split::undo(&self.tasks, &checks, &tree, &now, id).with_context(|| why.clone())?;
+        self.board.put(&note, &Cut::Over)?;
+        Ok(Parted::Whole(why))
     }
 
     fn launch(&mut self, is: &Issue, raised: Option<Level>) -> Result<String> {
@@ -3164,7 +3231,9 @@ pub(crate) fn start(
     how.settle_rules(&config::applied(home, project).0).iter().for_each(|line| world.say(None, line));
     world.board.put(how::KEY, &how)?;
     how::keep_loaded(&world.board, &read, true)?;
-    let big = oversized(&forest, &target);
+    let mut big = oversized(&forest, &target);
+    // Остальных очередь поделит сама, а ту, на которую запущена, — нет.
+    big.retain(|(id, _)| !how.patience.split || *id == target.name());
     if !big.is_empty() {
         world.say(None, &words::oversized_list(&big));
     }

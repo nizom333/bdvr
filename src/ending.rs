@@ -36,9 +36,6 @@ use crate::work::{Range, Tips, Work};
 /// Полный прогон проекта: его пишет человек. Нет его — целое проверяет `CHECK`.
 pub const SCRIPT: &str = ".bdvr/final";
 
-/// Сколько раз начинать заново, если ветку сдвинули, пока шли прогон и ревью.
-const RACES: usize = 3;
-
 /// Через сколько минут повторять ревью, которому помешали сеть или сервер; дальше — как последнее.
 const AGAIN: [i64; 4] = [1, 5, 15, 30];
 
@@ -156,6 +153,8 @@ pub struct Ending {
     pub review: Rules,
     /// `checks.final_minutes`: срок полного прогона.
     pub minutes: u32,
+    /// `queue.remerges`: сколько раз начинать заново, если ветку сдвинули, пока шли прогон и ревью.
+    pub remerges: u32,
     /// Задачи, чьи приёмочные проверки отложены (`session.tests: later`), и отпечатки этих проверок.
     pub later: Vec<(String, Prints)>,
     /// Папка приёмочных проверок всех проектов.
@@ -331,6 +330,7 @@ impl Ending {
             person: None,
             review: Rules::default(),
             minutes,
+            remerges: crate::engine::MAX_REMERGES,
             later: Vec::new(),
             accept: PathBuf::new(),
             accept_limit: Duration::ZERO,
@@ -354,7 +354,8 @@ impl Ending {
         let logs = self.logs.join(rules::task_branch(&name));
         let flow = Flow { land: Land::Auto, ..self.flow.clone() };
         let (stop, person) = (self.stop.clone(), self.person.clone());
-        let plain = Self { stop, person, ..Self::bare(name, work, flow, self.minutes, logs) };
+        let remerges = self.remerges;
+        let plain = Self { stop, person, remerges, ..Self::bare(name, work, flow, self.minutes, logs) };
         if let Some(whole) = plain.gather(out)? {
             return Ok(Err(plain.failed(whole)));
         }
@@ -806,7 +807,7 @@ impl Ending {
         let past = self.past();
         let agreed = !self.is_bare() && self.flow.land != Land::Pr && (self.seen() || past.shown.is_some());
         let mut first = None;
-        for _ in 0..RACES {
+        for _ in 0..=self.remerges {
             if let Some(whole) = self.gather(out)? {
                 return Ok(whole);
             }

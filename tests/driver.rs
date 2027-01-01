@@ -9,7 +9,7 @@ use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
 use bdvr::decided::{Case, Decided};
 use bdvr::dolt::Down;
-use bdvr::driver::{self, End, Memory, Options, Outcome, World};
+use bdvr::driver::{self, End, Memory, Options, Outcome, Parted, World};
 use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, State, Tried, WholeRun, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
@@ -216,6 +216,12 @@ struct Fake {
     hidden: Option<&'static str>,
     /// Задачи, чью сложность спросили.
     sized: Vec<String>,
+    /// Задачи, которые очередь велела поделить.
+    parted: Vec<String>,
+    /// Сколько раз ни поделить, ни вернуть целой не выйдет.
+    stuck: u32,
+    /// На что делится задача или почему не делится.
+    parts: Result<Vec<&'static str>, &'static str>,
     /// Метка, которую ставит оценка; без неё оценить не выходит.
     grade: Option<&'static str>,
     /// Копии, приготовленные человеку, и сколько сессий к тому времени закрыли.
@@ -241,7 +247,15 @@ const OPT: Options = Options {
     cap_bug_tokens: 3_000_000,
     min_free: 5_000_000_000,
     fresh_above: None,
-    patience: Patience { launches: 3, fixes: 3, silence: 60, stronger: true },
+    patience: Patience {
+        launches: 3,
+        fixes: 3,
+        silence: 60,
+        stronger: true,
+        whole_fixes: 2,
+        remerges: 2,
+        split: false,
+    },
     stay: false,
 };
 
@@ -347,6 +361,9 @@ impl Fake {
             started_over: Vec::new(),
             hidden: None,
             sized: Vec::new(),
+            parted: Vec::new(),
+            stuck: 0,
+            parts: Err("bd отказал"),
             grade: None,
             prepared: Vec::new(),
             saves: Vec::new(),
@@ -739,6 +756,28 @@ impl World for Fake {
         let rated = self.issues.iter_mut().filter(|i| i.id == is.id);
         rated.for_each(|i| i.labels.extend(self.grade.map(str::to_owned)));
     }
+    fn split(&mut self, issue: &str) -> Result<Parted> {
+        self.parted.push(issue.to_owned());
+        if self.stuck > 0 {
+            self.stuck -= 1;
+            self.issues[0].status = Status::Deferred;
+            self.issues[0].labels = vec!["splitting:12345678".into()];
+            bail!("bd молчит");
+        }
+        self.issues[0].status = Status::Open;
+        self.issues[0].labels.clear();
+        let ids = match &self.parts {
+            Ok(ids) => ids.clone(),
+            Err(why) => return Ok(Parted::Whole((*why).to_owned())),
+        };
+        self.issues.retain(|is| !ids.contains(&is.id.as_str()));
+        for id in &ids {
+            let part = json!({"id": id, "status": "open", "title": "часть", "description": "- [ ] а"});
+            self.issues.push(serde_json::from_value(part)?);
+        }
+        let ids = ids.into_iter().map(str::to_owned).collect();
+        Ok(Parted::Into(ids))
+    }
     fn chosen(&self, _: &Issue, _: &str) -> Option<String> {
         self.chosen.map(str::to_owned)
     }
@@ -1094,6 +1133,90 @@ fn a_task_is_rated_before_the_plan_when_a_rule_depends_on_it() {
         driver::run(&mut Engine::new(queue), &mut w, OPT).unwrap();
         assert_eq!((w.sized.len(), w.launches), (sized, launches), "{kind:?} {grade:?}: {:?}", w.said);
     }
+}
+
+const SPLITS: Options = Options { patience: Patience { split: true, ..OPT.patience }, ..OPT };
+
+/// Одна готовая задача с семью критериями — больше шести, что помещаются в сессию.
+fn big() -> Fake {
+    // Второй план — для будущей части.
+    let mut w = Fake::new(&[Plan::Ready, Plan::Ready]);
+    w.issues.truncate(1);
+    w.issues[0].description = "- [ ] к\n".repeat(7);
+    w
+}
+
+fn part_all(w: &mut Fake, target: Target, opt: Options) -> (Outcome, Queue) {
+    let mut engine = Engine::new(Queue::new(target, w.now));
+    let out = driver::run(&mut engine, w, opt).unwrap();
+    (out, engine.queue().clone())
+}
+
+#[test]
+fn a_task_too_big_is_split_once_before_it_starts() {
+    let mut w = big();
+    w.parts = Ok(vec!["t-0", "t-1"]);
+    let (out, q) = part_all(&mut w, Target::Project, SPLITS);
+    assert_eq!((out, w.launches), (Outcome::Finished, 2), "{:?}", w.said);
+    assert_eq!((&w.parted[..], &q.done[..]), (&["t-0".to_owned()][..], &["t-0".to_owned(), "t-1".into()][..]));
+    assert!(w.said.iter().any(|s| s.contains("t-0 → t-1")), "{:?}", w.said);
+}
+
+#[test]
+fn a_task_that_could_not_be_split_goes_whole() {
+    let mut w = big();
+    let (out, _) = part_all(&mut w, Target::Project, SPLITS);
+    assert_eq!((out, w.launches, w.parted.len()), (Outcome::Finished, 1, 1), "{:?}", w.said);
+    assert!(w.said.iter().any(|s| s.contains("иду с целой: bd отказал")), "{:?}", w.said);
+}
+
+/// Не вышло и вернуть как было: об этом говорят один раз, а пробуют, пока не выйдет.
+#[test]
+fn a_task_left_hidden_by_a_split_is_put_back_later() {
+    let mut w = big();
+    w.stuck = 2;
+    let (out, _) = part_all(&mut w, Target::Project, SPLITS);
+    assert_eq!((out, w.launches, w.parted.len()), (Outcome::Finished, 1, 3), "{:?}", w.said);
+    let told = w.called.iter().filter(|c| c.contains("bd молчит")).count();
+    assert!(told == 1 && (120..300).contains(&w.secs()), "{told} {}", w.secs());
+}
+
+#[test]
+fn only_a_big_task_the_queue_has_not_begun_is_split() {
+    let none = |mut w: Fake, target, opt, what: &str| {
+        w.parts = Ok(vec!["t-0", "t-1"]);
+        part_all(&mut w, target, opt);
+        assert!(w.parted.is_empty(), "{what}: {:?}", w.said);
+    };
+    none(big(), Target::Project, OPT, "выключено");
+    none(big(), Target::Epic("t-0".into()), SPLITS, "очередь запущена на неё одну");
+    let mut small = big();
+    small.issues[0].description = "- [ ] к\n".repeat(6);
+    none(small, Target::Project, SPLITS, "шесть критериев");
+    let mut part = big();
+    part.issues[0].labels.push("part:t-9:12345678:2".into());
+    none(part, Target::Project, SPLITS, "уже часть");
+}
+
+/// У сложной задачи предел — три критерия, а сложность называет только оценка.
+#[test]
+fn a_task_is_rated_before_it_is_split() {
+    let mut w = big();
+    w.issues[0].description = "- [ ] к\n".repeat(4);
+    (w.grade, w.parts) = (Some("complexity:hard"), Ok(vec!["t-0", "t-1"]));
+    part_all(&mut w, Target::Project, SPLITS);
+    assert_eq!((w.sized.first(), w.parted.len()), (Some(&"t-0".to_owned()), 1), "{:?}", w.said);
+}
+
+/// Процесс упал посреди деления: задача спрятана, в наборе её нет, и без доделки она пропала бы.
+#[test]
+fn a_split_cut_short_is_finished_by_the_next_queue() {
+    let mut w = big();
+    w.issues[0].status = Status::Deferred;
+    w.issues[0].labels.push("splitting:12345678".into());
+    w.parts = Ok(vec!["t-0", "t-1"]);
+    let (_, q) = part_all(&mut w, Target::Project, SPLITS);
+    assert_eq!((w.parted.len(), q.done.len()), (1, 2), "{:?}", w.said);
 }
 
 #[test]

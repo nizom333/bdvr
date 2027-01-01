@@ -134,16 +134,27 @@ pub(super) fn page(shared: &Shared, c: Theme, title: String, said: String, cx: &
         .child(group(c).ml_auto().children(pause(shared, state)).child(marked_find(shared)).child(inspector(shared)))
 }
 
-pub(super) fn screen(shared: &Shared, c: Theme, title: String, said: String, middle: Segmented, cx: &App) -> Div {
+/// `under` — переключатель второй строкой: в ряд с названием он не помещается.
+pub(super) fn screen(
+    shared: &Shared,
+    c: Theme,
+    title: String,
+    said: String,
+    middle: Segmented,
+    under: bool,
+    cx: &App,
+) -> Div {
     let state = shared.state.read(cx);
-    div()
+    let (beside, below) = if under { (None, Some(middle)) } else { (Some(middle), None) };
+    let row = div()
         .flex()
         .items_center()
         .gap_x(px(10.))
         .child(trail(shared, c, state))
         .child(name_box(c, title, said).mr(px(14.)))
-        .child(middle)
-        .child(group(c).ml_auto().children(pause(shared, state)).child(marked_find(shared)))
+        .children(beside)
+        .child(group(c).ml_auto().children(pause(shared, state)).child(marked_find(shared)));
+    div().flex().flex_col().gap(px(10.)).child(row).children(below.map(|middle| div().flex().child(middle)))
 }
 
 /// Назначенный запуск вместо подписи; щелчок открывает его экран начала.

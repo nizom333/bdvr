@@ -5,6 +5,7 @@ mod common;
 use anyhow::Result;
 use bdvr::view::{State as Done, View};
 use bdvr_native::parts::Spot;
+use common::reader::Reader;
 use common::{Desk, Screen};
 
 fn started() -> Result<Desk> {
@@ -122,6 +123,22 @@ fn the_guide_walks_only_the_places_on_the_screen() -> Result<()> {
     desk.guide()?;
     let (_, there) = desk.guided()?.expect("обход открыт");
     assert!(!there.contains(&Spot::Inspector) && there.contains(&Spot::Timeline), "{there:?}");
+    Ok(())
+}
+
+#[test]
+fn the_guide_names_the_new_screens() -> Result<()> {
+    let mut reader = Reader::open("Main", (1428, 866))?;
+    reader.guide()?;
+    let mut said = Vec::new();
+    for _ in 0..12 {
+        said.extend(reader.nodes()?.into_iter().map(|n| n.name));
+        reader.press("right")?;
+    }
+    let pages = "Очередь: что идёт сейчас. Задачи: весь список. Итоги: что сделано за ночь. Уборка: что можно удалить.";
+    assert!(said.iter().any(|s| s == pages), "{said:#?}");
+    let set = "Автоматика: когда вас звать. Настройки: всё остальное,";
+    assert!(said.iter().any(|s| s.starts_with(set)), "{said:#?}");
     Ok(())
 }
 

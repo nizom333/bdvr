@@ -3,7 +3,7 @@ use std::path::{Component, Path};
 
 use bdvr::kinds::{Own, Rule, Rules, Sign};
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, Focusable, Role, Window, div, px};
+use gpui::{Context, Div, Entity, FocusHandle, Focusable, Role, Window, div, px};
 
 use super::{Auto, words};
 use crate::parts::{Button, Icon, Input, Segmented, Typed, named};
@@ -16,6 +16,8 @@ pub(super) struct Form {
     value: Entity<Input>,
     by_path: bool,
     no: Option<&'static str>,
+    /// Что открыло форму: туда клавиатура и возвращается.
+    back: Option<FocusHandle>,
 }
 
 /// Вид из набранного или почему его не завести.
@@ -62,15 +64,16 @@ impl Auto {
             Some(Sign::Label(label)) => (false, label.clone()),
             None => (false, String::new()),
         };
+        let back = window.focused(cx);
         let mut field = |name: &'static str, text: String| {
             let input = cx.new(|cx| {
                 let mut input = Input::new(&self.shared, name, cx).placeholder(name);
                 input.set_text(text, cx);
                 input
             });
-            cx.subscribe(&input, |this: &mut Self, _, typed: &Typed, cx| {
+            cx.subscribe_in(&input, window, |this: &mut Self, _, typed: &Typed, window, cx| {
                 if *typed == Typed::Submit {
-                    this.submit(cx);
+                    this.submit(window, cx);
                 }
             })
             .detach();
@@ -79,11 +82,18 @@ impl Auto {
         let name = field(words::NAME, was.as_ref().map_or_else(String::new, |o| o.name.clone()));
         let value = field(words::SIGN, value);
         name.focus_handle(cx).focus(window, cx);
-        self.form = Some(Form { was, name, value, by_path, no: None });
+        self.form = Some(Form { was, name, value, by_path, no: None, back });
         cx.notify();
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(back) = self.form.take().and_then(|form| form.back) {
+            window.focus(&back, cx);
+        }
+        cx.notify();
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(form), Some(seen)) = (&mut self.form, &self.seen) else { return };
         let was = form.was.clone();
         let name = form.name.read(cx).text().to_owned();
@@ -96,7 +106,7 @@ impl Auto {
                 cx.notify();
             }
             Ok(own) => {
-                self.form = None;
+                self.close(window, cx);
                 let title = words::undo_own(&own.name);
                 let set = move |chosen: &mut Rules| {
                     let old = was.as_ref().map_or(own.name.as_str(), |o| o.name.as_str());
@@ -132,12 +142,9 @@ impl Auto {
             });
         let save = if form.was.is_some() { words::SAVE } else { words::CREATE };
         let save = Button::new("auto-own-save", &self.shared, save).primary().disabled(theirs);
-        let save = save.on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
+        let save = save.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
         let cancel = Button::new("auto-own-cancel", &self.shared, words::CANCEL);
-        let cancel = cancel.on_click(cx.listener(|this, _, _, cx| {
-            this.form = None;
-            cx.notify();
-        }));
+        let cancel = cancel.on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
         let remove = form.was.as_ref().filter(|_| !theirs).map(|was| {
             let name = was.name.clone();
             let remove = Button::new("auto-own-remove", &self.shared, words::REMOVE).icon(Icon::Trash);

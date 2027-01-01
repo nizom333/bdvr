@@ -2,9 +2,9 @@
 pub(crate) mod words;
 
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, Keystroke, Pixels, Window, canvas, div, px};
+use gpui::{Context, Div, FontWeight, Keystroke, Pixels, Role, Window, canvas, div, px};
 
-use crate::parts::{Button, Icon, Shared, Spot};
+use crate::parts::{Button, Icon, Shared, Spot, named};
 use crate::theme::{Theme, size};
 
 /// Порядок обхода.
@@ -137,7 +137,7 @@ impl Guide {
                     ),
             )
             .child(div().text_size(px(17.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(text)
+            .child(named(div().id("guide-said"), Role::Label, text.clone()).child(text))
             .child(
                 div().flex().justify_end().mt(px(8.)).child(
                     Button::new("guide-next", &self.shared, if last { words::DONE } else { words::NEXT })

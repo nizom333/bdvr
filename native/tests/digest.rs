@@ -87,6 +87,28 @@ fn a_question_is_answered_in_your_own_words() -> Result<()> {
 }
 
 #[test]
+fn a_cancelled_answer_gives_the_cursor_back() -> Result<()> {
+    let shot = serde_json::json!({ "issue": "shop-7", "title": "Доставка", "text": "Курьером или почтой?",
+        "answers": true, "options": ["курьером", "почтой"] });
+    let night = Night { todo: vec![common::digest::todo(&shot)], ..Night::default() };
+    let (mut reader, _) = open_with(Ready::of(night))?;
+    for name in ["Ответить: Доставка", "Отмена"] {
+        let mut found = false;
+        for _ in 0..80 {
+            reader.press("tab")?;
+            if reader.focused()?.as_deref() == Some(name) {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "до «{name}» Tab не дошёл");
+        reader.press("enter")?;
+    }
+    assert_eq!(reader.focused()?.as_deref(), Some("Ответить: Доставка"));
+    Ok(())
+}
+
+#[test]
 fn taking_work_back_asks_first() -> Result<()> {
     let (mut reader, ready) = open()?;
     press(&mut reader, "Убрать эпик из develop…")?;

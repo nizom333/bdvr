@@ -3,7 +3,7 @@ use bdvr::decided::Back;
 use bdvr_desk::act::{self, Act};
 use bdvr_desk::digest as core;
 use gpui::prelude::*;
-use gpui::{Context, Entity, Focusable, Window};
+use gpui::{Context, Entity, FocusHandle, Focusable, Window};
 
 use super::{Summary, words};
 use crate::parts::{Input, Typed};
@@ -18,6 +18,8 @@ pub(super) struct Doing {
     pub(super) confirm: Option<(String, String, Vec<Back>)>,
     /// Пишут ответ агенту этой задачи.
     pub(super) reply: Option<(String, Entity<Input>)>,
+    /// Что открыло поле ответа: туда клавиатура и возвращается.
+    pub(super) from: Option<FocusHandle>,
 }
 
 impl Doing {
@@ -85,6 +87,7 @@ impl Summary {
             }
         })
         .detach();
+        self.doing.from = window.focused(cx);
         input.focus_handle(cx).focus(window, cx);
         self.doing.reply = Some((issue, input));
         cx.notify();

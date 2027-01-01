@@ -112,7 +112,9 @@ const HEADS: [&str; 5] = ["Нужны вы", "В работе", "Делаете 
 #[test]
 fn the_new_screens_keep_every_control_inside_the_window_and_apart() -> Result<()> {
     let mut wrong = Vec::new();
-    for name in ["Tasks", "TasksKanban", "NewTask", "NewHot", "Start", "Read", "SessionAsk", "SessionFull"] {
+    let names = ["Tasks", "TasksKanban", "NewTask", "NewHot", "Start", "Read", "SessionAsk", "SessionFull"];
+    let auto = ["Digest", "Clean", "AutoWhen", "AutoFix", "AutoTime", "AutoLog", "Night", "Calm"];
+    for name in names.into_iter().chain(auto) {
         for extent @ (width, height) in [(720, 520), (1000, 700), (1440, 900), (2560, 1440)] {
             let mut reader = Reader::open(name, extent)?;
             let controls: Vec<_> = reader
@@ -146,6 +148,26 @@ fn the_new_screens_keep_every_control_inside_the_window_and_apart() -> Result<()
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn tab_brings_into_view_what_it_walks_to_in_the_smallest_window() -> Result<()> {
+    for name in ["Digest", "Clean", "AutoWhen", "AutoFix", "AutoLog"] {
+        let mut reader = Reader::open(name, (720, 520))?;
+        let mut below = Vec::new();
+        for _ in 0..60 {
+            // Нажать и отпустить: прокрутка идёт по отпусканию.
+            reader.press("tab")?;
+            let Some(said) = reader.focused()? else { continue };
+            let nodes = reader.nodes()?;
+            let Some(at) = nodes.iter().find(|n| n.name == said).and_then(|n| n.bounds) else { continue };
+            if f32::from(at.top()) < 0. || f32::from(at.bottom()) > 520. {
+                below.push(format!("{said}: {at:?}"));
+            }
+        }
+        assert!(below.is_empty(), "{name}: под клавиатурой не видно: {below:?}");
+    }
     Ok(())
 }
 

@@ -12,7 +12,7 @@ use bdvr::clean::{Item, Kind};
 use bdvr::words::space;
 use bdvr_desk::clean::Seen;
 use gpui::prelude::*;
-use gpui::{Context, ScrollHandle, Window, div, px};
+use gpui::{Context, FocusHandle, ScrollHandle, Window, div, px};
 
 use crate::parts::{Icon, Scroll, Segmented, Shared};
 use crate::state::{Cleaner, Room};
@@ -47,6 +47,8 @@ pub struct Clean {
     error: Option<String>,
     /// Что назвали в вопросе: убирается ровно это.
     confirm: Option<Vec<Item>>,
+    /// «Убрать всё»: под вопросом кнопки нет, а клавиатура потом возвращается к ней.
+    asker: FocusHandle,
     done: Option<Done>,
     /// Что сказал поиск или запись в задачи.
     told: Vec<String>,
@@ -74,6 +76,7 @@ impl Clean {
             busy: None,
             error: None,
             confirm: None,
+            asker: cx.focus_handle(),
             done: None,
             told: Vec::new(),
             open: HashSet::new(),
@@ -195,7 +198,7 @@ impl Clean {
                     cx.notify();
                 })
             });
-        crate::top::screen(&self.shared, c, words::TITLE.into(), said, middle, cx)
+        crate::top::screen(&self.shared, c, words::TITLE.into(), said, middle, false, cx)
     }
 }
 
@@ -204,7 +207,7 @@ impl Render for Clean {
         let c = self.shared.theme(window);
         let header = self.header(c, cx);
         // Поля у содержимого, а не у области прокрутки: полоса ложится в поле.
-        let body = div().flex().flex_col().px(px(14.)).pt(px(16.)).pb(px(12.));
+        let body = div().flex().flex_col().px(px(14.)).pt(px(12.)).pb(px(12.));
         let error = self.error.clone().map(|why| parts::alert(&c, why));
         let body = body.children(error);
         let body = match &self.seen {
@@ -224,7 +227,7 @@ impl Render for Clean {
             .flex()
             .flex_col()
             .pt_3()
-            .child(header.px(px(14.)))
+            .child(header.px(px(14.)).pb(px(4.)))
             .child(div().flex_1().min_h_0().child(self.scroll.area("clean", &c, body)))
     }
 }

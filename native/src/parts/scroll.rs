@@ -57,6 +57,15 @@ impl Scroll {
                     .overflow_y_scroll()
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.handle)
+                    .on_key_up({
+                        let handle = self.handle.clone();
+                        move |_, window, cx| {
+                            if let Some(at) = super::reach::reached(cx) {
+                                reveal(&handle, &ScrollHandle::new(), at);
+                                window.refresh();
+                            }
+                        }
+                    })
                     .child(content),
             )
             .child(self.bar(c))

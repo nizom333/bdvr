@@ -32,6 +32,7 @@ pub fn step(spot: Spot, about: &About) -> (&'static str, String) {
             let pages = [
                 (Room::Queue, "Очередь: что идёт сейчас."),
                 (Room::Tasks, "Задачи: весь список."),
+                (Room::Digest, "Итоги: что сделано за ночь."),
                 (Room::Clean, "Уборка: что можно удалить."),
             ];
             let there: Vec<&str> = pages.iter().filter(|p| about.rooms.contains(&p.0)).map(|p| p.1).collect();
@@ -51,6 +52,9 @@ pub fn step(spot: Spot, about: &About) -> (&'static str, String) {
             "Лимит подписки",
             text("Сколько агенты потратили за 5 часов и за неделю. У чёрточки очередь перестанет брать новые задачи."),
         ),
+        Spot::Settings if about.rooms.contains(&Room::Auto) => {
+            ("Настроить", format!("Автоматика: когда вас звать. Настройки: всё остальное, {}.", about.settings))
+        }
         Spot::Settings => {
             ("Настройки", format!("Всё, что настраивается: когда звать, ветки, модели. Клавиши: {}.", about.settings))
         }

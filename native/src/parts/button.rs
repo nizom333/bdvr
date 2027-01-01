@@ -1,6 +1,6 @@
 //! Кнопка: обычная, главная, занятая и недоступная. Нажатая сразу чуть меньше.
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, ElementId, FontWeight, MouseButton, Role, SharedString, Window, div, px};
+use gpui::{App, ClickEvent, ElementId, FocusHandle, FontWeight, MouseButton, Role, SharedString, Window, div, px};
 
 use super::motion::{self, O, PRESS, Tween};
 use super::{Icon, Shared, icon, reach, tip};
@@ -30,6 +30,7 @@ pub struct Button {
     /// Своя подложка: кнопка на цветной карточке.
     back: Option<gpui::Hsla>,
     click: Option<Click>,
+    focus: Option<FocusHandle>,
 }
 
 impl Button {
@@ -52,6 +53,7 @@ impl Button {
             wide: false,
             back: None,
             click: None,
+            focus: None,
         }
     }
 
@@ -130,6 +132,12 @@ impl Button {
 
     pub fn large(mut self) -> Self {
         self.height = size::BUTTON_LARGE;
+        self
+    }
+
+    /// Ручка клавиатуры снаружи: вернуть её к кнопке, которой сейчас нет.
+    pub fn track(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -233,6 +241,10 @@ impl RenderOnce for Button {
         let button = match live {
             true => reach(button, Role::Button, name, c.blue.opacity(0.7)),
             false => super::named(button, Role::Button, name),
+        };
+        let button = match self.focus {
+            Some(focus) => button.track_focus(&focus.tab_index(0).tab_stop(live)),
+            None => button,
         };
         match self.name {
             Some(name) => tip::hint(button, &self.shared.tip, vec![name]),

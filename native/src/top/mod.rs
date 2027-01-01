@@ -18,9 +18,10 @@ pub(crate) fn screen(
     title: String,
     said: String,
     middle: Segmented,
+    under: bool,
     cx: &gpui::App,
 ) -> gpui::Div {
-    header::screen(shared, c, title, said, middle, cx)
+    header::screen(shared, c, title, said, middle, under, cx)
 }
 
 mod road;

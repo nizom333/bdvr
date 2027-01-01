@@ -134,11 +134,11 @@ impl Summary {
             true => words::week_of(seen.digest.since),
             false => words::night_of(seen.digest.since, seen.digest.until),
         });
-        crate::top::screen(&self.shared, c, words::TITLE.into(), said, middle, cx)
+        crate::top::screen(&self.shared, c, words::TITLE.into(), said, middle, false, cx)
     }
 
     fn body(&mut self, c: Theme, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let all = div().flex().flex_col().px(px(14.)).pt(px(16.)).pb(px(12.));
+        let all = div().flex().flex_col().px(px(14.)).pt(px(12.)).pb(px(12.));
         let all = all.children(self.error.clone().map(|why| {
             named(div().id("digest-error"), Role::Alert, why.clone()).pb(px(8.)).text_color(c.youtx).child(why)
         }));
@@ -185,7 +185,7 @@ impl Render for Summary {
             .flex()
             .flex_col()
             .pt_3()
-            .child(header.px(px(14.)))
+            .child(header.px(px(14.)).pb(px(4.)))
             .child(div().flex_1().min_h_0().child(self.scroll.area("digest", &c, body)))
     }
 }

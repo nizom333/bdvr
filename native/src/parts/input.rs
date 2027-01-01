@@ -229,8 +229,7 @@ impl Render for Input {
             true => (gpui::rgb(tty::TEXT).into(), gpui::rgb(tty::DIM).into()),
             false => (c.ink, c.faint),
         };
-        div()
-            .id(("input", cx.entity_id()))
+        super::reach::follow(div().id(("input", cx.entity_id())))
             .role(gpui::Role::TextInput)
             .aria_label(self.name.clone())
             .debug_selector({

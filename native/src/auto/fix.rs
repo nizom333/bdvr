@@ -172,7 +172,7 @@ impl Auto {
             chip.rounded(px(7.)).font_weight(FontWeight::MEDIUM)
         };
         let said = |back, ink, text: String| {
-            let label = named(div().id(("auto-link", id)), Role::Label, text.clone()).child(text);
+            let label = named(div().id(("auto-link", id)), Role::Label, text.clone()).min_w_0().child(text);
             chip().bg(back).text_color(ink).child(label)
         };
         match link {
@@ -181,7 +181,8 @@ impl Auto {
             Link::Idle(text) => said(c.tile, c.dim, text.into()).border_1().border_color(c.faint),
             Link::Limit(text, limit) => {
                 let value = (limit.say)(limit.n);
-                let label = named(div().id(("auto-link", id)), Role::Label, format!("{text} {value}")).child(text);
+                let label =
+                    named(div().id(("auto-link", id)), Role::Label, format!("{text} {value}")).min_w_0().child(text);
                 let stepper = div().flex().flex_none().items_center().gap(px(1.)).mr(px(-4.));
                 let stepper = stepper.rounded(px(radius::BUTTON_SMALL)).bg(c.btnt.opacity(0.2));
                 let down = (limit.n > limit.min).then(|| limit.n.saturating_sub(limit.by).max(limit.min));

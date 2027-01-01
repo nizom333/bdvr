@@ -32,6 +32,8 @@ pub(crate) const TAB_LOG: usize = 3;
 /// Ширина прогноза и с какой ширины комнаты он встаёт сбоку от таблицы (640 из макета и поля).
 const ASIDE: f32 = 328.;
 const BESIDE: f32 = 640. + ASIDE + 42.;
+/// Уже этой середины четыре вкладки не встают в ряд с названием: иначе пауза и поиск уезжают за край.
+const TABS_BESIDE: f32 = 700.;
 
 pub struct Auto {
     shared: Shared,
@@ -189,7 +191,8 @@ impl Auto {
                     cx.notify();
                 })
             });
-        crate::top::screen(&self.shared, c, words::TITLE.into(), words::SAID.into(), middle, cx)
+        let under = self.room < TABS_BESIDE;
+        crate::top::screen(&self.shared, c, words::TITLE.into(), words::SAID.into(), middle, under, cx)
     }
 
     /// Отказы, оставшиеся остановки проекта и вопрос о согласии.
@@ -263,7 +266,7 @@ impl Render for Auto {
             _ => "auto",
         };
         // Поля у содержимого, а не у области прокрутки: полоса ложится в поле.
-        let body = div().flex().flex_col().px(px(14.)).pt(px(16.)).pb(px(12.)).child(self.notices(c, cx));
+        let body = div().flex().flex_col().px(px(14.)).pt(px(12.)).pb(px(12.)).child(self.notices(c, cx));
         let body = body.child(match tab {
             TAB_FIX if self.seen.is_some() => self.fix(c, cx),
             TAB_FIX => self.missing(c, cx),
@@ -280,7 +283,7 @@ impl Render for Auto {
             .flex()
             .flex_col()
             .pt_3()
-            .child(header.px(px(14.)))
+            .child(header.px(px(14.)).pb(px(4.)))
             .child(div().flex_1().min_h_0().child(self.scroll.area(area, &c, body)))
     }
 }

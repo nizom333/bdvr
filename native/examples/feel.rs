@@ -56,7 +56,8 @@ impl Seen {
 
 /// Новые экраны: на каждом — то, что на нём делают, а в «Сессии» ещё и поток вывода.
 fn rooms(extent: (u32, u32), seen: &mut Seen) -> Result<()> {
-    for name in ["Tasks", "NewTask", "Start", "Read", "SessionAsk"] {
+    let listed = ["Digest", "Clean", "AutoWhen", "AutoFix", "AutoTime", "AutoLog", "Night", "Calm"];
+    for name in ["Tasks", "NewTask", "Start", "Read", "SessionAsk"].into_iter().chain(listed) {
         let screen = Screen::read(name)?;
         let picked = screen.cards.keys().next().cloned().filter(|_| screen.starts.is_none());
         let room = match name {
@@ -80,6 +81,8 @@ fn rooms(extent: (u32, u32), seen: &mut Seen) -> Result<()> {
             })
         });
         desk.settle()?;
+        // Экраны из данных открывают себя сами: туда и возвращаться после ухода на очередь.
+        let room = room.or_else(|| Some(desk.update(|cx| state.read(cx).room())));
         match name {
             "Read" => desk.read()?,
             "SessionAsk" => {
@@ -107,7 +110,14 @@ fn rooms(extent: (u32, u32), seen: &mut Seen) -> Result<()> {
                 "NewTask" => desk.type_text("а")?,
                 "Read" => desk.scroll((extent.0 as f32 * 0.6, extent.1 as f32 / 2.), (0., -24.), false)?,
                 // Терминал пишет сам: ждём настоящие часы, чтобы вывод успел прийти.
-                _ => std::thread::sleep(Duration::from_millis(8)),
+                "SessionAsk" => std::thread::sleep(Duration::from_millis(8)),
+                // «Итоги», «Уборка», «Автоматика», ночь и пустая очередь: листают и ходят по Tab.
+                _ => {
+                    desk.scroll((extent.0 as f32 / 2., extent.1 as f32 * 0.7), (0., -24.), false)?;
+                    if step % 6 == 0 {
+                        desk.key("tab")?;
+                    }
+                }
             }
             // «Задачи» досками и обратно.
             if name == "Tasks" && step == 30 {

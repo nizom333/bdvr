@@ -10,6 +10,7 @@ use bdvr_native::find::{
     rank::{Haystack, Query},
 };
 use bdvr_native::state::Room;
+use common::reader::Reader;
 use common::{Desk, Screen};
 use std::time::{Duration, Instant};
 
@@ -234,6 +235,53 @@ fn two_thousand_tasks_do_not_slow_typing() -> Result<()> {
     println!("открытие {opened:?}, самая долгая буква с кадром {slowest:?}, ранжирование с опечатками {ranked:?}");
     // Запас на отладочную сборку и занятую машину: ловит лишь перебор, что стал квадратичным.
     assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+    Ok(())
+}
+
+#[test]
+fn the_new_screens_are_found_by_name_and_give_the_cursor_back() -> Result<()> {
+    let mut desk = open()?;
+    for (name, opened) in [("итоги", Room::Digest), ("уборка", Room::Clean), ("автоматика", Room::Auto)]
+    {
+        typed(&mut desk, name)?;
+        desk.key("enter")?;
+        desk.wait(400)?;
+        assert_eq!(room(&mut desk)?, opened, "{name}");
+    }
+
+    for name in ["Digest", "Clean", "AutoWhen"] {
+        let mut reader = Reader::open(name, (1440, 900))?;
+        let was = (0..12).map(|_| reader.tab()).last().expect("нажатия")?;
+        assert!(was.is_some(), "{name}: Tab ни на чём не стоит");
+        reader.keys("cmd-k")?;
+        assert_ne!(reader.focused()?, was, "{name}: поиск забрал клавиатуру");
+        reader.keys("escape")?;
+        assert_eq!(reader.focused()?, was, "{name}");
+    }
+    Ok(())
+}
+
+/// Жмёт Tab, пока клавиатура не встанет на названное так, и нажимает его.
+fn walk(reader: &mut Reader, name: &str) -> Result<String> {
+    for _ in 0..150 {
+        reader.press("tab")?;
+        if let Some(found) = reader.focused()?.filter(|f| f.starts_with(name)) {
+            reader.press("enter")?;
+            return Ok(found);
+        }
+    }
+    anyhow::bail!("до «{name}» Tab не дошёл")
+}
+
+#[test]
+fn a_closed_form_gives_the_cursor_back_to_what_opened_it() -> Result<()> {
+    for (screen, opener, cancel) in [("AutoWhen", "Свой вид задач", "Отмена"), ("Clean", "Убрать всё", "Не надо")]
+    {
+        let mut reader = Reader::open(screen, (1440, 900))?;
+        let was = walk(&mut reader, opener)?;
+        walk(&mut reader, cancel)?;
+        assert_eq!(reader.focused()?, Some(was), "{screen}");
+    }
     Ok(())
 }
 

@@ -95,6 +95,11 @@ impl Reader {
         self.window.update(&mut self.cx.cx, change)
     }
 
+    pub fn guide(&mut self) -> Result<()> {
+        self.update(|root, window, cx| root.guide_me(window, cx))?;
+        self.settle()
+    }
+
     /// Свои «Итоги» вместо образца: по ним видно, о чём просили.
     pub fn digest_by(&mut self, ready: Arc<dyn bdvr_native::state::Digester>) -> Result<()> {
         for room in [Room::Queue, Room::Digest] {
@@ -219,6 +224,11 @@ impl Reader {
     pub fn keys(&mut self, stroke: &str) -> Result<Option<String>> {
         self.cx.simulate_keystrokes(stroke);
         self.settle()?;
+        self.focused()
+    }
+
+    /// Как названо то, что под клавиатурой.
+    pub fn focused(&mut self) -> Result<Option<String>> {
         let tree = self.tree()?;
         let focused = tree["gpui_focus"].as_str().map(str::to_owned);
         Ok(focused.and_then(|id| tree["nodes"][&id]["aria"]["label"].as_str().map(str::to_owned)))

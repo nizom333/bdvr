@@ -190,7 +190,7 @@ impl Render for Create {
             // Формы уже нет — переключать нечего.
             let _ = create.update(cx, |create, cx| create.kind(kinds[i], cx));
         });
-        let header = crate::top::screen(&self.shared, c, words::TITLE.into(), said, picker, cx);
+        let header = crate::top::screen(&self.shared, c, words::TITLE.into(), said, picker, false, cx);
         let body = div().flex().flex_1().min_h_0().pt(px(12.));
         let body = match writing {
             Some(title) => body.px(px(28.)).text_color(c.dim).child(words::writing(&title)),

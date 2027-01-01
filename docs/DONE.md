@@ -819,3 +819,4 @@
       Проверено `tests/forecast.rs`, `engine`, `kinds`, `native/tests/start.rs` и `scripts/native-look.sh Night` тёмной и светлой темой.
 - [x] Вкладка «По часам» в окне на GPUI (bdvr-auto.11, `native/src/auto/hours.rs`, `chores.rs`): часы очереди и человека закрашиваются мышью и клавишами, дела по расписанию включаются и настраиваются на месте.
       Проверено `native/tests/auto.rs` и `scripts/native-look.sh AutoTime` светлой и тёмной темой, в узком и широком окне.
+- [x] Новые экраны вместе (bdvr-auto.19, `native/src/parts/`, `auto/mod.rs`, `guide/`, `native/examples/feel.rs`): в узком окне вкладки «Автоматики» не уезжают за край, `Tab` докручивает экран, отменённая форма возвращает клавиши, «Где что находится» называет «Итоги» и «Автоматику»; проверено `native/tests/sizes.rs`, `find.rs`, `digest.rs`, `tour.rs`.

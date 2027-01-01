@@ -44,6 +44,7 @@ impl Clean {
         let all = (count > 0 && self.confirm.is_none()).then(|| {
             let to = cx.entity();
             Button::new("clean-all", &self.shared, words::REMOVE_ALL)
+                .track(&self.asker)
                 .icon(Icon::Trash)
                 .primary()
                 .large()
@@ -87,9 +88,10 @@ impl Clean {
         let yes = Button::new("clean-yes", &self.shared, words::REMOVE).primary().on_click(move |_, _, cx| {
             yes.update(cx, |this, cx| this.wipe(cx));
         });
-        let no = Button::new("clean-no", &self.shared, words::KEEP_ALL).on_click(move |_, _, cx| {
+        let no = Button::new("clean-no", &self.shared, words::KEEP_ALL).on_click(move |_, window, cx| {
             no.update(cx, |this, cx| {
                 this.confirm = None;
+                window.focus(&this.asker, cx);
                 cx.notify();
             })
         });

@@ -82,8 +82,11 @@ impl Summary {
             let send = Button::new("digest-send", &self.shared, words::SEND).primary().small();
             let send = send.on_click(cx.listener(|this, _, _, cx| this.send(cx)));
             let cancel = Button::new("digest-cancel", &self.shared, words::CANCEL).small();
-            let cancel = cancel.on_click(cx.listener(|this, _, _, cx| {
+            let cancel = cancel.on_click(cx.listener(|this, _, window, cx| {
                 this.doing.reply = None;
+                if let Some(back) = this.doing.from.take() {
+                    window.focus(&back, cx);
+                }
                 cx.notify();
             }));
             let field = div().flex_1().min_w(px(240.)).rounded(px(radius::BUTTON)).bg(c.pop).child(input.clone());

@@ -38,6 +38,8 @@ pub struct Seen {
     pub hold: bool,
     /// Прошлое для «что было бы»; `None` — очереди в проекте ещё не было.
     pub history: Option<Arc<History>>,
+    /// Файлы настроек проекта и человека: пределы «Что чинит сама».
+    pub layers: Vec<Layer>,
 }
 
 pub(crate) fn words(why: anyhow::Error) -> String {
@@ -102,6 +104,7 @@ fn read(home: &Path, project: &Path) -> Result<Seen> {
         hold: flow.land != Land::Auto,
         release: flow.release,
         history,
+        layers: files,
     })
 }
 

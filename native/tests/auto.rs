@@ -11,6 +11,7 @@ use bdvr::board::Board;
 use bdvr::decided::{Back, What};
 use bdvr::how::Uncalled;
 use bdvr::kinds::{Kind, Rules, Sign};
+use bdvr::settings::Value;
 use bdvr::whatif::{Night, WhatIf};
 use bdvr_desk::act;
 use bdvr_desk::auto::Seen;
@@ -41,6 +42,10 @@ impl Automation for Disk {
 
     fn hold(&self, on: bool) -> Result<Held, String> {
         self.place.hold(on)
+    }
+
+    fn set(&self, key: &'static str, value: Option<Value>, sure: bool) -> Result<bool, No> {
+        self.place.set(key, value, sure)
     }
 
     fn log(&self) -> Result<Log, String> {
@@ -127,6 +132,13 @@ impl Stand {
     fn undo(&mut self) -> Result<()> {
         self.reader.keys("cmd-z")?;
         Ok(())
+    }
+
+    /// Что человек записал в свой файл настроек.
+    fn written(&self, section: &str, key: &str) -> Option<serde_json::Value> {
+        let text = fs::read_to_string(self.home.join(".config/bdvr/config.json")).expect("файл человека");
+        let file: serde_json::Value = serde_json::from_str(&text).expect("настройки");
+        file.get(section)?.get(key).cloned()
     }
 
     /// Остановки вида так, как они лежат на диске.
@@ -339,5 +351,68 @@ fn with_no_decisions_the_tab_says_what_will_appear() -> Result<()> {
     let mut stand = open("empty-log", "{}")?;
     stand.press("Решила сама")?;
     assert!(stand.shows("Здесь появится, что очередь сделала сама")?);
+    Ok(())
+}
+
+fn open_fix(name: &str, project_file: &str) -> Result<Stand> {
+    let mut stand = open(name, project_file)?;
+    stand.press("Что чинит сама")?;
+    Ok(stand)
+}
+
+#[test]
+fn a_limit_is_written_at_once_and_undo_takes_it_back() -> Result<()> {
+    let mut stand = open_fix("limit", "{}")?;
+
+    stand.press("Проверка не прошла: меньше")?;
+    assert_eq!(stand.written("queue", "fixes"), Some(2.into()));
+    assert!(stand.shows("до 2 раз")?, "{:?}", stand.names()?);
+
+    stand.undo()?;
+    assert_eq!(stand.written("queue", "fixes"), None);
+    assert!(stand.shows("до 3 раз")?);
+    Ok(())
+}
+
+#[test]
+fn a_row_switched_off_calls_at_once() -> Result<()> {
+    let mut stand = open_fix("off", "{}")?;
+    assert!(!stand.shows("сразу зовёт вас")?);
+
+    stand.press("Упал полный прогон: чинить самой")?;
+    assert_eq!(stand.written("queue", "whole_fixes"), Some(0.into()));
+    assert!(stand.shows("сразу зовёт вас")?, "{:?}", stand.names()?);
+
+    stand.undo()?;
+    assert_eq!(stand.written("queue", "whole_fixes"), None);
+    assert!(!stand.shows("сразу зовёт вас")?);
+    Ok(())
+}
+
+#[test]
+fn fewer_review_rounds_ask_first() -> Result<()> {
+    let mut stand = open_fix("rounds", "{}")?;
+
+    stand.press("Ревью нашло замечания: меньше")?;
+    assert_eq!(stand.written("review", "rounds"), None, "без согласия на диске как было");
+    assert!(stand.shows("ослабит проверки")?, "{:?}", stand.names()?);
+    assert!(stand.shows("до 3 кругов")?);
+
+    stand.press("Ослабить")?;
+    assert_eq!(stand.written("review", "rounds"), Some(2.into()));
+    assert!(stand.shows("до 2 кругов")?);
+    Ok(())
+}
+
+#[test]
+fn a_limit_the_project_decided_is_not_rewritten() -> Result<()> {
+    let mut stand = open_fix("theirs", r#"{"queue": {"fixes": 1}}"#)?;
+    assert!(stand.shows("до 1 раза")?, "{:?}", stand.names()?);
+    assert!(stand.shows("задано в проекте")?);
+
+    stand.press("Проверка не прошла: больше")?;
+    stand.press("Проверка не прошла: чинить самой").ok();
+    assert_eq!(stand.written("queue", "fixes"), None);
+    assert!(stand.shows("до 1 раза")?);
     Ok(())
 }

@@ -4,6 +4,7 @@ use bdvr::kinds::{Answer, Kind};
 pub const TITLE: &str = "Автоматика";
 pub const SAID: &str = "когда звать вас и что решать самой";
 pub const TAB_WHEN: &str = "Когда звать";
+pub const TAB_FIX: &str = "Что чинит сама";
 pub const TAB_LOG: &str = "Решила сама";
 pub const READING_LOG: &str = "Читаю записи очереди…";
 pub const LAST_NIGHT: &str = "Прошлой ночью решила без вас";
@@ -169,4 +170,75 @@ const DAYS: [&str; 7] = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 /// `weekday` — с нуля от понедельника.
 pub fn night(weekday: usize, day: i8) -> String {
     format!("{} {day}", DAYS[weekday % 7])
+}
+
+// «Что чинит сама».
+pub const FIX_SAID: &str = "Программа идёт по шагам слева направо. Выключенная строка показывает, что будет вместо.";
+pub const CHECK_FAILED: &str = "Проверка не прошла";
+pub const AGENT_SILENT: &str = "Агент молчит";
+pub const FIVE_HOURS: &str = "Кончились 5 часов";
+pub const WEEK: &str = "Неделя дошла до черты";
+pub const CLASH: &str = "Две задачи спорят о строке";
+pub const REVIEWED: &str = "Ревью нашло замечания";
+pub const RUN_FAILED: &str = "Упал полный прогон";
+pub const TOO_BIG: &str = "Задача слишком большая";
+pub const OUTAGE: &str = "Нет сети, сон, мало места";
+pub const FIXES: &str = "Агент чинит по тексту ошибки, до";
+pub const STRONGER: &str = "Модель сильнее";
+pub const SILENCE: &str = "Отдаёт место другой задаче после";
+pub const WAIT_RESET: &str = "Ждёт сброса и продолжает";
+pub const WEEK_STOP: &str = "Не берёт новых задач с";
+pub const WEEK_WAIT: &str = "Ждёт сброса недели";
+pub const MERGES: &str = "Агент задачи сливает сам и проверяет ещё раз";
+pub const REMERGES: &str = "Вливает свежее и повторяет полный прогон, до";
+pub const ROUNDS: &str = "Делает из них задачи и чинит, до";
+pub const NO_REVIEW: &str = "Ревью выключено в настройках";
+pub const WHOLE: &str = "Заводит задачу с текстом ошибки, до";
+pub const SPLITS: &str = "Делит по критериям перед началом";
+pub const WHOLE_TASK: &str = "Берёт целиком";
+pub const RIDES_OUT: &str = "Пережидает и продолжает с того же места";
+pub const THEN_CALLS: &str = "потом зовёт вас";
+pub const CALLS_AT_ONCE: &str = "сразу зовёт вас";
+pub const BY_PROJECT: &str = "задано в проекте";
+
+pub fn moved(base: &str) -> String {
+    format!("В {base} пришло новое")
+}
+
+pub fn retries_then_calls(n: u32) -> String {
+    format!("после {n} повторов зовёт вас")
+}
+
+/// Родительный после «до» и «после»: «1 раза», но «3 раз».
+fn upto(n: u32, one: &str, many: &str) -> String {
+    let word = if n % 10 == 1 && n % 100 != 11 { one } else { many };
+    format!("{n} {word}")
+}
+
+pub fn times(n: u32) -> String {
+    upto(n, "раза", "раз")
+}
+
+pub fn rounds(n: u32) -> String {
+    upto(n, "круга", "кругов")
+}
+
+pub fn minutes(n: u32) -> String {
+    upto(n, "минуты", "минут")
+}
+
+pub fn percent(n: u32) -> String {
+    format!("{n}%")
+}
+
+pub fn fewer(title: &str) -> String {
+    format!("{title}: меньше")
+}
+
+pub fn more(title: &str) -> String {
+    format!("{title}: больше")
+}
+
+pub fn switch(title: &str) -> String {
+    format!("{title}: чинить самой")
 }

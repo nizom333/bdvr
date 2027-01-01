@@ -5,6 +5,7 @@ use bdvr::advice::{Advice, Kept};
 use bdvr::decided::{Back, Shown, What};
 use bdvr::how::Uncalled;
 use bdvr::kinds::Rules;
+use bdvr::settings::{self, Origin, Value};
 use bdvr::whatif::{Fix, Missed, Night, WhatIf};
 use bdvr_desk::act;
 use bdvr_desk::auto::Seen;
@@ -28,6 +29,9 @@ pub struct Shot {
     decided: Vec<Row>,
     #[serde(default)]
     advice: Vec<Advice>,
+    /// Файл настроек человека, как он лежит на диске.
+    #[serde(default)]
+    settings: serde_json::Value,
 }
 
 /// Строка «Решила сама»: время местное, чтобы на экране было как в макете.
@@ -82,6 +86,7 @@ impl Ready {
             base: "develop".into(),
             release: Some("main".into()),
             hold: true,
+            layers: vec![settings::layer(Origin::Person, &shot.settings.to_string()).0],
             ..Seen::default()
         };
         let nights = shot.nights.into_iter().enumerate().map(|(i, (day, would))| Night {
@@ -124,6 +129,13 @@ impl Automation for Ready {
     fn hold(&self, on: bool) -> Result<Held, String> {
         self.seen.lock().expect("снимок").hold = on;
         Ok(Held { was: None, holds: on, running: false })
+    }
+
+    fn set(&self, key: &'static str, value: Option<Value>, _: bool) -> Result<bool, No> {
+        let mut seen = self.seen.lock().expect("снимок");
+        let entry = settings::find(key).map_err(No::Refused)?;
+        seen.layers = settings::rewritten(&seen.layers, Origin::Person, entry, value);
+        Ok(false)
     }
 
     fn log(&self) -> Result<Log, String> {

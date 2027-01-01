@@ -1,6 +1,7 @@
 //! «Автоматика»: когда звать человека и что решать самой. Читается и пишется в фоне.
 mod aside;
 mod epic;
+mod fix;
 mod log;
 mod own;
 mod suggest;
@@ -11,7 +12,6 @@ mod write;
 pub(crate) use log::glyph;
 
 use bdvr::advice::Advice;
-use bdvr::kinds::Rules;
 use bdvr::whatif::WhatIf;
 use bdvr_desk::auto::Seen;
 use bdvr_desk::decided::Log;
@@ -23,8 +23,9 @@ use crate::settings::words as asks;
 use crate::state::Room;
 use crate::theme::{Theme, radius};
 
-/// Номер вкладки «Решила сама» в переключателе.
-const TAB_LOG: usize = 1;
+/// Номера вкладок в переключателе.
+const TAB_FIX: usize = 1;
+const TAB_LOG: usize = 2;
 /// Ширина прогноза и с какой ширины комнаты он встаёт сбоку от таблицы (640 из макета и поля).
 const ASIDE: f32 = 328.;
 const BESIDE: f32 = 640. + ASIDE + 42.;
@@ -49,7 +50,7 @@ pub struct Auto {
     /// Что проект снять не дал.
     told: Vec<String>,
     /// Ослабляющее, на которое ждём согласия.
-    consent: Option<(String, Option<Rules>)>,
+    consent: Option<write::Consent>,
     form: Option<own::Form>,
     /// Решения и отклонённые предложения; читаются, пока открыта их вкладка.
     log: Option<Log>,
@@ -169,6 +170,7 @@ impl Auto {
         let state = self.shared.state.clone();
         let middle = Segmented::new("auto-tabs", &self.shared, self.shared.state.read(cx).auto_tab())
             .choice(words::TAB_WHEN, Some(Icon::Bell))
+            .choice(words::TAB_FIX, Some(Icon::Repeat))
             .choice(words::TAB_LOG, Some(Icon::Spec))
             .on_pick(move |tab, _, cx| {
                 state.update(cx, |state, cx| {
@@ -184,8 +186,10 @@ impl Auto {
         let said = self.error.iter().chain(&self.told).enumerate().map(|(i, why)| {
             named(div().id(("auto-said", i)), Role::Alert, why.clone()).text_color(c.youtx).child(why.clone())
         });
-        let consent = self.consent.clone().map(|(title, chosen)| {
+        let consent = self.consent.clone().map(|asked| {
             let project = self.project.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+            // Настройка из файла человека действует во всех проектах.
+            let project = project.filter(|_| matches!(asked, write::Consent::Rules(..)));
             let why = asks::weakens(project.as_deref());
             let keep = Button::new("auto-keep", &self.shared, asks::KEEP).small().back(c.yout.opacity(0.12));
             let weaken = Button::new("auto-weaken", &self.shared, asks::WEAKEN).small().back(c.yout.opacity(0.12));
@@ -193,9 +197,7 @@ impl Auto {
                 this.consent = None;
                 cx.notify();
             }));
-            let weaken = weaken.on_click(cx.listener(move |this, _, _, cx| {
-                this.put(title.clone(), chosen.clone(), true, cx);
-            }));
+            let weaken = weaken.on_click(cx.listener(move |this, _, _, cx| this.agree(asked.clone(), cx)));
             named(div().id("auto-consent"), Role::Alert, why.clone())
                 .flex()
                 .flex_wrap()
@@ -216,12 +218,18 @@ impl Auto {
 }
 
 impl Auto {
+    /// Что сказать вместо вкладки, пока показывать нечего.
+    fn missing(&self, c: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let placed = self.shared.state.read(cx).automation().is_some();
+        let missing = if placed { words::READING } else { words::NOTHING };
+        let body = div().flex().flex_col();
+        body.when(self.error.is_none(), |b| b.child(div().text_color(c.dim).child(missing)))
+    }
+
     fn when_tab(&mut self, c: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let body = div().flex().flex_col();
         if self.seen.is_none() {
-            let placed = self.shared.state.read(cx).automation().is_some();
-            let missing = if placed { words::READING } else { words::NOTHING };
-            return body.when(self.error.is_none(), |b| b.child(div().text_color(c.dim).child(missing)));
+            return self.missing(c, cx);
         }
         let beside = self.room >= BESIDE;
         let width = self.room - 28. - if beside { ASIDE + 14. } else { 0. };
@@ -236,20 +244,27 @@ impl Render for Auto {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
         let header = self.header(c, cx);
-        let log = self.shared.state.read(cx).auto_tab() == TAB_LOG;
+        let tab = self.shared.state.read(cx).auto_tab();
+        let area = match tab {
+            TAB_FIX => "auto-fix",
+            TAB_LOG => "auto-log",
+            _ => "auto",
+        };
         // Поля у содержимого, а не у области прокрутки: полоса ложится в поле.
         let body = div().flex().flex_col().px(px(14.)).pt(px(16.)).pb(px(12.)).child(self.notices(c, cx));
-        let body = match log {
-            true => body.child(self.log_view(c, self.room - 28., cx)),
-            false => body.child(self.when_tab(c, cx)),
-        };
+        let body = body.child(match tab {
+            TAB_FIX if self.seen.is_some() => self.fix(c, cx),
+            TAB_FIX => self.missing(c, cx),
+            TAB_LOG => self.log_view(c, self.room - 28., cx),
+            _ => self.when_tab(c, cx),
+        });
         div()
             .size_full()
             .flex()
             .flex_col()
             .pt_3()
             .child(header.px(px(14.)))
-            .child(div().flex_1().min_h_0().child(self.scroll.area(if log { "auto-log" } else { "auto" }, &c, body)))
+            .child(div().flex_1().min_h_0().child(self.scroll.area(area, &c, body)))
     }
 }
 

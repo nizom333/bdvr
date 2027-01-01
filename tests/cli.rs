@@ -4876,3 +4876,28 @@ fn a_task_marked_as_mine_waits_for_the_person_until_it_is_given_back() {
     assert!(out.contains("запущена"), "{out}");
     assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("mode:mine"));
 }
+
+#[test]
+fn deciding_alone_still_holds_a_migration_the_description_did_not_name() {
+    let s = Stand::new("alone_migration");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("migrates", "");
+    // Часы человека начнутся через два часа: сейчас его нет.
+    let present = hours_from(2, 2);
+    assert!(s.run(&["config", "set", "queue.present", &present]).status.success());
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+    let target = Target::Group("rel".into());
+    let plan = Plan { target, at: None, parallel: 1, accept: false, always: true, alone: true };
+    board.set_plan(Some(&plan)).unwrap();
+
+    assert!(s.run(&["run", "--group", "rel", "--detach"]).status.success());
+
+    let since = Instant::now();
+    while board.queue().unwrap().is_none_or(|queue| queue.parked.is_empty()) {
+        assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
+        thread::sleep(Duration::from_millis(200));
+    }
+    let queue = board.queue().unwrap().unwrap();
+    assert!(queue.alone && queue.done.is_empty(), "{}", text(&s.run(&["log"])));
+    assert!(s.run(&["stop"]).status.success());
+}

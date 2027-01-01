@@ -3,7 +3,6 @@
 //!
 //! Порядок — тот же, что у `engine`: место берёт первая по порядку задача, которой ничто не мешает.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use jiff::tz::TimeZone;
@@ -471,14 +470,14 @@ impl<'a> Plan<'a> {
     }
 
     /// Что остаётся от «всегда» и правил у задачи при «ночью решать самой».
-    fn eased(&self, is: &Issue) -> (bool, Cow<'a, Rules>) {
+    fn eased(&self, is: &Issue) -> (bool, &'a Rules) {
         let how: &'a How = self.given.how;
-        kinds::unattended(is, how.always, &how.rules, None, &Touched::default())
+        kinds::unattended(is, how.always, &how.rules, &how.project_rules, None, &Touched::default())
     }
 
     fn soft_plan(&self, is: &Issue) -> bool {
         let (always, rules) = self.eased(is);
-        !kinds::before_code(is, always, &rules, self.given.queue.coded.contains(&is.id))
+        !kinds::before_code(is, always, rules, self.given.queue.coded.contains(&is.id))
     }
 
     /// Где ещё встанет сданная работа задачи. Пройденное второй раз не спросят, пока код тот же.
@@ -495,7 +494,7 @@ impl<'a> Plan<'a> {
         };
         let stops = |b: &Before| kinds::before(*b, is, how.always, &how.rules, None, &Touched::default());
         let (always, rules) = self.eased(is);
-        let soft = |b: Before| !kinds::before(b, is, always, &rules, None, &Touched::default());
+        let soft = |b: Before| !kinds::before(b, is, always, rules, None, &Touched::default());
         let ahead = Before::ALL.into_iter().filter(|b| passed.is_none_or(|passed| *b > passed)).filter(stops);
         ahead.map(|b| (b, soft(b))).collect()
     }

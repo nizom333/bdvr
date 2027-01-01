@@ -1,7 +1,6 @@
 //! Правила «когда звать» по видам задач: какого вида задача и на чём её остановить. Без модели: вид
 //! виден по меткам, типу и путям файлов.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -424,17 +423,19 @@ fn kinds(is: &Issue, begun: Option<Level>, paths: &BTreeSet<String>, checks: boo
     levels.into_iter().chain(signs).filter(|(_, on)| *on).map(|(kind, _)| kind).collect()
 }
 
-/// «Ночью решать самой»: что остаётся от «всегда» и правил видов у задачи, пока человека нет. У денег, входа,
-/// базы данных и проверок остаётся всё; свой режим задачи ([`rate::stops`]) этим тоже не снять.
+/// «Всегда» и правила задачи, пока решают без человека. У денег и входа, базы данных и тронутых проверок —
+/// прежние; у остальных остаются только остановки из файла проекта (`kept`): человек снимает свои, а не его.
 pub fn unattended<'a>(
     is: &Issue,
     always: bool,
     rules: &'a Rules,
+    kept: &'a Rules,
     begun: Option<Level>,
     touched: &Touched,
-) -> (bool, Cow<'a, Rules>) {
-    let risky = rules.fitting(is, begun, touched).0.iter().any(|kind| Kind::RISKY.contains(kind));
-    if risky { (always, Cow::Borrowed(rules)) } else { (false, Cow::Owned(Rules::default())) }
+) -> (bool, &'a Rules) {
+    let (kinds, _) = rules.fitting(is, begun, touched);
+    let risky = kinds.iter().any(|kind| Kind::RISKY.contains(kind));
+    if risky { (always, rules) } else { (false, kept) }
 }
 
 /// Показать ли план до кода. `always` — «Звать меня: всегда»; `coded` — код уже есть: задним числом плана

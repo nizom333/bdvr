@@ -8,7 +8,8 @@ use bdvr::flow::{Flow, Land};
 use bdvr::forecast::{self, Forecast, Given, Moment, Spent, Stop, Took, Usual, What};
 use bdvr::forest::{Forest, Target};
 use bdvr::how::How;
-use bdvr::kinds::{Before, Kind, Rule};
+use bdvr::kinds::{self, Before, Kind, Rule, Rules, Touched};
+use bdvr::model::Issue;
 use bdvr::rate::Level;
 use bdvr::spans::Stage;
 use bdvr::view::{Clock, State, Step, StepName, Who};
@@ -475,4 +476,23 @@ fn a_new_task_is_not_taken_outside_the_queue_hours() {
     let f = world.at(NOW);
 
     assert_eq!(places(&f, NOW)[0][0], agent("e.1", 60, 70));
+}
+
+/// Остановки из файла проекта человек своей кнопкой не снимает.
+#[test]
+fn deciding_alone_keeps_the_stops_the_project_asks_for() {
+    let t = json!({"id": "a", "title": "a", "status": "open"});
+    let is: Issue = serde_json::from_value(t).unwrap();
+    let merge = |kind| {
+        let mut rules = Rules::default();
+        rules.set(kind, Rule { merge: true, ..Rule::default() });
+        rules
+    };
+    let (all, project) = (merge(Kind::Medium), merge(Kind::Medium));
+    let held = |kept: &Rules| {
+        let (always, rules) = kinds::unattended(&is, true, &all, kept, None, &Touched::default());
+        kinds::before(Before::Merge, &is, always, rules, None, &Touched::default())
+    };
+    assert!(held(&project));
+    assert!(!held(&Rules::default()), "свои остановки и «всегда» сняты");
 }

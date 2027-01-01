@@ -1,7 +1,6 @@
 //! Движок очереди: по тому, что видно (задачи, сессии, время), решает, что делать дальше.
 //! Ничего не запускает и не читает сам — это делает `driver`, один хозяин очереди.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::AddAssign;
 
@@ -550,6 +549,9 @@ pub struct Queue {
     /// Остановки по видам задач.
     #[serde(default)]
     pub rules: Rules,
+    /// Что из них сказал файл проекта.
+    #[serde(default)]
+    pub kept: Rules,
     /// Задачи, у которых уже есть код: правило «всегда» плана им задним числом не просит.
     #[serde(default)]
     pub coded: BTreeSet<String>,
@@ -633,6 +635,7 @@ impl Queue {
             mine: BTreeSet::new(),
             always: false,
             rules: Rules::default(),
+            kept: Rules::default(),
             coded: BTreeSet::new(),
             trials: BTreeMap::new(),
             decided: BTreeMap::new(),
@@ -1480,20 +1483,25 @@ impl Engine {
 
     fn wants_plan(&self, is: &Issue, v: &View) -> bool {
         let (always, rules) = self.terms_for(is, v);
-        kinds::before_code(is, always, &rules, self.queue.coded.contains(&is.id))
+        kinds::before_code(is, always, rules, self.queue.coded.contains(&is.id))
     }
 
     /// «Всегда» и правила видов, какими они для задачи сейчас: без человека «решать самой» их снимает.
-    fn terms_for(&self, is: &Issue, v: &View) -> (bool, Cow<'_, Rules>) {
+    fn terms_for(&self, is: &Issue, v: &View) -> (bool, &Rules) {
         let q = &self.queue;
         if q.alone && v.absent {
-            kinds::unattended(is, q.always, &q.rules, None, &Touched::default())
+            kinds::unattended(is, q.always, &q.rules, &q.kept, None, &Touched::default())
         } else {
-            (q.always, Cow::Borrowed(&q.rules))
+            (q.always, &q.rules)
         }
     }
 
     /// Остановки по видам задач поменяли.
+    /// Остановки из файла проекта: их «ночью решать самой» не снимает.
+    pub fn keep_rules(&mut self, kept: Rules) {
+        self.queue.kept = kept;
+    }
+
     pub fn call_rules(&mut self, rules: Rules) {
         self.queue.rules = rules;
         self.recall();
@@ -2374,7 +2382,7 @@ impl Engine {
         let Some(is) = v.forest.get(issue) else { return false };
         let (always, rules) = self.terms_for(is, v);
         rate::mine(is)
-            || kinds::calls(is, always, &rules)
+            || kinds::calls(is, always, rules)
             || v.idle.contains(issue)
             || !q.bare.contains(issue) && unclear(v, issue)
     }

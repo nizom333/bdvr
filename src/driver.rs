@@ -889,7 +889,10 @@ impl Eyes {
                         engine.accept_cuts();
                     }
                 }
-                Demand::Rules { rules } => engine.call_rules(rules),
+                Demand::Rules { rules, kept } => {
+                    engine.call_rules(rules);
+                    engine.keep_rules(kept);
+                }
                 Demand::Retry { issue } => {
                     let why = engine.queue().parked(&issue).map(|p| p.why.clone());
                     let away = world.away();

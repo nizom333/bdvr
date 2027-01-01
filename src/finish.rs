@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::accept::{self, Answer, Check, Prints};
@@ -763,6 +763,8 @@ impl Finish {
     /// Что задача изменила без общей ветки; `head` пуст в папке без git — там судят только по самой задаче.
     fn touched_alone(&self, head: &str) -> Result<Touched> {
         if head.is_empty() {
+            // Начало записано — значит git здесь есть и сейчас не ответил: молча влить нельзя.
+            ensure!(!self.logs.join(FROM).exists(), "git не назвал коммит в папке проекта");
             return Ok(Touched::default());
         }
         match fs::read_to_string(self.logs.join(FROM)) {
@@ -770,7 +772,9 @@ impl Finish {
             // Репозиторий начинался пустым: всё в нём — работа очереди.
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let args = ["-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only", head];
-                Ok(Touched { paths: places::git(&self.project, &args), checks: false })
+                let paths = places::git(&self.project, &args);
+                ensure!(!paths.is_empty(), "git не назвал файлы проекта");
+                Ok(Touched { paths, checks: false })
             }
             Err(e) => Err(e).context("не прочитать, с чего начата работа"),
         }

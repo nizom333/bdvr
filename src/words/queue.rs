@@ -6,6 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
 use crate::board::{Delay, Reason as Delayed};
+use crate::decided::{Case, What};
 use crate::digest::{Digest, State};
 use crate::dolt;
 use crate::engine::{NotTaken, Parked, Pause, Why};
@@ -813,6 +814,46 @@ pub fn still_going(working: &[&str], done: usize, last: Option<&str>) -> String 
     line(&format!("срок вышел, очередь идёт: {now}; сделано задач: {done}"))
 }
 
+/// Что очередь решила сама и почему.
+pub fn decision(case: &Case) -> (String, String) {
+    match case {
+        Case::Repeated { line, .. } => ("повторила упавшую проверку, и она прошла".into(), line.clone()),
+        Case::AfterLimit { until } => {
+            ("продолжила после сброса лимита".into(), format!("лимит подписки ждали до {}", clock(*until)))
+        }
+        Case::Merged { into, .. } => {
+            (format!("влила в {into}"), "проверки прошли, остановки перед слиянием нет".into())
+        }
+        Case::Landed { base, .. } => {
+            (format!("влила в {base}"), "все задачи готовы, проверки прошли, и ваше слово здесь не нужно".into())
+        }
+        Case::Stronger { level, why, .. } => (format!("взяла модель сильнее: {}", level.model()), why.clone()),
+        Case::Answered { question, advised, waited, .. } => {
+            let what = advised.as_ref().map_or_else(
+                || "отдала вопрос агенту: он решил сам".into(),
+                |a| format!("отдала вопрос агенту, он советовал: {}", line(a)),
+            );
+            (what, format!("{}. Вопрос: {question}", unanswered(SignedDuration::from_secs(*waited))))
+        }
+        Case::Accepted { lines, .. } => ("приняла изменения в тестах и скиллах".into(), lines.join("; ")),
+        Case::Risky { places, .. } => ("не стала ждать, пока вы прочтёте рискованные места".into(), places.join("; ")),
+        Case::ByClock { begin } => ("началась по часам".into(), format!("вы назначили начало на {}", clock(*begin))),
+    }
+}
+
+const fn way_back(what: What) -> &'static str {
+    match what {
+        What::Revert => "вернуть",
+        What::Answer => "ответить иначе",
+        What::Flaky => "завести задачу о проверке",
+    }
+}
+
+/// Решение очереди не записалось на доску.
+pub fn not_kept(error: &str) -> String {
+    format!("решение очереди не записано для сводки: {error}")
+}
+
 /// Утренняя сводка для терминала.
 pub fn digest(d: &Digest) -> String {
     let named = |id: &str, title: &str| if title.is_empty() { id.to_owned() } else { format!("{id} «{title}»") };
@@ -841,6 +882,19 @@ pub fn digest(d: &Digest) -> String {
     if !d.accepted.is_empty() {
         out.push("\nПринято без вас:".into());
         out.extend(d.accepted.iter().map(|a| format!("  {} — {}", named(&a.issue, &a.title), a.line)));
+    }
+    if !d.decided.is_empty() {
+        out.push("\nРешила сама:".into());
+        for one in &d.decided {
+            let who = one.issue.as_deref().map_or("вся очередь".into(), |id| named(id, &one.title));
+            let why = if one.why.is_empty() { String::new() } else { format!(": {}", one.why) };
+            out.push(format!("  {}  {who} — {}{why}", clock(one.at), one.what));
+            if let Some(first) = one.back.first() {
+                // Одной строкой: отказ одного отката остановит и остальные.
+                let commands: Vec<&str> = one.back.iter().map(|b| b.command.as_str()).collect();
+                out.push(format!("    {}: {}", way_back(first.what), commands.join(" && ")));
+            }
+        }
     }
     if !d.stuck.is_empty() {
         out.push("\nСтоит:".into());

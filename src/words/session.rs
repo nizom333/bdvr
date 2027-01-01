@@ -184,7 +184,7 @@ fn reserved_words(reserved: &[Kind]) -> String {
     about.collect::<Vec<_>>().join(", ")
 }
 
-fn unanswered(waited: SignedDuration) -> String {
+pub(super) fn unanswered(waited: SignedDuration) -> String {
     match u32::try_from(waited.as_mins()).unwrap_or_default() {
         0 => "По правилу этого вида задач ответа человека не ждут".into(),
         n => format!("Человек не ответил за {}", minutes(n)),

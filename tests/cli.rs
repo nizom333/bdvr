@@ -2333,6 +2333,14 @@ fn a_flaky_check_is_listed_and_does_not_wake_the_session() {
     assert!(s.run(&["stop"]).status.success());
     let list = text(&s.run(&["flaky"]));
     assert!(list.contains("  shop-1\n    FAIL cart\n"), "{list}");
+    let digest = || text(&s.run(&["digest", "--since", "00:00"]));
+    let told = digest();
+    assert!(told.contains("повторила упавшую проверку, и она прошла: FAIL cart"), "{told}");
+    assert!(told.contains("завести задачу о проверке: bdvr flaky --task shop-1"), "{told}");
+    let filed = text(&s.run(&["flaky", "--task", "shop-1"]));
+    assert!(filed.contains("отложена в shop-9: Нестабильная проверка: FAIL cart"), "{filed}");
+    assert!(!digest().contains("bdvr flaky --task"), "задача уже есть: {}", digest());
+    assert_eq!(s.run(&["flaky", "--task", "shop-1"]).status.code(), Some(1));
     s.run(&["flaky", "--clear"]);
     assert_eq!(text(&s.run(&["flaky"])), "нестабильных проверок не было\n");
 }
@@ -2407,6 +2415,14 @@ fn a_merged_task_is_reverted_after_the_queue_is_forgotten_and_waits_for_a_person
     let nowhere = text(&s.run(&["revert", "shop-1"]));
     assert!(nowhere.contains("нет ветки develop"), "{nowhere}");
 
+    let back = "вернуть: bdvr revert shop-1 --base rel-integration";
+    let digest = || text(&s.run(&["digest", "--since", "00:00"]));
+    let told = digest();
+    assert_eq!(
+        (told.matches("shop-1 «Схема» — влила в rel-integration").count(), told.matches(back).count()),
+        (1, 1),
+        "{told}"
+    );
     let there = bare(&s, "server");
     s.file("project/.bdv/config.json", r#"{"git":{"push":"all"}}"#);
     let out = s.run(&["revert", "shop-1", "--base", "rel-integration"]);
@@ -2416,6 +2432,8 @@ fn a_merged_task_is_reverted_after_the_queue_is_forgotten_and_waits_for_a_person
     assert!(text(&out).contains(&format!("убрана из rel-integration коммитом {tip}")), "{}", text(&out));
     assert_eq!(s.git(&["log", "-1", "--format=%s", "rel-integration"]).trim(), "Revert shop-1: Схема");
     assert!(!s.git(&["ls-tree", "--name-only", "rel-integration"]).contains("shop-1.txt"));
+    let told = digest();
+    assert!(told.contains("shop-1 «Схема» — влила в rel-integration") && !told.contains(back), "{told}");
     let written = fs::read_to_string(s.root.join("written")).unwrap();
     let label = written.find("label add shop-1 ready-for-human").expect("метка");
     assert!(label < written.find("reopen shop-1").expect("открыта"), "{written}");

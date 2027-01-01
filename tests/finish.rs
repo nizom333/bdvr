@@ -13,6 +13,7 @@ use anyhow::{Result, bail};
 use bdvr::accept::{self, Added, Prints};
 use bdvr::board::Flaky;
 use bdvr::config::{Personal, Stamp};
+use bdvr::decided::Case;
 use bdvr::digest::Rule;
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::Words;
@@ -24,11 +25,11 @@ use bdvr::kinds::{self, Before, Touched};
 use bdvr::model::Issue;
 use bdvr::release::{self, Released};
 use bdvr::remote;
-use bdvr::revert::{Revert, Span, Undo};
+use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{Blind, Finding, Found, Kind, Look, Place, Rules, Seen, Weight};
 use bdvr::spans::Stage;
 use bdvr::words;
-use bdvr::work::{Work, is_risky};
+use bdvr::work::{Work, git_prints, is_risky};
 use tempfile::TempDir;
 
 /// Проверка в таких тестах идёт десять минут: кончилось раньше — её остановили. Срок в секундах занятая машина
@@ -96,9 +97,14 @@ struct Project {
     landed: RefCell<Vec<(String, (String, String))>>,
     /// Коммиты, о которых записано, что полный прогон они прошли.
     fit: RefCell<Vec<String>>,
+    /// Что очередь решила без человека.
+    decided: RefCell<Vec<Case>>,
 }
 
 impl Outside for Project {
+    fn decided(&self, case: Case) {
+        self.decided.borrow_mut().push(case);
+    }
     fn stops(&self, _: &str, before: Before, touched: &dyn Fn() -> anyhow::Result<Touched>) -> anyhow::Result<bool> {
         if let Some(rules) = &*self.kinds.borrow() {
             let is = serde_json::from_str(r#"{"id": "x", "labels": ["complexity:simple"]}"#).unwrap();
@@ -306,6 +312,7 @@ impl Project {
             when: RefCell::default(),
             landed: RefCell::default(),
             fit: RefCell::default(),
+            decided: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -611,6 +618,23 @@ fn a_task_with_a_stop_is_merged_only_after_the_person_agrees_to_this_very_commit
 
     p.finish_with(&[mark]).unwrap();
     assert_eq!(p.rel("a.txt"), "3");
+    assert_eq!(*p.decided.borrow(), [], "влить велел человек");
+}
+
+#[test]
+fn a_task_merged_without_a_person_is_a_decision_of_the_queue() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    p.finish().unwrap();
+    let to = p.ranges.borrow().last().unwrap().1.clone();
+    assert_eq!(*p.decided.borrow(), [Case::Merged { into: "rel".into(), to }]);
+
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    let mut own = p.job(&[], Gate::default());
+    own.by_person = Some("Сама".into());
+    own.run(None, &p).unwrap();
+    assert_eq!((p.rel("a.txt"), p.decided.borrow().len()), ("2".into(), 0), "свою работу человек сдал сам");
 }
 
 fn stopped_everywhere() -> Option<kinds::Rules> {
@@ -3870,6 +3894,29 @@ fn revert_takes_out_one_task_and_leaves_the_rest() {
 }
 
 #[test]
+fn only_a_revert_that_would_work_is_possible() {
+    let p = Project::new();
+    let spans = [p.land(&[("sale.txt", "скидка")])];
+    let agreed = |p: &Project| Work { agreed: Some(Arc::new(git_prints(&p.main()).unwrap())), ..p.work() };
+    let work = agreed(&p);
+    let possible = |branch: &str, spans: &[Span]| revert::possible(&work, branch, spans);
+    let before = p.tip();
+    assert!(possible("rel", &spans));
+    assert_eq!(p.tip(), before, "ветка на месте");
+    assert!(!revert::possible(&p.work(), "rel", &spans), "настройки git не сверены");
+    assert!(!possible("main", &spans), "там этой работы нет");
+    assert!(!possible("нет-такой", &spans) && !possible("rel", &[]));
+    let mut undone = spans.clone();
+    p.revert(&mut undone).unwrap();
+    assert!(!possible("rel", &undone));
+
+    let p = Project::new();
+    let spans = [p.land(&[("sale.txt", "скидка")])];
+    p.shared(&[("sale.txt", "скидка 10%")]);
+    assert!(!revert::possible(&agreed(&p), "rel", &spans), "те же строки меняли позже");
+}
+
+#[test]
 fn a_task_merged_twice_is_reverted_in_one_commit() {
     let p = Project::new();
     let first = p.land(&[("sale.txt", "раз")]);
@@ -4218,6 +4265,8 @@ fn accepted_tests_and_queue_skills_do_not_wait_for_a_person() {
         let told = words::accepted_change(line);
         assert_eq!(p.said.borrow().iter().filter(|s| **s == told).count(), 1, "{told}");
     }
+    let accepted = Case::Accepted { into: "rel".into(), lines: lines.to_vec() };
+    assert_eq!(p.decided.borrow().iter().filter(|one| **one == accepted).count(), 1, "{:?}", p.decided.borrow());
 }
 
 #[test]
@@ -4346,11 +4395,28 @@ fn accepted_risky_places_are_only_named_before_the_main_branch() {
     p.shared(&[("src/auth.rs", "fn a() {}\n")]);
     let asked = p.landing(&["t-1"]);
     assert!(matches!(asked.run(&p).unwrap(), Whole::Read { .. }));
+    assert_eq!(*p.decided.borrow(), [], "ждёт человека");
     let free = Ending { accept_changes: true, ..p.landing(&["t-1"]) };
     assert_eq!(free.run(&p).unwrap(), Whole::Passed);
     assert_eq!(git(&p.main(), &["rev-parse", "develop"]), git(&p.main(), &["rev-parse", "rel"]));
     assert!(p.said.borrow().iter().any(|s| s.contains("src/auth.rs")), "{:?}", p.said.borrow());
     assert!(p.looked.borrow().iter().any(|l| l.place == "src/auth.rs"), "для сводки");
+    let decided = p.decided.borrow();
+    let [Case::Risky { places, tasks, .. }, Case::Landed { base, .. }] = &decided[..] else { panic!("{decided:?}") };
+    assert!(places[0].contains("src/auth.rs") && tasks == &["t-1"] && base == "develop", "{decided:?}");
+}
+
+#[test]
+fn a_whole_read_by_a_person_is_merged_by_their_word() {
+    let p = Project::new();
+    git(&p.main(), &["branch", "develop", "rel"]);
+    p.shared(&[("src/auth.rs", "fn a() {}\n")]);
+    let Whole::Read { code, .. } = p.landing(&["t-1"]).run(&p).unwrap() else {
+        panic!("должна показать места")
+    };
+    p.landing(&["t-1"]).shown(code).unwrap();
+    assert_eq!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(*p.decided.borrow(), []);
 }
 
 #[test]

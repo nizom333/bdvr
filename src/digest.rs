@@ -9,6 +9,7 @@ use jiff::{Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 
 use crate::board::{Board, Run};
+use crate::decided::{self, Shown};
 use crate::ending;
 use crate::engine::{Pause, Queue};
 use crate::forest::Target;
@@ -194,6 +195,8 @@ pub struct Digest {
     pub read: Vec<Read>,
     /// Что очередь приняла без человека (`queue.accept_changes`).
     pub accepted: Vec<Accepted>,
+    /// Что очередь решила сама и чем это вернуть.
+    pub decided: Vec<Shown>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -472,7 +475,8 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
         Some(_) if running => State::Running,
         Some(_) => State::Standing,
     };
-    Ok(Digest { since, until, queue: state, merged, landed, held, stuck, spent, read, accepted })
+    let decided = decided::list(board, since, until)?;
+    Ok(Digest { since, until, queue: state, merged, landed, held, stuck, spent, read, accepted, decided })
 }
 
 /// Просьба прочесть эти места работы `name`.
@@ -491,7 +495,7 @@ fn asked(board: &Board, name: String, places: &[&Place], range: &Range) -> Resul
     })
 }
 
-fn title(board: &Board, id: &str) -> Result<String> {
+pub(crate) fn title(board: &Board, id: &str) -> Result<String> {
     Ok(clean(&board.note::<String>(&title_note(id))?.unwrap_or_default()))
 }
 
@@ -564,6 +568,7 @@ impl Digest {
             && self.stuck.is_empty()
             && self.read.is_empty()
             && self.accepted.is_empty()
+            && self.decided.is_empty()
             && self.spent.tokens == 0
             && self.spent.micros == 0
     }
@@ -574,7 +579,7 @@ impl Digest {
 }
 
 /// Одна строка без управляющих знаков: название или ответ агента не должны менять вид терминала.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let one = words::line(text);
     one.chars().filter(|c| !c.is_control()).collect()
 }
@@ -584,7 +589,7 @@ fn short(commit: &str) -> &str {
 }
 
 /// Имя файла для команды оболочки.
-fn quote(file: &str) -> String {
+pub(crate) fn quote(file: &str) -> String {
     let plain = |c: char| c.is_alphanumeric() || "/._-+@".contains(c);
     if !file.starts_with('-') && file.chars().all(plain) {
         return file.to_owned();

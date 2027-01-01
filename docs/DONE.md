@@ -798,3 +798,5 @@
       Проверено `native/tests/clean.rs`, `tests/tidy.rs`, тестом в `desk/src/clean.rs` и `scripts/native-look.sh Clean`.
 - [x] Экран «Автоматика», вкладка «Когда звать», в окне на GPUI (bdvr-auto.5, `native/src/auto/`, `desk/src/auto.rs`): уровень, остановки по видам, ответ на вопрос, эпик целиком, свой вид и прогноз по прошлым ночам; `⌘Z` возвращает
       Проверено `native/tests/auto.rs`, тестами в `desk/src/auto.rs` и `scripts/native-look.sh AutoWhen`.
+- [x] Что очередь решила сама (bdvr-auto.6, `src/decided.rs`, `src/words/queue.rs`, `src/app/queue.rs`): каждое решение без человека — одна запись с причиной, `bdvr digest` показывает их с командой возврата, пока он возможен; `bdvr flaky --task` заводит задачу о мигнувшей проверке.
+      Проверено `tests/decided.rs`, `tests/driver.rs`, `tests/finish.rs`, `tests/cli.rs`.

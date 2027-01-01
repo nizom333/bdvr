@@ -64,46 +64,68 @@ pub struct Revert<'a> {
     pub minutes: u32,
 }
 
+/// Ветка без работы задачи: её вершина, коммит поверх неё и какие слияния он убирает.
+struct Undoing {
+    tip: String,
+    commit: String,
+    left: Vec<usize>,
+}
+
+/// Собирает коммит отката, ветку не двигая. Ошибка внутри — файлы, где те же строки меняли позже.
+fn cut(work: &Work, branch: &str, spans: &[Span], message: &str) -> Result<Result<Undoing, String>> {
+    ensure!(work.has(branch)?, "нет ветки {branch}: назовите другую через --base");
+    ensure!(
+        !spans.is_empty(),
+        "неизвестно, где начинается и кончается её работа: слияние не записано на доске этого проекта"
+    );
+    let tip = work.commit(branch)?;
+    let mut left = Vec::new();
+    let mut undone = None;
+    for (i, span) in spans.iter().enumerate() {
+        // Другая ветка могла отката не получить.
+        if let Some(commit) = &span.undone
+            && work.holds(commit, &tip)?
+        {
+            undone = Some(commit.clone());
+        } else if work.holds(&span.to, &tip)? {
+            left.push(i);
+        }
+    }
+    if let Some(commit) = undone.filter(|_| left.is_empty()) {
+        bail!("откат уже сделан: {commit}");
+    }
+    ensure!(!left.is_empty(), "её работа не влита в {branch}; влита в другую ветку — назовите её: --base ИМЯ");
+
+    let mut now = tip.clone();
+    for i in left.iter().rev() {
+        match work.without(&now, &spans[*i].from, &spans[*i].to, message)? {
+            Ok(commit) => now = commit,
+            Err(files) => return Ok(Err(files)),
+        }
+    }
+    // Промежуточные коммиты нужны были только для слияния: в ветку идёт один.
+    let commit = work.squash(&tip, &now, message)?;
+    ensure!(work.tree(&commit)? != work.tree(&tip)?, "её изменений в {branch} уже нет: откатывать нечего");
+    Ok(Ok(Undoing { tip, commit, left }))
+}
+
+/// Соберётся ли откат в `branch`. Проверку проекта не запускает: о ней скажет сам откат.
+/// Без согласованных настроек git — нет: слияние запустило бы команды из них.
+pub fn possible(work: &Work, branch: &str, spans: &[Span]) -> bool {
+    work.agreed.is_some() && cut(work, branch, spans, "Revert").is_ok_and(|cut| cut.is_ok())
+}
+
 impl Revert<'_> {
     /// Отказ — ошибка: в ветке и в `spans` тогда ничего не изменилось.
     pub fn run(&self, spans: &mut [Span], say: &dyn Fn(&str), undock: &dyn Fn(&Path) -> Result<()>) -> Result<Undo> {
         let (work, branch) = (self.work, self.branch);
-        ensure!(work.has(branch)?, "нет ветки {branch}: назовите другую через --base");
-        ensure!(
-            !spans.is_empty(),
-            "неизвестно, где начинается и кончается её работа: слияние не записано на доске этого проекта"
-        );
+        let message = format!("Revert {}: {}", self.issue, self.title);
+        let Undoing { tip, commit, left } = match cut(work, branch, spans, &message)? {
+            Ok(cut) => cut,
+            Err(files) => return Ok(Undo::Conflict { files }),
+        };
         // Не репозиторий сюда не дойдёт, а сверка нужна с тем, что было до чужого кода в проверке.
         let git = work::git_prints(&work.project)?;
-        let tip = work.commit(branch)?;
-        let mut left = Vec::new();
-        let mut undone = None;
-        for (i, span) in spans.iter().enumerate() {
-            // Другая ветка могла отката не получить.
-            if let Some(commit) = &span.undone
-                && work.holds(commit, &tip)?
-            {
-                undone = Some(commit.clone());
-            } else if work.holds(&span.to, &tip)? {
-                left.push(i);
-            }
-        }
-        if let Some(commit) = undone.filter(|_| left.is_empty()) {
-            bail!("откат уже сделан: {commit}");
-        }
-        ensure!(!left.is_empty(), "её работа не влита в {branch}; влита в другую ветку — назовите её: --base ИМЯ");
-
-        let message = format!("Revert {}: {}", self.issue, self.title);
-        let mut now = tip.clone();
-        for i in left.iter().rev() {
-            match work.without(&now, &spans[*i].from, &spans[*i].to, &message)? {
-                Ok(commit) => now = commit,
-                Err(files) => return Ok(Undo::Conflict { files }),
-            }
-        }
-        // Промежуточные коммиты нужны были только для слияния: в ветку идёт один.
-        let commit = work.squash(&tip, &now, &message)?;
-        ensure!(work.tree(&commit)? != work.tree(&tip)?, "её изменений в {branch} уже нет: откатывать нечего");
 
         if let Some(failed) = self.check(&tip, &commit, say, undock)? {
             return Ok(failed);

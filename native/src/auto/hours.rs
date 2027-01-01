@@ -205,7 +205,13 @@ impl Auto {
         div().flex().flex_col().child(bar).child(grid).child(watch(cx.entity(), Self::follow, Self::release))
     }
 
-    fn hour(&self, c: Theme, at: At, (works, present): (Week, Week), cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn hour(
+        &self,
+        c: Theme,
+        at: At,
+        (works, present): (Week, Week),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (day, hour) = at;
         let (on, here) = (works.marked(day, hour), present.marked(day, hour));
         let name = words::hour_name(day, hour, on, here);

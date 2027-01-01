@@ -2,7 +2,7 @@
 use bdvr::hours::{self, AUTO_START, AWAKE, DIGEST_AT, HOLD_QUESTIONS, HOURS, PLUGGED, PRESENT, Week};
 use bdvr::settings::Value;
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, FontWeight, Focusable, Role, Subscription, Window, div, px};
+use gpui::{Context, Div, Entity, Focusable, FontWeight, Role, Subscription, Window, div, px};
 
 use super::when::piece;
 use super::{Auto, words};
@@ -48,14 +48,8 @@ impl Auto {
     fn chores_list(&self) -> Vec<Chore> {
         let on = |key| self.value(key).on();
         let every = self.seen.as_ref().map_or([0, 0], |s| s.every);
-        let chore = |glyph, title, said: &str, on, detail, flip| Chore {
-            glyph,
-            title,
-            said: said.into(),
-            on,
-            detail,
-            flip,
-        };
+        let chore =
+            |glyph, title, said: &str, on, detail, flip| Chore { glyph, title, said: said.into(), on, detail, flip };
         let switched = |glyph, title, said: &str, key| {
             let flip = Flip::Keys(vec![(key, Some(Value::Bool(!on(key))))]);
             chore(glyph, title, said, on(key), Detail::No, flip)
@@ -115,7 +109,8 @@ impl Auto {
         let Some(input) = self.digest_at.as_ref().map(|f| f.input.clone()) else { return };
         let now = self.value(DIGEST_AT).text().unwrap_or_default().to_owned();
         let text = input.read(cx).text().trim().to_owned();
-        if self.seen.is_none() || text == now {
+        // Выключенное мышью поле теряет фокус позже: старый текст не должен включить итоги обратно.
+        if now.is_empty() || text == now {
             return;
         }
         if !text.is_empty() && hours::clock(&text).is_none() {
@@ -147,7 +142,7 @@ impl Auto {
             if let Some(last) = rows.pop() {
                 // Пустые места держат ширину соседей.
                 let empty = if at + 1 == of { columns - 1 - column } else { 0 };
-                rows.push(last.child(card).children((0..empty).map(|_| div().flex_1())));
+                rows.push(last.child(card).children((0..empty).map(|_| div().flex_1().px(px(12.)))));
             }
         }
         let title = named(div().id("auto-schedule"), Role::Heading, words::SCHEDULE).child(words::SCHEDULE);

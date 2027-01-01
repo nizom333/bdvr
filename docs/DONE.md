@@ -815,3 +815,5 @@
 - [x] Экран «Итоги» в окне на GPUI (bdvr-auto.15, `native/src/digest/`, `desk/src/digest.rs`): ночь и неделя теми же числами, что у `bdvr digest`, ждущее человека решается на месте; проверено `native/tests/digest.rs`, тестом в `desk/src/digest.rs` и `scripts/native-look.sh Digest`.
 - [x] Вкладка «Что чинит сама» в окне на GPUI (bdvr-auto.13, `native/src/auto/fix.rs`): случаи с цепочкой шагов, пределы и выключатели пишут настройки человека, `⌘Z` возвращает, ослабление ревью спрашивает согласия.
       Проверено `native/tests/auto.rs` и `scripts/native-look.sh AutoFix` светлой темой и тёмной в узком окне.
+- [x] Вкладка «По часам» в окне на GPUI (bdvr-auto.11, `native/src/auto/hours.rs`, `chores.rs`): часы очереди и человека закрашиваются мышью и клавишами, дела по расписанию включаются и настраиваются на месте.
+      Проверено `native/tests/auto.rs` и `scripts/native-look.sh AutoTime` светлой и тёмной темой, в узком и широком окне.

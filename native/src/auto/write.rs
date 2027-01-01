@@ -120,7 +120,12 @@ impl Auto {
     }
 
     /// Несколько ключей одним действием, с одной отменой; согласия такие не просят.
-    pub(super) fn set_all(&mut self, title: String, changes: Vec<(&'static str, Option<Value>)>, cx: &mut Context<Self>) {
+    pub(super) fn set_all(
+        &mut self,
+        title: String,
+        changes: Vec<(&'static str, Option<Value>)>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(seen) = &mut self.seen else { return };
         let (mut back, mut again) = (Vec::new(), Vec::new());
         for (key, value) in &changes {

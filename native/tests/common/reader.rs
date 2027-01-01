@@ -6,8 +6,8 @@ use anyhow::{Context as _, Result};
 use bdvr_native::app::Root;
 use bdvr_native::state::{Place, Room};
 use gpui::{
-    Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, PlatformInput, TestAppContext, TestDispatcher,
-    VisualTestContext, WindowHandle, px, size,
+    Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, PlatformInput, TestAppContext,
+    TestDispatcher, VisualTestContext, WindowHandle, px, size,
 };
 
 use super::{Screen, root};

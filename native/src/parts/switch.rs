@@ -173,42 +173,43 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let c = self.shared.theme(window);
-        let choices = self.choices.into_iter().enumerate().map(|(i, Choice { words, glyph, bars, note, name, swatch })| {
-            let on = i == self.chosen;
-            let ink = if on { c.ink } else { c.dim };
-            let pick = self.pick.clone();
-            let said = name.clone().unwrap_or_else(|| words.clone());
-            reach(div().id(i), Role::RadioButton, said, c.blue.opacity(0.7))
-                .aria_selected(on)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(size::BUTTON_SMALL))
-                .px(px(match (self.tight, words.is_empty()) {
-                    (_, true) => 5.,
-                    (true, false) => 6.,
-                    _ => 10.,
-                }))
-                .when(self.roomy, |d| d.min_w(px(36.)).justify_center())
-                .rounded(px(radius::BUTTON_SMALL))
-                .text_color(ink)
-                .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap()
-                .when(on, |d| d.bg(c.seg).shadow(c.shs()))
-                .when(!on, |d| d.hover(move |d| d.text_color(c.ink)))
-                .children(swatch.map(|color| div().flex_none().size(px(13.)).rounded(px(3.5)).bg(color)))
-                .children(glyph.map(|g| icon(g, 14., ink)))
-                .when(!words.is_empty(), |d| d.child(words))
-                .children(note.map(|note| div().font_weight(FontWeight::NORMAL).text_color(c.dim).child(note)))
-                .children(bars.map(|bars| {
-                    let bar = move || match bars {
-                        0 => div().w(px(9.)).h(px(2.)).bg(c.faint),
-                        _ => div().w(px(3.)).h(px(11.)).bg(c.you),
-                    };
-                    div().flex().gap(px(2.)).children((0..bars.max(1)).map(|_| bar().rounded(px(radius::BAR))))
-                }))
-                .when_some(pick, |d, pick| d.on_click(move |_, window, cx| pick(i, window, cx)))
-        });
+        let choices =
+            self.choices.into_iter().enumerate().map(|(i, Choice { words, glyph, bars, note, name, swatch })| {
+                let on = i == self.chosen;
+                let ink = if on { c.ink } else { c.dim };
+                let pick = self.pick.clone();
+                let said = name.clone().unwrap_or_else(|| words.clone());
+                reach(div().id(i), Role::RadioButton, said, c.blue.opacity(0.7))
+                    .aria_selected(on)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(size::BUTTON_SMALL))
+                    .px(px(match (self.tight, words.is_empty()) {
+                        (_, true) => 5.,
+                        (true, false) => 6.,
+                        _ => 10.,
+                    }))
+                    .when(self.roomy, |d| d.min_w(px(36.)).justify_center())
+                    .rounded(px(radius::BUTTON_SMALL))
+                    .text_color(ink)
+                    .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .when(on, |d| d.bg(c.seg).shadow(c.shs()))
+                    .when(!on, |d| d.hover(move |d| d.text_color(c.ink)))
+                    .children(swatch.map(|color| div().flex_none().size(px(13.)).rounded(px(3.5)).bg(color)))
+                    .children(glyph.map(|g| icon(g, 14., ink)))
+                    .when(!words.is_empty(), |d| d.child(words))
+                    .children(note.map(|note| div().font_weight(FontWeight::NORMAL).text_color(c.dim).child(note)))
+                    .children(bars.map(|bars| {
+                        let bar = move || match bars {
+                            0 => div().w(px(9.)).h(px(2.)).bg(c.faint),
+                            _ => div().w(px(3.)).h(px(11.)).bg(c.you),
+                        };
+                        div().flex().gap(px(2.)).children((0..bars.max(1)).map(|_| bar().rounded(px(radius::BAR))))
+                    }))
+                    .when_some(pick, |d, pick| d.on_click(move |_, window, cx| pick(i, window, cx)))
+            });
         div()
             .id(self.id)
             .flex()

@@ -263,9 +263,7 @@ impl Render for Auto {
             _ => "auto",
         };
         // Поля у содержимого, а не у области прокрутки: полоса ложится в поле.
-        let body = div().flex().flex_col().px(px(14.)).pb(px(12.));
-        // У часов кисти стоят выше: так в макете.
-        let body = body.pt(px(if tab == TAB_TIME { 4. } else { 16. })).child(self.notices(c, cx));
+        let body = div().flex().flex_col().px(px(14.)).pt(px(16.)).pb(px(12.)).child(self.notices(c, cx));
         let body = body.child(match tab {
             TAB_FIX if self.seen.is_some() => self.fix(c, cx),
             TAB_FIX => self.missing(c, cx),

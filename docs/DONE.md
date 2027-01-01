@@ -782,3 +782,5 @@
       Проверено `native/tests/mac.rs`, `settings.rs`, `settings_around.rs`; выход вперёд на настоящем Mac не проверен.
 - [x] Замечания ревью окна, второй круг (bdvr-system.15, `native/src/state/tour.rs`, `settings/edit.rs`, `timeline/mod.rs`, `mac/`, `quick/`, `popped/`): в отдельном окне задачи показ пути не начинается, отказ отмены виден в любом разделе настроек, вызов к задаче снаружи возвращает настоящее время.
       Проверено `native/tests/mac.rs`, `popped.rs`, `quick.rs`, `settings.rs`, `timeline.rs`.
+- [x] Покой нового окна меряется на сборке `--release` (bdvr-circles.2, `Makefile`, цель `native-cost`): её человек и запускает, а отладочная тратит 3,8% ядра против 1,4% и останавливала `.bdvr/final`; пределы прежние.
+      Проверено `make native-cost`.

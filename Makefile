@@ -99,7 +99,12 @@ native: ## Собрать окно на GPUI и проверить его: фо�
 	@echo "ok: окно на GPUI"
 
 native-cost: native ## Открыть окно на GPUI с настройками и измерить память и процессор в покое
-	@MEMORY=150 sh scripts/window-cost.sh target/debug/bdvr-native --settings
+	@# Меряется сборка --release: её человек и запускает (make native-app). На спокойном компьютере 01.01.2027, подряд:
+	@# --release — 1,4% ядра и 120 МБ, отладочная — 3,8% и 123 МБ, то есть за пределом 2% была только отладочная.
+	@out="$${CARGO_TARGET_DIR:-$$PWD/target}"; \
+	cargo build --release --offline -p bdvr-native > target/native-cost.log 2>&1 \
+		|| { echo "провал, лог: target/native-cost.log"; grep -n -E '^ *error' target/native-cost.log | head -10; exit 1; }; \
+	MEMORY=150 sh scripts/window-cost.sh "$$out/release/bdvr-native" --settings
 
 native-app: ## Собрать bdvr.app с новым окном в target: в «Программы» не ставит, прежнее не заменяет
 	@mkdir -p target

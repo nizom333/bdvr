@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use bdvr::board::Board;
+use bdvr::how::{self, How};
 use bdvr::{config, hours};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -41,8 +42,8 @@ fn due(home: &Path, project: &Path, now: Timestamp, zone: &TimeZone) -> bool {
     let layers = config::layers(home, project).0;
     hours::turn(&layers, None, now, zone).is_some()
         && Board::open(&home.join(".config/bdvr"), project)
-            .and_then(|board| board.note(hours::WOKEN))
-            .is_ok_and(|last| hours::turn(&layers, last, now, zone).is_some())
+            .and_then(|board| Ok((board.note::<How>(how::KEY)?, board.note(hours::WOKEN)?)))
+            .is_ok_and(|(how, last)| how.is_some() && hours::turn(&layers, last, now, zone).is_some())
 }
 
 #[cfg(test)]
@@ -60,10 +61,12 @@ mod tests {
 
         let person = r#"{"queue":{"hours":"23-9","auto_start":true}}"#;
         std::fs::write(home.join(".config/bdvr/config.json"), person).unwrap();
+        let board = Board::open(&home.join(".config/bdvr"), &project).unwrap();
+        assert!(!due(&home, &project, night, &utc), "человек очередь здесь ещё не запускал");
+        board.put(how::KEY, &How::default()).unwrap();
         assert!(!due(&home, &project, "2027-01-02T20:00:00Z".parse().unwrap(), &utc));
         assert!(due(&home, &project, night, &utc));
 
-        let board = Board::open(&home.join(".config/bdvr"), &project).unwrap();
         let since = "2027-01-02T23:00".parse::<jiff::civil::DateTime>().unwrap();
         board.put(hours::WOKEN, &since).unwrap();
         assert!(!due(&home, &project, night, &utc));

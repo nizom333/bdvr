@@ -3144,7 +3144,6 @@ pub(crate) fn start(
     // Человек сам назвал цель: убранное когда-то из другой очереди эта берёт. Начатая без него — нет.
     let inside = forest.ids(&target);
     let dropped = if woken.is_some() { world.board.dropped()? } else { BTreeSet::new() };
-    world.board.take_dropped(&inside)?;
     let mut queue = Queue::new(target, Timestamp::now());
     queue.dropped = dropped.intersection(&inside).cloned().collect();
     queue.begin = woken;
@@ -3173,8 +3172,10 @@ pub(crate) fn start(
         // Последней: пока метка прежняя, оборванное повторится.
         world.tasks.mark_over(&world.board, id)?;
     }
+    // Сначала очередь, потом память: оборвись запуск между ними, об убранном не помнил бы никто.
+    world.board.save(engine.queue())?;
+    world.board.take_dropped(&inside)?;
     if detach {
-        world.board.save(engine.queue())?;
         drop(lock);
         return in_background(project, &world.board);
     }
@@ -3188,6 +3189,10 @@ pub(crate) fn start(
 pub(crate) fn wake(root: &Path, home: &Path, project: &Path) -> Result<ExitCode> {
     let board = Board::open(root, project)?;
     let Some(_alone) = board.claim("wake")? else { return Ok(ExitCode::SUCCESS) };
+    // Доску заводит и просмотр чужого проекта, а сессии в нём впервые запускает только человек.
+    if board.note::<How>(how::KEY)?.is_none() {
+        return Ok(ExitCode::SUCCESS);
+    }
     let (now, zone) = (Timestamp::now(), TimeZone::system());
     let Some(since) = hours::turn(&config::layers(home, project).0, board.note(WOKEN)?, now, &zone) else {
         return Ok(ExitCode::SUCCESS);

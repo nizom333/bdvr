@@ -16,6 +16,7 @@ use bdvr::board::{Board, Plan};
 use bdvr::digest;
 use bdvr::engine::{Pause, Queue, WholeRun};
 use bdvr::forest::Target;
+use bdvr::how::{self, How};
 use bdvr::lesson::{self, Lesson};
 use bdvr::revert::{self, Span};
 use bdvr::spans::{self, Mark, Phase, Stage};
@@ -4360,6 +4361,10 @@ fn a_queue_wakes_once_in_its_hours_and_takes_the_next_ready_target() {
     assert!(!board.running(), "самой начинать не просили");
 
     assert!(s.run(&["config", "set", "queue.auto_start", "true"]).status.success());
+    assert!(s.run(&["wake"]).status.success());
+    assert!(!board.running() && board.queue().unwrap().is_none(), "человек очередь здесь ещё не запускал");
+
+    board.put(how::KEY, &How::default()).unwrap();
     let windows = [(); 2].map(|()| s.command(&["wake"]).spawn().unwrap());
     for mut window in windows {
         assert!(window.wait().unwrap().success());

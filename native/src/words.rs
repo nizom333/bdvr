@@ -94,8 +94,8 @@ pub fn refusal(why: &Refusal) -> String {
         R::Denied => "Mac не дал доступ к папке проекта. Разрешить: Системные настройки → Конфиденциальность и \
                       безопасность → Файлы и папки → bdvr, включите папку и откройте bdvr заново."
             .into(),
-        R::ProjectCalls => "проект велит звать вас (queue.accept_changes в его настройках)".into(),
-        R::NoReview => "ревью всей работы выключено: без него очередь сама не принимает".into(),
+        R::ProjectCalls => uncalled(bdvr::how::Uncalled::Project),
+        R::NoReview => uncalled(bdvr::how::Uncalled::NoReview),
         R::ProjectForbids => "Подъём модели выключен в настройках проекта".into(),
         R::Other { text } => text.clone(),
     }
@@ -122,3 +122,12 @@ pub const STRIP: &str = "Выбранная задача";
 
 /// Кнопка и строка меню: задача или сессия отдельным окном.
 pub const POPOUT: &str = "Отдельное окно";
+
+/// Почему «не звать» выбрать нельзя.
+pub fn uncalled(why: bdvr::how::Uncalled) -> String {
+    use bdvr::how::Uncalled;
+    match why {
+        Uncalled::Project => "проект велит звать вас (queue.accept_changes в его настройках)".into(),
+        Uncalled::NoReview => "ревью всей работы выключено: без него очередь сама не принимает".into(),
+    }
+}

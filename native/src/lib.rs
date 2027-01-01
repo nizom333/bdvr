@@ -2,6 +2,7 @@
 
 mod access;
 pub mod app;
+pub mod auto;
 mod bar;
 pub mod clean;
 pub mod commands;

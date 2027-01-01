@@ -171,7 +171,13 @@ impl Side {
             true => tip::hint(row, &self.shared.tip, vec![words::SETTINGS.into()]),
             false => row,
         };
-        div().flex_none().px(px(8.)).pb(px(8.)).child(row)
+        // «Настроить» из макета: комната «Автоматика» стоит над настройками.
+        let auto = self.shared.state.read(cx).rooms().contains(&Room::Auto).then(|| {
+            let title = div().px(px(9.)).pb(px(3.)).text_size(px(size::SMALL)).text_color(c.dim);
+            let room = self.section("auto", Room::Auto, Icon::Rule, words::AUTO, None, compact, c, cx);
+            div().flex().flex_col().when(!compact, |d| d.child(title.child(words::SET_UP))).child(room)
+        });
+        div().flex_none().flex().flex_col().px(px(8.)).pb(px(8.)).children(auto).child(row)
     }
 
     /// Строка раздела: значок, название и сколько в нём.

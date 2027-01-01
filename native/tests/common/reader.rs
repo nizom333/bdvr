@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use bdvr_native::app::Root;
-use bdvr_native::state::Room;
+use bdvr_native::state::{Place, Room};
 use gpui::{
     Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, PlatformInput, TestAppContext, TestDispatcher,
     VisualTestContext, WindowHandle, px, size,
@@ -111,6 +111,19 @@ impl Reader {
         Ok(())
     }
 
+    /// «Автоматика» проекта на настоящем диске вместо образца.
+    pub fn automate_by(&mut self, source: Arc<dyn bdvr_native::state::Automation>, place: Place) -> Result<()> {
+        self.update(|root, _, cx| {
+            root.shared().state.clone().update(cx, |state, cx| {
+                state.moved(std::sync::mpsc::channel().0, place);
+                state.automate_by(source);
+                state.go_to(Room::Auto);
+                cx.notify();
+            });
+        })?;
+        self.settle()
+    }
+
     fn settle(&mut self) -> Result<()> {
         for _ in 0..4 {
             self.cx.run_until_parked();
@@ -152,6 +165,12 @@ impl Reader {
             window.dispatch_event(PlatformInput::KeyDown(down), cx);
             window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: stroke }), cx);
         });
+        self.settle()
+    }
+
+    /// Набирает в поле с фокусом.
+    pub fn type_text(&mut self, text: &str) -> Result<()> {
+        self.cx.simulate_input(text);
         self.settle()
     }
 

@@ -50,5 +50,7 @@ pub fn spent(clock: &str) -> String {
     format!("Кончился, обновится в {clock}")
 }
 pub const TASKS: &str = "Задачи";
+pub const AUTO: &str = "Автоматика";
+pub const SET_UP: &str = "Настроить";
 pub const CLEAN: &str = "Уборка";
 pub const SETTINGS: &str = "Настройки";

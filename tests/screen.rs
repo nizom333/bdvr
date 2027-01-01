@@ -1624,7 +1624,7 @@ fn what_was_written_but_does_not_act_is_said() {
 
 fn frame(shot: &Shot, ui: &mut Ui, width: u16) -> ratatui::buffer::Buffer {
     // Все настройки и открытый список тем: на меньшей высоте образцы последних уже не видны.
-    let mut terminal = Terminal::new(TestBackend::new(width, 120)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(width, 140)).unwrap();
     terminal.draw(|f| draw(f, shot, ui)).unwrap();
     terminal.backend().buffer().clone()
 }

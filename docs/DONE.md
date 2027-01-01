@@ -802,8 +802,8 @@
       Проверено `tests/decided.rs`, `tests/driver.rs`, `tests/finish.rs`, `tests/cli.rs`.
 
 - [x] Предложения ослабить или усилить правило (bdvr-auto.7, `src/advice.rs`, `src/words/settings.rs`): по принятому без правок предлагают отпустить вид, по частым правкам — звать раньше, рискованные не отпускают, отказ помнят.
+      Проверено `tests/advice.rs`.
 - [x] Итоги ночи и недели, данные (bdvr-auto.14, `src/digest.rs`, `src/summary.rs`, `src/app/queue.rs`): `bdvr digest --json` отдаёт места по часам, строки влитого, доли назначений, принятые с первого раза и неделю подписки, `--week` — за семь дней; проверено `tests/digest.rs` и запуском на доске этого проекта.
-      Проверено `tests/advice.rs`; экрана и команды ещё нет.
 - [x] Часы очереди (bdvr-auto.9, `src/hours.rs`, `src/engine.rs`, `src/app/queue.rs`, `desk/src/wake.rs`): вне `queue.hours` новых задач не берут, начатое доводят, срок сказан в ленте и `bdvr status`; с `queue.auto_start` готовое начинается само один раз за часы, зовёт программа в строке меню.
       Проверено `tests/hours.rs`, `engine`, `driver` и `cli` (два вызова разом начинают одну очередь); экрана расписания ещё нет, `queue.present` пока только хранится.
 - [x] Вкладка «Решила сама» в окне на GPUI (bdvr-auto.8, `native/src/auto/log.rs`, `suggest.rs`, `desk/src/decided.rs`, `src/undo.rs`): решения ночи с причиной и возвратом, предложения принять или отклонить.
@@ -824,3 +824,5 @@
 - [x] Новые экраны вместе (bdvr-auto.19, `native/src/parts/`, `auto/mod.rs`, `guide/`, `native/examples/feel.rs`): в узком окне вкладки «Автоматики» не уезжают за край, `Tab` докручивает экран, отменённая форма возвращает клавиши, «Где что находится» называет «Итоги» и «Автоматику»; проверено `native/tests/sizes.rs`, `find.rs`, `digest.rs`, `tour.rs`.
 - [x] Открытые задачи актуальны (bdvr-auto.21, `src/stale.rs`, `native/src/tasks/`): похожие и потерявшие файл задачи называют `bdvr check`, лента после эпика, окно и справка сессии, без модели; программа их не закрывает.
       Проверено `tests/stale.rs`, `cli_short`, `native/tests/board.rs` и `bdvr check` на задачах самого проекта.
+- [x] Замечания ревью автоматики (bdvr-auto.22, `src/kinds.rs`, `docs/queue.md`, `docs/DONE.md`): незаданный ответ вида — `wait`, поэтому агент решает сам, только когда разрешил каждый подошедший вид; глава о предложениях и пункт bdvr-auto.7 исправлены.
+      Проверено `tests/kinds.rs`, `driver`, `how`, `settings` и тестом `a_question_without_an_answer_is_given_back_to_its_agent` в `tests/cli.rs`.

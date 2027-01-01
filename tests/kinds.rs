@@ -161,9 +161,17 @@ fn a_question_waits_for_the_person_until_the_rule_of_the_kind_says_otherwise() {
     assert_eq!(decides(&hard, &after(0), COLOUR), Some(0), "сразу");
     assert_eq!(decides(&task(json!({"labels": ["complexity:simple"]})), &after(0), COLOUR), None, "другой вид");
 
-    // Нескольких видов — по самому строгому из сказанного.
+    // Нескольких видов — по самому строгому, а несказанное — это «ждать».
     let bug = task(json!({"labels": ["complexity:hard"], "issue_type": "bug"}));
-    assert_eq!(decides(&bug, &after(10), COLOUR), Some(10), "о багах не сказано");
+    assert_eq!(decides(&bug, &after(10), COLOUR), None, "о багах не сказано");
+    assert_eq!(decides(&bug, &rules(&[(Kind::Bug, says(Answer::After(10)))]), COLOUR), None, "о сложных не сказано");
+    // Метку сменили посреди работы: о втором уровне тоже должно быть сказано.
+    let past = Past { begun: Some(Level::Medium), ..Past::default() };
+    assert_eq!(kinds::decides(&hard, false, &after(10), &past, COLOUR), None);
+    // Свой вид, о вопросах которого сказаны только остановки.
+    let mut own = after(10);
+    own.own.push(Own { name: "Вёрстка".into(), sign: Sign::Label("ui".into()), rule: CODE });
+    assert_eq!(decides(&task(json!({"labels": ["complexity:hard", "ui"]})), &own, COLOUR), None);
     let mut both = after(10);
     both.set(Kind::Bug, says(Answer::After(60)));
     assert_eq!(decides(&bug, &both, COLOUR), Some(60));
@@ -258,7 +266,13 @@ fn the_project_makes_the_answer_stricter_but_never_softer() {
         .push(Own { name: "Вёрстка".into(), sign: Sign::Label("ui".into()), rule: says(Answer::After(0)) });
     let ui = task(json!({"labels": ["ui"]}));
     assert_eq!(decides(&ui, &Rules::default().with(&project), COLOUR), None);
-    assert_eq!(decides(&ui, &project, COLOUR), Some(0));
+    assert_eq!(decides(&ui, &project, COLOUR), None, "о средних не сказано");
+    let mut both = project.clone();
+    both.set(Kind::Medium, says(Answer::After(0)));
+    assert_eq!(decides(&ui, &both, COLOUR), Some(0));
+    // Разрешённое человеком для средних не отвечает за вид проекта, о котором человек молчит.
+    let person = rules(&[(Kind::Medium, says(Answer::After(0)))]);
+    assert_eq!(decides(&ui, &person.with(&project), COLOUR), None);
 }
 
 #[test]

@@ -70,7 +70,7 @@ pub struct Rule {
     pub accept: bool,
     /// Перед слиянием.
     pub merge: bool,
-    /// Что делать с вопросом агента; `None` — не сказано.
+    /// Что делать с вопросом агента; `None` — не сказано, и это `wait`.
     pub answer: Option<Answer>,
 }
 
@@ -469,11 +469,10 @@ pub fn decides(is: &Issue, always: bool, rules: &Rules, past: &Past, asked: &str
     let (mut kinds, own) = rules.fitting(is, past.begun, &past.touched);
     kinds.extend(past.risky.then_some(Kind::Money));
     kinds.extend(about(asked));
-    let said = |kind: &Kind| {
-        let answer = rules.get(*kind).and_then(|rule| rule.answer);
-        answer.or(Kind::RISKY.contains(kind).then_some(Answer::Wait))
-    };
-    match kinds.iter().map(said).chain(own.iter().map(|o| o.rule.answer)).max()?? {
+    // Незаписанный ответ — `wait`: разрешить должен каждый подошедший вид.
+    let known = kinds.iter().map(|kind| rules.get(*kind).and_then(|rule| rule.answer));
+    let said = known.chain(own.iter().map(|o| o.rule.answer)).map(|answer| answer.unwrap_or(Answer::Wait));
+    match said.max()? {
         Answer::After(minutes) => Some(minutes),
         Answer::Wait => None,
     }

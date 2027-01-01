@@ -135,10 +135,15 @@ fn todo(home: &Path, project: &Path, board: &Board, all: &Digest) -> Result<Vec<
     }
     for held in &all.held {
         let mut one = blank(None, held.branch.clone(), held.places.join(", "));
-        one.command = Some(held.command.clone());
+        // Эту строку вставят в терминал, а git пускает в имя ветки `;` и `$`.
+        one.command = (plain(&held.branch) && plain(&held.server)).then(|| held.command.clone());
         todo.push(one);
     }
     Ok(todo)
+}
+
+fn plain(name: &str) -> bool {
+    name.chars().all(|c| c.is_alphanumeric() || "._/-@+".contains(c))
 }
 
 /// Что может человек с задачей `parked`.
@@ -159,8 +164,9 @@ fn ask(home: &Path, project: &Path, board: &Board, queue: &Queue, parked: &Parke
         Why::Check { flaw: Flaw::Held { before, .. }, .. } => {
             (one.unread, one.act) = consent(home, project, &issue, Some(since), Does::Pass(*before));
         }
-        _ => {
-            if engine.takes_retry(&issue) {
+        why => {
+            // Там, где ждут согласия, повтор и есть согласие: его дают в инспекторе, прочитав, на что.
+            if !why.consent() && engine.takes_retry(&issue) {
                 one.act = Some((Does::Retry, Act::Retry { issue, since }));
             }
         }
@@ -226,6 +232,7 @@ mod tests {
             parked("shop-1", Why::Question { text: "Почтой?".into() }),
             parked("shop-2", Why::Mine { flaw: None }),
             parked("shop-3", Why::Ended),
+            parked("shop-4", Why::Check { flaw: Flaw::Unreviewed, repeated: false }),
         ];
         board.save(&queue).expect("очередь");
 
@@ -235,13 +242,14 @@ mod tests {
         };
         let seen = rows(false);
         let said: Vec<_> = seen.iter().map(|t| (t.answers, t.act.as_ref().map(|(does, _)| *does))).collect();
-        assert_eq!(said, [(true, None), (false, Some(Does::Done)), (false, Some(Does::Retry))]);
+        assert_eq!(said, [(true, None), (false, Some(Does::Done)), (false, Some(Does::Retry)), (true, None)]);
+        assert!(plain("feature/x-1.2") && !plain("x;rm$HOME"), "в буфер — только безобидные имена");
         assert_eq!(seen[0].text, "Почтой?");
-        assert_eq!(rows(true).len(), 3, "ждущее не зависит от срока");
+        assert_eq!(rows(true).len(), 4, "ждущее не зависит от срока");
 
         board.demand(&Demand::Answer { issue: "shop-1".into(), text: "да".into() }).expect("ответ");
         let left: Vec<_> = rows(false).into_iter().filter_map(|t| t.issue).collect();
-        assert_eq!(left, ["shop-2", "shop-3"], "отвеченное второй раз не спрашивают");
+        assert_eq!(left, ["shop-2", "shop-3", "shop-4"], "отвеченное второй раз не спрашивают");
         let _ = fs::remove_dir_all(&home);
     }
 }

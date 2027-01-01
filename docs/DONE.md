@@ -810,3 +810,4 @@
       Проверено `native/tests/auto.rs`, `tests/decided.rs`, `tests/advice.rs`, тестом в `desk/src/decided.rs` и `scripts/native-look.sh AutoLog`.
 - [x] Пределы починок и деление больших задач (bdvr-auto.12, `src/settings.rs`, `src/ending.rs`, `src/driver.rs`, `src/split.rs`, `src/app/queue.rs`): `queue.whole_fixes` и `queue.remerges` вместо чисел в коде, 0 — сразу зовёт человека; с `queue.split` большую задачу очередь делит до начала, а не вышло — ведёт целой.
       Проверено `tests/settings.rs`, `how`, `finish`, `driver`, `split` и `cli` (отказ `bd` на каждом шаге деления).
+- [x] Экран «Итоги» в окне на GPUI (bdvr-auto.15, `native/src/digest/`, `desk/src/digest.rs`): ночь и неделя теми же числами, что у `bdvr digest`, ждущее человека решается на месте; проверено `native/tests/digest.rs`, тестом в `desk/src/digest.rs` и `scripts/native-look.sh Digest`.

@@ -7,6 +7,7 @@ mod bar;
 pub mod clean;
 pub mod commands;
 pub mod create;
+pub mod digest;
 mod empty;
 pub mod guide;
 pub use bdvr_desk::feed;

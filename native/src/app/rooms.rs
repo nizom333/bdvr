@@ -6,6 +6,7 @@ use super::Root;
 use crate::auto::Auto;
 use crate::clean::Clean;
 use crate::create::{Create, Open};
+use crate::digest::{Opened, Summary};
 use crate::parts::Shared;
 use crate::session::Session;
 use crate::start::Start;
@@ -17,6 +18,7 @@ pub(super) struct Rooms {
     pub(super) create: Entity<Create>,
     start: Entity<Start>,
     session: Entity<Session>,
+    digest: Entity<Summary>,
     clean: Entity<Clean>,
     auto: Entity<Auto>,
 }
@@ -25,7 +27,10 @@ impl Rooms {
     pub(super) fn new(shared: &Shared, cx: &mut Context<Root>) -> Self {
         let create = cx.new(|cx| Create::new(shared.clone(), cx));
         cx.subscribe(&create, |root: &mut Root, _, Open(id): &Open, cx| root.open_task(id, cx)).detach();
+        let digest = cx.new(|cx| Summary::new(shared.clone(), cx));
+        cx.subscribe(&digest, |root: &mut Root, _, Opened(id): &Opened, cx| root.open_task(id, cx)).detach();
         Self {
+            digest,
             tasks: cx.new(|cx| Tasks::new(shared.clone(), cx)),
             create,
             start: cx.new(|cx| Start::new(shared.clone(), cx)),
@@ -40,6 +45,7 @@ impl Rooms {
         self.session.update(cx, |session, _| session.fit(room));
         self.start.update(cx, |start, _| start.fit(room));
         self.clean.update(cx, |clean, _| clean.fit(room));
+        self.digest.update(cx, |digest, _| digest.fit(room));
         self.auto.update(cx, |auto, _| auto.fit(room));
     }
 
@@ -59,6 +65,7 @@ impl Rooms {
             Room::Create => Some(self.create.clone().into()),
             Room::Start => Some(self.start.clone().into()),
             Room::Session => Some(self.session.clone().into()),
+            Room::Digest => Some(self.digest.clone().into()),
             Room::Clean => Some(self.clean.clone().into()),
             Room::Auto => Some(self.auto.clone().into()),
         }

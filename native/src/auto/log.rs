@@ -49,7 +49,7 @@ fn title(one: &Shown) -> String {
     }
 }
 
-fn glyph(case: &str) -> Icon {
+pub(crate) fn glyph(case: &str) -> Icon {
     match case {
         "repeated" => Icon::Repeat,
         "after_limit" => Icon::Play,

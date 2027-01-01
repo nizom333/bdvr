@@ -409,6 +409,8 @@ pub enum Reason {
     Hours {
         until: Timestamp,
     },
+    /// Компьютер работает от батареи (`queue.plugged`).
+    Unplugged,
     /// Число нагрузки сюда не пишется: оно меняется на каждом шаге.
     Machine {
         strain: Strain,
@@ -423,7 +425,9 @@ impl Reason {
             | Self::WeekLimit { until, .. }
             | Self::Pace { until, .. }
             | Self::Hours { until } => Some(*until),
-            Self::Disk { .. } | Self::File { .. } | Self::Session { .. } | Self::Machine { .. } => None,
+            Self::Disk { .. } | Self::File { .. } | Self::Session { .. } | Self::Unplugged | Self::Machine { .. } => {
+                None
+            }
         }
     }
 }

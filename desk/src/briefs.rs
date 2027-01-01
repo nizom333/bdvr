@@ -11,6 +11,7 @@ use anyhow::Result;
 use bdvr::board::{Board, Demand, Peek, led};
 use bdvr::digest::{self, Landing};
 use bdvr::engine::Queue;
+use bdvr::hours::Habits;
 use bdvr::how::{self, How};
 use bdvr::list::Mark;
 use bdvr::view::{Ask, Land, View};
@@ -31,6 +32,8 @@ pub struct Brief {
     pub paused: bool,
     /// Очередь ведут молча (`queue.quiet`): уведомлений о её задачах нет.
     pub quiet: bool,
+    /// Копит ли очередь вопросы, пока человека нет.
+    pub habits: Habits,
     /// Сколько задач очереди готово и сколько всего; `None` — очереди нет.
     pub progress: Option<(usize, usize)>,
     pub waits: Vec<Wait>,
@@ -45,6 +48,8 @@ pub struct Wait {
     pub title: String,
     /// Ответ уже на доске, очередь его ещё не прочла.
     pub sent: bool,
+    /// Это вопрос, который подождёт человека, а не беда.
+    pub asks: bool,
     pub what: What,
 }
 
@@ -69,6 +74,7 @@ struct Basis {
     demands: Vec<Demand>,
     landing: Option<Landing>,
     quiet: bool,
+    habits: Habits,
 }
 
 struct Known {
@@ -143,16 +149,24 @@ impl Briefs {
     ) -> Result<(Basis, Option<Brief>)> {
         let Peek { projects, queue, demands, running } = Board::peek(dir)?;
         let Some(path) = place(projects) else {
-            return Ok((Basis { queue: None, demands, landing: None, quiet: false }, None));
+            return Ok((Basis { queue: None, demands, landing: None, quiet: false, habits: Habits::default() }, None));
         };
         if queue.is_none() {
-            let brief = Brief { path, running: false, paused: false, quiet: false, progress: None, waits: Vec::new() };
-            return Ok((Basis { queue, demands, landing: None, quiet: false }, Some(brief)));
+            let brief = Brief {
+                path,
+                running: false,
+                paused: false,
+                quiet: false,
+                habits: Habits::default(),
+                progress: None,
+                waits: Vec::new(),
+            };
+            return Ok((Basis { queue, demands, landing: None, quiet: false, habits: Habits::default() }, Some(brief)));
         }
         let board = Board::open(&self.root, &path)?;
         let landing = digest::landing(&board)?;
-        let quiet = board.note::<How>(how::KEY)?.is_some_and(|how| how.quiet);
-        let basis = Basis { queue, demands, landing, quiet };
+        let (quiet, habits) = board.note::<How>(how::KEY)?.map(|how| (how.quiet, how.habits)).unwrap_or_default();
+        let basis = Basis { queue, demands, landing, quiet, habits };
         // Очередь пишет доску и без перемен для человека: задачи ради этого не читают.
         if let Some(Known { basis: Some(old), brief: Some(brief), .. }) = was
             && *old == basis
@@ -168,12 +182,14 @@ impl Briefs {
             number: land.id.clone(),
             title: land.title.clone(),
             sent: land.sent || basis.demands.iter().any(|d| matches!(d, Demand::Resume { .. })),
+            asks: true,
             what: What::Land(Box::new(land)),
         });
         let brief = Brief {
             running,
             paused: view.paused,
             quiet,
+            habits,
             progress: view.progress.as_ref().map(|p| (p.parts[0], p.parts.iter().sum())),
             path,
             waits: land.into_iter().chain(asking.iter().filter_map(|id| wait(&view, &shot, id, &basis))).collect(),
@@ -193,6 +209,7 @@ fn wait(view: &View, shot: &bdvr::screen::Shot, id: &str, basis: &Basis) -> Opti
         number: card.number,
         title: card.title,
         sent: card.sent || told,
+        asks: basis.queue.as_ref().and_then(|q| q.parked(id)).is_some_and(|p| p.why.asks()),
         what: What::Task(Box::new(card.ask?)),
     })
 }

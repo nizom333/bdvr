@@ -19,7 +19,7 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet call_command launches fixes stronger silence whole_fixes remerges split log_days account hours auto_start present";
+    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet call_command launches fixes stronger silence whole_fixes remerges split log_days account hours auto_start present hold_questions digest_at awake plugged";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
@@ -616,6 +616,15 @@ fn hours_are_the_persons_own_and_wrong_ones_are_refused_with_words() {
         let why = settings::refusal(&[], entry, Some(&good), true);
         assert!(why.is_some_and(|why| why.contains("только в вашем файле")), "{key}");
     }
+    let at = settings::find("queue.digest_at").unwrap();
+    assert_eq!(at.parse("8:30").unwrap(), Value::Text("08:30".into()));
+    for bad in ["", "утром", "8", "24:00", "08:60", "08:3", "+8:30", "08:30:10"] {
+        assert!(format!("{:#}", at.parse(bad).unwrap_err()).contains("08:30"), "{bad:?}");
+    }
+    let morning = at.parse("08:30").unwrap();
+    let why = settings::refusal(&[], at, Some(&morning), true);
+    assert!(why.is_some_and(|why| why.contains("только в вашем файле")));
+
     // Проект может только выключить начало без человека.
     let start = |on: bool| layer(Origin::Project, &format!(r#"{{"queue":{{"auto_start":{on}}}}}"#));
     let person = layer(Origin::Person, r#"{"queue":{"auto_start":true}}"#);

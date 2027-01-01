@@ -1,6 +1,6 @@
 //! Часы недели: разбор, запись и счёт по местным часам — без часов компьютера.
 
-use bdvr::hours::{self, Week};
+use bdvr::hours::{self, Habits, Week};
 use bdvr::settings::{self, Layer, Origin};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
@@ -118,4 +118,34 @@ fn a_queue_begins_itself_once_in_its_hours() {
     assert_eq!(turn(&project, None, "2027-01-02T23:00"), None);
     let forbids = [layer(Origin::Project, r#"{"queue":{"auto_start":false}}"#), on[0].clone()];
     assert_eq!(turn(&forbids, None, "2027-01-02T23:00"), None);
+}
+
+#[test]
+fn the_morning_digest_comes_once_a_day_and_only_in_the_morning() {
+    let tashkent = zone("Asia/Tashkent");
+    let on = [layer(Origin::Person, r#"{"queue":{"digest_at":"08:30"}}"#)];
+    let due = |layers: &[Layer], last: Option<&str>, now| {
+        let last = last.map(|day| day.parse().unwrap());
+        hours::morning(layers, last, at(now, &tashkent), &tashkent).map(|day| day.to_string())
+    };
+    let today = Some("2027-01-02".to_owned());
+    assert_eq!(due(&on, None, "2027-01-02T08:29"), None);
+    assert_eq!(due(&on, Some("2027-01-01"), "2027-01-02T08:30"), today);
+    assert_eq!(due(&on, None, "2027-01-02T11:00"), today, "Mac проспал");
+    assert_eq!(due(&on, Some("2027-01-02"), "2027-01-02T08:31"), None, "уже прислали");
+    assert_eq!(due(&on, None, "2027-01-02T20:00"), None, "вечером это не утро");
+    assert_eq!(due(&[], None, "2027-01-02T08:30"), None, "не просили");
+    let project = [layer(Origin::Project, r#"{"queue":{"digest_at":"08:30"}}"#)];
+    assert_eq!(due(&project, None, "2027-01-02T08:30"), None, "чужой проект уведомлений не включает");
+}
+
+#[test]
+fn a_project_cannot_hide_questions_or_keep_the_computer_awake() {
+    let asks = |habits: &str| layer(Origin::Project, &format!(r#"{{"queue":{habits}}}"#));
+    let plain = Habits::default();
+    assert!(!plain.hold && plain.awake && !plain.plugged, "без настроек — как раньше");
+    assert_eq!(Habits::of(&[]), plain);
+    assert_eq!(Habits::of(&[asks(r#"{"hold_questions":true,"present":"9-18"}"#)]), plain);
+    let strict = Habits::of(&[asks(r#"{"awake":false,"plugged":true}"#)]);
+    assert!(!strict.awake && strict.plugged);
 }

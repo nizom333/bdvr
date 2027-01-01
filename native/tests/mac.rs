@@ -13,6 +13,7 @@ use bdvr::board::{Board, Demand};
 use bdvr::digest::Rule;
 use bdvr::engine::{Parked, Queue, Why, Words};
 use bdvr::forest::Target;
+use bdvr::hours::Habits;
 use bdvr::settings::{self, Origin};
 use bdvr::view::{Ask, AskKind, Land};
 use bdvr_desk::act::Refusal;
@@ -51,6 +52,7 @@ fn wait(number: &str, ask: Ask) -> Wait {
         number: number.into(),
         title: format!("Возврат {number}"),
         sent: false,
+        asks: true,
         what,
     }
 }
@@ -67,12 +69,25 @@ fn landing() -> Wait {
     };
     let what = What::Land(Box::new(land));
     Wait {
-        issue: "shop-pay".into(), number: "shop-pay".into(), title: "Оплата картой".into(), sent: false, what
+        issue: "shop-pay".into(),
+        number: "shop-pay".into(),
+        title: "Оплата картой".into(),
+        sent: false,
+        asks: true,
+        what,
     }
 }
 
 fn brief(path: &str, progress: Option<(usize, usize)>, waits: Vec<Wait>) -> Brief {
-    Brief { path: path.into(), running: progress.is_some(), paused: false, quiet: false, progress, waits }
+    Brief {
+        path: path.into(),
+        running: progress.is_some(),
+        paused: false,
+        quiet: false,
+        habits: Habits::default(),
+        progress,
+        waits,
+    }
 }
 
 /// Три проекта образца `MenuBar`.
@@ -299,7 +314,15 @@ fn an_answer_from_the_menu_reaches_the_board_of_its_project_once() -> Result<()>
 
     let (mut desk, painted, _) = alive(&home, "{}")?;
     let waits = vec![wait("3", ask(&["Сразу"]))];
-    let brief = Brief { path: shop.clone(), running: true, paused: false, quiet: false, progress: Some((2, 7)), waits };
+    let brief = Brief {
+        path: shop.clone(),
+        running: true,
+        paused: false,
+        quiet: false,
+        habits: Habits::default(),
+        progress: Some((2, 7)),
+        waits,
+    };
     desk.update(|cx| mac::know(vec![brief.clone()], cx));
     assert_eq!((last(&painted)?.0, last(&painted)?.1), (1, true));
 
@@ -387,7 +410,7 @@ fn fresh(options: &[&str]) -> Ask {
 
 fn asking(home: &Home, waits: Vec<Wait>) -> Brief {
     let path = home.place().project;
-    Brief { path, running: true, paused: false, quiet: false, progress: Some((2, 7)), waits }
+    Brief { path, running: true, paused: false, quiet: false, habits: Habits::default(), progress: Some((2, 7)), waits }
 }
 
 fn know(desk: &mut Desk, briefs: Vec<Brief>) -> Result<()> {
@@ -417,6 +440,32 @@ fn a_question_is_told_once_with_its_answers_and_goes_away_with_them() -> Result<
     know(&mut desk, vec![quiet])?;
     know(&mut desk, vec![asking(&home, vec![landing()])])?;
     assert_eq!(told.borrow().len(), 2);
+    Ok(())
+}
+
+/// Ночные вопросы копит очередь: окно о них молчит, а беду называет сразу.
+#[test]
+fn a_question_of_the_night_is_left_to_the_queue() -> Result<()> {
+    let home = Home::new("mac-night", "{}")?;
+    let hour = i64::from(Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system()).hour());
+    // Человек на месте в любой час, кроме соседних с нынешним: тест не зависит от смены часа.
+    let present = format!("{}-{}", (hour + 2) % 24, (hour + 23) % 24).parse().map_err(anyhow::Error::msg)?;
+    let habits = Habits { hold: true, present, ..Habits::default() };
+    let trouble = Wait { asks: false, ..wait("4", fresh(&[])) };
+    let night = Brief { habits, ..asking(&home, vec![wait("3", fresh(&[])), trouble]) };
+    let told = |brief: Brief| tray(vec![brief]).calls().into_iter().map(|c| c.issue).collect::<Vec<_>>();
+    assert_eq!(told(night.clone()), ["shop-pay.4"]);
+    assert_eq!(told(Brief { running: false, ..night.clone() }), ["shop-pay.4"], "и без очереди — не раньше утра");
+
+    let day = |since: Timestamp| {
+        let here = format!("{}-{}", hour, (hour + 2) % 24).parse().unwrap_or_default();
+        let asked = wait("3", Ask { since: Some(since), ..ask(&[]) });
+        Brief { habits: Habits { present: here, ..habits }, ..asking(&home, vec![asked]) }
+    };
+    let slept = Timestamp::now() - jiff::SignedDuration::from_hours(5);
+    assert!(told(day(slept)).is_empty(), "утром о нём говорит очередь");
+    assert_eq!(told(Brief { running: false, ..day(slept) }), ["shop-pay.3"], "очередь вышла — скажет окно");
+    assert_eq!(told(day(Timestamp::now())), ["shop-pay.3"]);
     Ok(())
 }
 

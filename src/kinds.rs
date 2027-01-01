@@ -429,6 +429,11 @@ pub fn before(step: Before, is: &Issue, always: bool, rules: &Rules, begun: Opti
     }
 }
 
+/// Известно ли заранее, что задача остановится и позовёт человека: её режимом, «всегда» или правилом вида.
+pub fn calls(is: &Issue, always: bool, rules: &Rules) -> bool {
+    rate::stops(is, always) || rules.of(is, None, &Touched::default()).stops()
+}
+
 /// Через сколько минут без ответа агент решит вопрос `asked` сам; `None` — только человек. Задачу, которую
 /// человек ведёт по шагам или ждёт перед слиянием, и «всегда» правило вида не отменяет.
 pub fn decides(is: &Issue, always: bool, rules: &Rules, past: &Past, asked: &str) -> Option<u32> {

@@ -904,6 +904,12 @@ impl Digest {
             && self.spent.micros == 0
     }
 
+    /// Было ли что-нибудь за это время. Застрявшее раньше не в счёт: иначе одна забытая задача звала бы каждое
+    /// утро; `stuck` — сколько застряло за это время.
+    pub fn eventful(&self, stuck: usize) -> bool {
+        stuck > 0 || !Self { stuck: Vec::new(), ..self.clone() }.quiet()
+    }
+
     pub fn json(&self) -> Result<String> {
         serde_json::to_string_pretty(self).context("сводка не записалась")
     }

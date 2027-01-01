@@ -17,7 +17,7 @@ use crate::engine::{
 };
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
-use crate::hours::Week;
+use crate::hours::{Habits, Week};
 use crate::journal::Pulse;
 use crate::kinds::{self, Past};
 use crate::machine::Strain;
@@ -252,6 +252,20 @@ pub trait World: Memory {
     fn phase(&mut self, _issue: &str, _at: Timestamp, _phase: Phase) {}
     /// Компьютер проспал это время.
     fn slept(&mut self, _from: Timestamp, _to: Timestamp) {}
+    /// Что очередь делает, глядя на часы человека и на компьютер: `resume` меняет это и у идущей.
+    fn habits(&self) -> Habits {
+        Habits::default()
+    }
+    /// Работает ли компьютер от батареи; `None` — не узнать, и тогда это ничему не мешает.
+    fn on_battery(&mut self) -> Option<bool> {
+        Some(false)
+    }
+    /// Остановилась ли очередь на готовом, которому нужно только слово человека.
+    fn asks_to_land(&self) -> bool {
+        false
+    }
+    /// Прислать утренние итоги, если пора: зовут на каждом обороте.
+    fn morning(&mut self) {}
     /// Очередь решила это без человека.
     fn decided(&mut self, _one: Decided) {}
 }
@@ -417,9 +431,11 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             return Ok(Outcome::Paused);
         }
         // Ждущая своего часа не даёт компьютеру уснуть: иначе ночной запуск проспали бы, как и срок вопроса.
+        // Без розетки — даёт: батарея села бы раньше, чем очередь начала.
         let begins = eyes.shut.is_some() || queue.begin.is_some_and(|at| world.now() < at);
-        let waits = queue.pause.is_none() && begins || !eyes.terms.is_empty();
-        world.keep_awake(moving || waits);
+        let waits = queue.pause.is_none() && begins && !eyes.unplugged || !eyes.terms.is_empty();
+        world.keep_awake((moving || waits) && world.habits().awake);
+        world.morning();
         let before = mark(world);
         world.sleep(TICK);
         eyes.woke(world, before);
@@ -502,6 +518,8 @@ struct Eyes {
     waits: HashSet<String>,
     /// До какого часа очередь не берёт готовых задач; `None` — ждать нечего или некому.
     shut: Option<Timestamp>,
+    /// Компьютер без розетки, а новых задач без неё не просили.
+    unplugged: bool,
     /// Чего не хватает компьютеру.
     strain: Option<Strain>,
     /// Когда не хватало в последний раз и сказано ли уже об этом.
@@ -568,6 +586,7 @@ impl Eyes {
             naps: Vec::new(),
             waits: HashSet::new(),
             shut: None,
+            unplugged: false,
             deaf: false,
             dolt_tried: None,
             strain: None,
@@ -1092,11 +1111,18 @@ impl Eyes {
             self.start_over_closed(engine, world)?;
             let before = engine.queue().clone();
             let shut = opt.hours.closed_until(world.now(), &world.zone());
-            // Оценка стоит денег, а до своих часов очередь ничего не начнёт.
-            if shut.is_none() && !(self.rate_first(world, &before, opt) && self.split_first(world, &before, opt)) {
+            // Питание спрашивают у системы, поэтому только когда просили на него смотреть.
+            let plugged = !world.habits().plugged || before.pause.is_some();
+            let battery = if plugged { Some(false) } else { world.on_battery() };
+            self.unplugged = battery == Some(true);
+            // Оценка стоит денег, а до своих часов и без розетки очередь ничего не начнёт.
+            if shut.is_none()
+                && !self.unplugged
+                && !(self.rate_first(world, &before, opt) && self.split_first(world, &before, opt))
+            {
                 return Ok(false);
             }
-            let (later, mut delays) = self.later(world, &before, opt, shut);
+            let (later, mut delays) = self.later(world, &before, opt, shut, battery.is_none());
             self.strain = world.overloaded();
             let spent = self.spent(world, &before);
             let mut view = self.view(world, &before, opt, later);
@@ -1407,6 +1433,11 @@ impl Eyes {
     fn call(&mut self, engine: &mut Engine, world: &mut impl World) -> Result<()> {
         let queue = engine.queue();
         let mut calls: Vec<(Option<String>, String, String)> = Vec::new();
+        let (habits, zone) = (world.habits(), world.zone());
+        // Вопросы ночи ждут человека и приходят одним зовом. Своей памяти у них нет: что ждёт, видно по самой
+        // очереди, поэтому перезапуск посреди ночи ничего не теряет.
+        let gone = habits.holds(world.now(), &zone);
+        let (mut asked, mut stands, mut kept) = (Vec::new(), None, Vec::new());
         // Срок уже вышел — значит, правило велит агенту решать сразу: отвлекать человека незачем.
         let now = world.now();
         let due = |p: &Parked| match &p.why {
@@ -1421,17 +1452,46 @@ impl Eyes {
                 Why::Plan { .. } => (whole.clone(), whole.lines().next().unwrap_or_default().to_owned()),
                 _ => (why.clone(), why),
             };
-            calls.push((Some(p.issue.clone()), format!("{}: {key}", p.issue), why));
+            let key = format!("{}: {key}", p.issue);
+            if p.why.asks() && (gone || habits.holds(p.since, &zone)) {
+                if !queue.called.contains(&key) {
+                    asked.push((p.issue.clone(), why));
+                    kept.push(key);
+                }
+                continue;
+            }
+            calls.push((Some(p.issue.clone()), key, why));
         }
         // Пока прогон идёт, `Closed` — это «Пауза» самого человека: звать не о чем.
         let own = |p: &Pause| p.by_person() || (*p == Pause::Closed && queue.whole == WholeRun::Goes);
         if let Some(pause) = queue.pause.as_ref().filter(|p| !own(p)) {
             let why = words::line(&format!("очередь стоит: {}", words::stands(pause)));
             // Встала снова, сделав что-то ещё, — это новая остановка.
-            calls.push((None, format!("{} {why}", queue.done.len()), why));
+            let key = format!("{} {why}", queue.done.len());
+            let mut left = queue.parked.iter().filter(|p| !p.why.returns() && !p.why.writes()).peekable();
+            let asks = match pause {
+                Pause::Ask { .. } | Pause::Closed => true,
+                Pause::NothingReady => left.peek().is_some() && left.all(|p| p.why.asks()),
+                Pause::Whole { .. } => world.asks_to_land(),
+                _ => false,
+            };
+            // Когда очередь встала, не записано: утром её остановка — ночная, если ночные и вопросы.
+            if !asks || !gone && asked.is_empty() {
+                calls.push((None, key, why));
+            } else if !queue.called.contains(&key) {
+                stands = Some(why);
+                kept.push(key);
+            }
         }
         calls.extend(world.calls().into_iter().map(|why| (None, why.clone(), why)));
         calls.retain(|(_, key, _)| engine.call(key.clone()));
+        if !gone && !kept.is_empty() {
+            let why = words::questions_kept(&asked, stands.as_deref());
+            calls.push((None, String::new(), why));
+            for key in kept {
+                engine.call(key);
+            }
+        }
         if calls.is_empty() {
             return Ok(());
         }
@@ -1738,6 +1798,7 @@ impl Eyes {
         queue: &Queue,
         opt: Options,
         shut: Option<Timestamp>,
+        power_unknown: bool,
     ) -> (HashSet<String>, Vec<Delay>) {
         let now = world.now();
         let mut later = HashSet::new();
@@ -1776,6 +1837,7 @@ impl Eyes {
             let starts = || !queue.jobs.iter().any(|j| j.issue == row.id) && !later.contains(&row.id);
             if by_model
                 && shut.is_none()
+                && !self.unplugged
                 && queue.pause.is_none()
                 && starts()
                 && !for_person(is)
@@ -1836,6 +1898,17 @@ impl Eyes {
                 why.insert(format!("часы {until}"), (None, words::off_hours(until)));
             }
         }
+        // Срока у розетки нет, и без неё не поможет ничто другое: названа она одна.
+        if self.unplugged && !begins && !waiting.is_empty() {
+            delays.clear();
+            for row in ready.iter().filter(|r| waiting.contains(r.id.as_str())) {
+                delay(&mut delays, Reason::Unplugged, &row.id);
+            }
+            why.insert("розетка".to_owned(), (None, words::UNPLUGGED.to_owned()));
+        }
+        if power_unknown {
+            why.insert("питание".to_owned(), (None, words::POWER_UNKNOWN.to_owned()));
+        }
         // Сессию остановил сам лимит: задача ждёт сброса, а у другого аккаунта он может быть.
         // Сессию другого аккаунта будят на нём же: переход очереди ей не поможет.
         let away = world.away();
@@ -1884,6 +1957,8 @@ impl Eyes {
             now: world.now(),
             hours: opt.hours,
             zone: world.zone(),
+            unplugged: self.unplugged,
+            gone: world.habits().holds(world.now(), &world.zone()),
             parallel: opt.parallel,
             ahead: opt.ahead,
             ask: opt.ask,

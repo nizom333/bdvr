@@ -1005,6 +1005,39 @@ pub fn off_hours(until: Timestamp) -> String {
     format!("сейчас не часы очереди: новых задач не беру, продолжу в {}", clock(until))
 }
 
+/// Утренние итоги одним уведомлением; `stuck` — сколько задач застряло за ночь.
+pub fn morning(all: &Digest, stuck: usize) -> String {
+    let counted = [
+        ("сделано задач", all.merged.len()),
+        ("влито целиком", all.landed.len()),
+        ("застряло", stuck),
+        ("решила сама", all.decided.len() + all.accepted.len()),
+        ("посмотрите сами", all.read.len()),
+        ("ждёт отправки веток", all.held.len()),
+    ];
+    let said: Vec<String> = counted.iter().filter(|(_, n)| *n > 0).map(|(what, n)| format!("{what}: {n}")).collect();
+    let said =
+        if said.is_empty() { "готового нет, работа шла".to_owned() } else { said.join(", ") };
+    format!("итоги ночи — {said}. Подробно: bdvr digest")
+}
+
+pub const UNPLUGGED: &str = "компьютер не в розетке: новых задач не беру, начатые доведу";
+
+pub const POWER_UNKNOWN: &str = "не узнать, в розетке ли компьютер: беру задачи как обычно";
+
+/// Вопросы, что накопились, пока человека не было, одним уведомлением. `stands` — почему стоит очередь.
+pub fn questions_kept(asked: &[(String, String)], stands: Option<&str>) -> String {
+    let asked = match asked {
+        [] => None,
+        [(issue, why)] => Some(format!("{issue}: {why}")),
+        _ => {
+            let ids: Vec<&str> = asked.iter().map(|(issue, _)| issue.as_str()).collect();
+            Some(format!("пока вас не было, накопилось вопросов: {} — {}", asked.len(), ids.join(", ")))
+        }
+    };
+    line(&asked.iter().map(String::as_str).chain(stands).collect::<Vec<_>>().join("; "))
+}
+
 /// Настали часы очереди, и она начала следующее без человека (`queue.auto_start`).
 pub fn woken(target: &Target) -> String {
     format!("настали часы очереди: {}", chain_next(target))
@@ -1031,6 +1064,7 @@ fn delayed_why(why: &Delayed) -> String {
         Delayed::File { path, .. } => format!("{} — {path}", delayed_task(why)),
         Delayed::Session { session } => session_works(session),
         Delayed::Hours { until } => off_hours(*until),
+        Delayed::Unplugged => UNPLUGGED.into(),
         Delayed::Machine { strain } => strained_why(*strain).into(),
     }
 }
@@ -1045,6 +1079,7 @@ pub fn delayed_task(why: &Delayed) -> String {
         Delayed::File { with, .. } => format!("общий файл с {with}"),
         Delayed::Session { session } => format!("занята сессией {session}"),
         Delayed::Hours { until } => format!("не часы очереди: с {}", clock(*until)),
+        Delayed::Unplugged => "нет розетки".into(),
         Delayed::Machine { strain: Strain::Load } => "компьютер перегружен".into(),
         Delayed::Machine { strain: Strain::Memory } => "не хватает памяти".into(),
     }

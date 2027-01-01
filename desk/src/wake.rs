@@ -1,4 +1,4 @@
-//! Часы очереди: начать готовое самой, когда они настали. Решает и начинает `bdvr wake`, здесь — только кого
+//! Часы очереди: начать готовое самой, когда они настали, и прислать утренние итоги. Решает и начинает `bdvr wake`, здесь — только кого
 //! спросить: своего расписания у системы нет, а программа со значком в строке меню и так открыта.
 
 use std::path::Path;
@@ -40,10 +40,15 @@ pub fn step(home: &Path, program: &str) -> Vec<String> {
 /// Стоит ли звать программу: настройки дешевле доски, поэтому раньше неё.
 fn due(home: &Path, project: &Path, now: Timestamp, zone: &TimeZone) -> bool {
     let layers = config::layers(home, project).0;
-    hours::turn(&layers, None, now, zone).is_some()
+    let turn = |last| hours::turn(&layers, last, now, zone).is_some();
+    let morning = |last| hours::morning(&layers, last, now, zone).is_some();
+    (turn(None) || morning(None))
         && Board::open(&home.join(".config/bdvr"), project)
-            .and_then(|board| Ok((board.note::<How>(how::KEY)?, board.note(hours::WOKEN)?)))
-            .is_ok_and(|(how, last)| how.is_some() && hours::turn(&layers, last, now, zone).is_some())
+            .and_then(|board| {
+                let begun = board.note::<How>(how::KEY)?.is_some();
+                Ok(begun && (turn(board.note(hours::WOKEN)?) || morning(board.note(hours::MORNING)?)))
+            })
+            .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -70,6 +75,13 @@ mod tests {
         let since = "2027-01-02T23:00".parse::<jiff::civil::DateTime>().unwrap();
         board.put(hours::WOKEN, &since).unwrap();
         assert!(!due(&home, &project, night, &utc));
+
+        let person = r#"{"queue":{"digest_at":"08:30"}}"#;
+        std::fs::write(home.join(".config/bdvr/config.json"), person).unwrap();
+        let morning = "2027-01-03T08:31:00Z".parse().unwrap();
+        assert!(!due(&home, &project, night, &utc) && due(&home, &project, morning, &utc));
+        board.put(hours::MORNING, &"2027-01-03".parse::<jiff::civil::Date>().unwrap()).unwrap();
+        assert!(!due(&home, &project, morning, &utc), "итоги этого утра уже прислали");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

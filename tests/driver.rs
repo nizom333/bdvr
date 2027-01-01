@@ -13,7 +13,7 @@ use bdvr::driver::{self, End, Memory, Options, Outcome, Parted, World};
 use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, State, Tried, WholeRun, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
-use bdvr::hours::Week;
+use bdvr::hours::{Habits, Week};
 use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::kinds::{Answer, Kind, Past, Rule, Rules, Touched};
 use bdvr::machine::Strain;
@@ -112,6 +112,7 @@ struct Fake {
     /// Человек пишет в сессию, пока её работу вливают.
     joined: bool,
     awake: bool,
+    stayed_awake: bool,
     /// Секунды, в которые `bd` не отвечает.
     tasks_fail: std::ops::Range<i64>,
     /// claude запускает сессию, но не успевает ответить.
@@ -204,6 +205,11 @@ struct Fake {
     calls: Vec<String>,
     /// Уведомления не показываются.
     mute: bool,
+    habits: Habits,
+    /// На каких секундах компьютер работает от батареи; `None` — питание не узнать.
+    battery: Option<std::ops::Range<i64>>,
+    /// Когда позвали.
+    called_at: Vec<Timestamp>,
     /// Журнал каждой сессии вместо того, что даёт её план.
     keep: Option<Pulse>,
     /// Модель, которую назовёт только оценка задачи; `None` — известна сразу.
@@ -288,6 +294,9 @@ impl Fake {
             unsent: false,
             calls: Vec::new(),
             mute: false,
+            habits: Habits::default(),
+            battery: Some(0..0),
+            called_at: Vec::new(),
             questions: HashMap::new(),
             answers: Vec::new(),
             words: Vec::new(),
@@ -305,6 +314,7 @@ impl Fake {
             retired: Vec::new(),
             joined: false,
             awake: false,
+            stayed_awake: false,
             tasks_fail: 0..0,
             slow_launch: false,
             nap: None,
@@ -797,6 +807,13 @@ impl World for Fake {
     }
     fn keep_awake(&mut self, on: bool) {
         self.awake = on;
+        self.stayed_awake |= on;
+    }
+    fn habits(&self) -> Habits {
+        self.habits
+    }
+    fn on_battery(&mut self) -> Option<bool> {
+        self.battery.as_ref().map(|secs| secs.contains(&self.secs()))
     }
     fn demands(&mut self) -> Result<Vec<(i64, Demand)>> {
         let secs = self.secs();
@@ -919,6 +936,7 @@ impl World for Fake {
     }
     fn call(&mut self, issue: Option<&str>, why: &str) -> Result<()> {
         self.called.push(format!("{} {why}", issue.unwrap_or("-")));
+        self.called_at.push(self.now);
         if self.mute {
             bail!("нет osascript");
         }
@@ -2115,6 +2133,66 @@ fn outside_its_hours_the_queue_says_when_it_goes_on() {
     assert_eq!(w.delays, [vec![], vec![waits], vec![]]);
     assert_eq!(told(&w, &words::off_hours(until)), 1, "{:?}", w.said);
     assert!(w.first_launch.is_some_and(|at| (7200..7500).contains(&at)), "{:?}", w.first_launch);
+}
+
+/// Без розетки: новых задач нет, вернулась — берутся в той же очереди, сказано об этом один раз.
+#[test]
+fn without_a_socket_the_queue_waits_and_goes_on_by_itself() {
+    let run = |plugged, battery| {
+        let mut w = Fake::new(&[Plan::Closes; 2]);
+        w.habits.plugged = plugged;
+        w.battery = battery;
+        assert_eq!(w.run(1).0, Outcome::Finished, "{:?}", w.said);
+        w
+    };
+    let w = run(true, Some(0..3600));
+    assert!(w.first_launch.is_some_and(|at| (3600..3700).contains(&at)), "{:?}", w.first_launch);
+    let waits = Delay { why: Reason::Unplugged, tasks: vec!["t-0".into(), "t-1".into()] };
+    assert_eq!(w.delays, [vec![], vec![waits], vec![]]);
+    assert_eq!(told(&w, words::UNPLUGGED), 1, "{:?}", w.said);
+
+    assert!(run(false, Some(0..3600)).first_launch.is_some_and(|at| at < 60), "не просили");
+    let unknown = run(true, None);
+    assert!(unknown.first_launch.is_some_and(|at| at < 60), "не узнать — не мешает");
+    assert_eq!(told(&unknown, words::POWER_UNKNOWN), 1, "{:?}", unknown.said);
+}
+
+/// Вопросы ночи: звонка нет, вперёд идёт задача без остановок, утром зов один; беда зовёт и ночью.
+#[test]
+fn questions_of_the_night_come_together_in_the_morning() {
+    let night = |hold| {
+        let mut w = Fake::new(&[Plan::Questions, Plan::Questions, Plan::NeverCloses, Plan::Closes]);
+        // Старт в 12:00 UTC, человек — с 14:00.
+        w.habits = Habits { hold, present: "14-23".parse().unwrap(), ..Habits::default() };
+        w.demands = vec![(9000, Demand::Stop)];
+        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+        driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
+        w
+    };
+    let w = night(true);
+    let morning: Timestamp = "2026-12-19T14:00:00Z".parse().unwrap();
+    let (early, late): (Vec<_>, Vec<_>) = w.called.iter().zip(&w.called_at).partition(|(_, at)| **at < morning);
+    let early: Vec<_> = early.into_iter().map(|(what, _)| what.as_str()).collect();
+    assert_eq!(early[0], "t-2 раз за разом заканчивает, а задача открыта", "{:?}", w.called);
+    assert!(!early.iter().any(|what| what.contains("t-0") || what.contains("t-1")), "{early:?}");
+    let [(one, _)] = late.as_slice() else { panic!("утром один зов: {:?}", w.called) };
+    assert!(one.starts_with("- пока вас не было, накопилось вопросов: 2 — t-0, t-1"), "{one}");
+
+    let plain = night(false);
+    assert!(plain.called_at.iter().all(|at| *at < morning), "{:?}", plain.called);
+    assert!(plain.called.iter().any(|what| what.starts_with("t-0 ")), "{:?}", plain.called);
+}
+
+/// Не давать уснуть — выключается.
+#[test]
+fn the_computer_may_sleep_when_told_so() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.habits.awake = false;
+    w.run(1);
+    assert!(!w.stayed_awake);
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.run(1);
+    assert!(w.stayed_awake);
 }
 
 /// Новые часы доходят до идущей очереди с `resume`.

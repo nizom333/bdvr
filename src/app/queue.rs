@@ -40,7 +40,7 @@ use bdvr::flow::{Flow, Land};
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::gate::Gate;
 use bdvr::handoff;
-use bdvr::hours::{self, WOKEN};
+use bdvr::hours::{self, Habits, WOKEN};
 use bdvr::how::{self, How, LOADED, PERSON};
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::kinds::{self, Before, Rules, Touched};
@@ -73,7 +73,7 @@ use bdvr::work::{self, Range, Work};
 use bdvr::{accept, dock};
 use bdvr::{bd, group, light, machine, rules, stop, summary};
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
 /// Сколько раз по 0,1 с ждать, что ушедшая в фон очередь не упала на первом чтении.
 pub(crate) const DETACH_WAIT: u32 = 300;
@@ -1159,6 +1159,8 @@ pub(crate) struct Real {
     pub(crate) told_git: Option<String>,
     /// То же о личном файле настроек.
     pub(crate) told_person: Option<String>,
+    /// Когда смотрели, не пора ли прислать итоги.
+    looked: Option<Instant>,
     /// Из-за чего ещё не позвали человека.
     calls: Vec<String>,
     /// Составленные планы, которые очередь ещё не взяла.
@@ -1258,6 +1260,7 @@ impl Real {
             flow: Flow::default(),
             told_git: None,
             told_person: None,
+            looked: None,
             calls: Vec::new(),
             planned: Vec::new(),
             trial: None,
@@ -2919,6 +2922,30 @@ impl World for Real {
         machine::overloaded()
     }
 
+    fn habits(&self) -> Habits {
+        // С доски, как и своя команда уведомлений: `resume` меняет их у идущей очереди.
+        self.board.note::<How>(how::KEY).ok().flatten().map(|how| how.habits).unwrap_or_default()
+    }
+
+    fn on_battery(&mut self) -> Option<bool> {
+        machine::on_battery()
+    }
+
+    fn asks_to_land(&self) -> bool {
+        digest::landing(&self.board).ok().flatten().is_some_and(|held| held.why.is_none())
+    }
+
+    fn morning(&mut self) {
+        // Настройки лежат в файлах: чаще минуты их читать незачем.
+        if self.looked.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        if let Err(e) = tell_morning(&self.board, &self.claude.home, &self.claude.project, Timestamp::now()) {
+            self.say(None, &words::not_called(&format!("{e:#}")));
+        }
+    }
+
     fn free_space(&mut self) -> Option<u64> {
         self.work.as_ref().and_then(|_| machine::free(&self.claude.project))
     }
@@ -3253,6 +3280,32 @@ pub(crate) fn start(
     go_on(root, project, ended)
 }
 
+/// Присылает утренние итоги, если пора и за ночь что-то было: раз в день, кто бы ни спросил — идущая очередь
+/// или окно.
+fn tell_morning(board: &Board, home: &Path, project: &Path, now: Timestamp) -> Result<()> {
+    let zone = TimeZone::system();
+    let layers = config::layers(home, project).0;
+    if hours::morning(&layers, None, now, &zone).is_none() {
+        return Ok(());
+    }
+    let Some(_alone) = board.claim("morning")? else { return Ok(()) };
+    let Some(today) = hours::morning(&layers, board.note(hours::MORNING)?, now, &zone) else { return Ok(()) };
+    let Some(how) = board.note::<How>(how::KEY)? else { return Ok(()) };
+    // Раньше отправки: сбой посреди неё не повторяет итоги каждую минуту.
+    board.put(hours::MORNING, &today)?;
+    if how.quiet {
+        return Ok(());
+    }
+    let from = digest::since(None, &ZonedDateTime::new(now, zone))?;
+    let all = digest::collect(board, from, now, board.running())?;
+    let parked = board.queue()?.map(|q| q.parked).unwrap_or_default();
+    let stuck = parked.iter().filter(|p| p.since >= from && !p.why.returns() && !p.why.writes()).count();
+    if !all.eventful(stuck) {
+        return Ok(());
+    }
+    notify::send(Some(notify::SYSTEM), home, project, Ok(how.call_command), None, &words::morning(&all, stuck))
+}
+
 /// Настали часы очереди: начинает готовое из «Дальше», если человек просил начинать самой. Зовёт её окно раз в
 /// минуту, поэтому всё решается под замком и по отметке на доске: второе окно и повтор ничего не начнут.
 pub(crate) fn wake(root: &Path, home: &Path, project: &Path) -> Result<ExitCode> {
@@ -3263,6 +3316,10 @@ pub(crate) fn wake(root: &Path, home: &Path, project: &Path) -> Result<ExitCode>
         return Ok(ExitCode::SUCCESS);
     }
     let (now, zone) = (Timestamp::now(), TimeZone::system());
+    // Не вышло сказать итоги — начать очередь это не мешает.
+    if let Err(e) = tell_morning(&board, home, project, now) {
+        board.tell(now, None, &words::not_called(&format!("{e:#}")))?;
+    }
     let Some(since) = hours::turn(&config::layers(home, project).0, board.note(WOKEN)?, now, &zone) else {
         return Ok(ExitCode::SUCCESS);
     };

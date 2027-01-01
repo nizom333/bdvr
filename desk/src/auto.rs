@@ -179,10 +179,14 @@ mod tests {
 
     #[test]
     fn a_stop_is_written_to_the_board_and_taken_back() {
-        let (home, project) = stand("stop", "{}");
+        // Своё хранилище: прогноз читает задачи, а `bd` из окружения тесту не нужен.
+        let (home, project) = stand("stop", r#"{"tasks": {"store": "own"}}"#);
+        let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status();
+        assert!(git.expect("git").success());
+        bdvr::store::Store::create(&home.join(".config/bdvr"), &project, "shop", "тест").expect("хранилище");
         let was = seen(&home, &project).expect("прочитано");
         assert_eq!((was.picked.clone(), stops(&was, Kind::Hard), was.base.as_str()), (None, "none".into(), "develop"));
-        assert!(!home.join(".config/bdvr").exists(), "чтение не заводит доску");
+        assert!(existing(&home, &project).is_none(), "чтение не заводит доску");
 
         assert_eq!(choose(&home, &project, Some(with(Kind::Hard, "code")), false), Ok(Vec::new()));
         let now = seen(&home, &project).expect("прочитано");

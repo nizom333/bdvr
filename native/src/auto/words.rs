@@ -1,10 +1,14 @@
 //! Слова экрана «Автоматика».
+mod time;
+pub use time::*;
+
 use bdvr::kinds::{Answer, Kind};
 
 pub const TITLE: &str = "Автоматика";
 pub const SAID: &str = "когда звать вас и что решать самой";
 pub const TAB_WHEN: &str = "Когда звать";
 pub const TAB_FIX: &str = "Что чинит сама";
+pub const TAB_TIME: &str = "По часам";
 pub const TAB_LOG: &str = "Решила сама";
 pub const READING_LOG: &str = "Читаю записи очереди…";
 pub const LAST_NIGHT: &str = "Прошлой ночью решила без вас";

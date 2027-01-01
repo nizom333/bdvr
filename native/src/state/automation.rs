@@ -11,7 +11,7 @@ use bdvr::whatif::{self, WhatIf};
 use bdvr_desk::act;
 use bdvr_desk::auto::{self, Seen};
 use bdvr_desk::decided::{self, Log};
-use bdvr_desk::settings::{self as files, No};
+use bdvr_desk::settings::{self as files, No, Schedule};
 
 use super::{Place, State};
 
@@ -34,6 +34,8 @@ pub trait Automation: Send + Sync {
     fn hold(&self, on: bool) -> Result<Held, String>;
     /// Записывает настройку в файл человека; `true` — идущая очередь возьмёт её после `resume`.
     fn set(&self, key: &'static str, value: Option<Value>, sure: bool) -> Result<bool, No>;
+    /// То же, что `bdvr tidy --every` и `bdvr arch --every`.
+    fn schedule(&self, what: Schedule, every: u32) -> Result<(), String>;
     /// Решения с прошлого вечера и отклонённые предложения.
     fn log(&self) -> Result<Log, String>;
     /// Делает возврат решения; `answer` — новый ответ агенту.
@@ -67,6 +69,10 @@ impl Automation for Place {
     fn set(&self, key: &'static str, value: Option<Value>, sure: bool) -> Result<bool, No> {
         files::set(&self.home, &self.project, key, value, false, sure)?;
         Ok(auto::running(&self.home, &self.project))
+    }
+
+    fn schedule(&self, what: Schedule, every: u32) -> Result<(), String> {
+        files::schedule(&self.home, &self.project, what, every)
     }
 
     fn log(&self) -> Result<Log, String> {

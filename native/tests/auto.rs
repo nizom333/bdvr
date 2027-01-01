@@ -16,7 +16,7 @@ use bdvr::whatif::{Night, WhatIf};
 use bdvr_desk::act;
 use bdvr_desk::auto::Seen;
 use bdvr_desk::decided::Log;
-use bdvr_desk::settings::No;
+use bdvr_desk::settings::{No, Schedule};
 use bdvr_native::state::{Automation, Held, Place};
 use common::reader::Reader;
 
@@ -46,6 +46,10 @@ impl Automation for Disk {
 
     fn set(&self, key: &'static str, value: Option<Value>, sure: bool) -> Result<bool, No> {
         self.place.set(key, value, sure)
+    }
+
+    fn schedule(&self, what: Schedule, every: u32) -> Result<(), String> {
+        self.place.schedule(what, every)
     }
 
     fn log(&self) -> Result<Log, String> {
@@ -414,5 +418,138 @@ fn a_limit_the_project_decided_is_not_rewritten() -> Result<()> {
     stand.press("Проверка не прошла: чинить самой").ok();
     assert_eq!(stand.written("queue", "fixes"), None);
     assert!(stand.shows("до 1 раза")?);
+    Ok(())
+}
+
+fn open_time(name: &str, project_file: &str, person_file: &str) -> Result<Stand> {
+    let mut stand = open_with(name, project_file, person_file)?;
+    stand.press("По часам")?;
+    Ok(stand)
+}
+
+impl Stand {
+    fn hours(&self, key: &str) -> Option<String> {
+        self.written("queue", key).map(|v| v.as_str().expect("строка").to_owned())
+    }
+}
+
+#[test]
+fn hours_are_painted_from_the_keyboard_and_undone_as_one_movement() -> Result<()> {
+    let mut stand = open_time("keys", "{}", "{}")?;
+    assert!(stand.shows("Очередь работает 168 часов в неделю. Когда вы на месте, не отмечено.")?);
+
+    stand.reach("пн, 0:00: очередь работает")?;
+    for key in ["shift-right", "shift-down", "space"] {
+        stand.reader.keys(key)?;
+    }
+    assert_eq!(stand.hours("hours").as_deref(), Some("mon-tue 2-24, wed-sun 0-24"), "{:?}", stand.names()?);
+    assert!(stand.shows("Очередь работает 164 часа в неделю")?);
+    assert!(stand.shows("вт, 1:00: очередь стоит")?);
+
+    stand.undo()?;
+    assert_eq!(stand.hours("hours"), None, "вся отмеченная область возвращается разом");
+    assert!(stand.shows("168 часов")?);
+    Ok(())
+}
+
+#[test]
+fn one_movement_of_the_mouse_is_one_change() -> Result<()> {
+    let mut stand = open_time("mouse", "{}", r#"{"queue": {"hours": "mon 0-12"}}"#)?;
+    stand.press("Я на месте")?;
+
+    // Быстрая мышь: между концами клетки не названы, а закрашены.
+    stand.reader.drag(&["пн, 9:00: очередь работает", "пн, 11:00: очередь работает", "пн, 14:00: очередь стоит"])?;
+    assert_eq!(stand.hours("present").as_deref(), Some("mon 9-15"), "{:?}", stand.names()?);
+    assert!(stand.shows("12 часов в неделю, из них 9 без вас.")?);
+
+    // Начали с закрашенной — стирают.
+    stand.reader.drag(&["пн, 10:00: очередь работает, вы на месте", "пн, 11:00: очередь работает, вы на месте"])?;
+    assert_eq!(stand.hours("present").as_deref(), Some("mon 9-10, mon 12-15"));
+
+    stand.undo()?;
+    assert_eq!(stand.hours("present").as_deref(), Some("mon 9-15"));
+    stand.undo()?;
+    assert_eq!(stand.hours("present"), None);
+    assert_eq!(stand.hours("hours").as_deref(), Some("mon 0-12"), "чужая кисть не тронута");
+    Ok(())
+}
+
+#[test]
+fn the_last_hour_of_the_queue_is_not_erased() -> Result<()> {
+    let mut stand = open_time("last", "{}", r#"{"queue": {"hours": "mon 0-1"}}"#)?;
+
+    stand.reach("пн, 0:00: очередь работает")?;
+    stand.reader.keys("space")?;
+
+    assert_eq!(stand.hours("hours").as_deref(), Some("mon 0-1"));
+    assert!(stand.shows("Хоть один час очереди должен остаться")?, "{:?}", stand.names()?);
+    assert!(stand.shows("работает 1 час в неделю")?);
+    Ok(())
+}
+
+#[test]
+fn switches_of_the_schedule_are_written_and_cleaning_is_one_step() -> Result<()> {
+    let mut stand = open_time("switches", "{}", "{}")?;
+    assert!(stand.shows("круглые сутки сама не начнёт")?, "{:?}", stand.names()?);
+    assert!(stand.shows("без них не действует")?);
+
+    stand.press("Начинать самой")?;
+    assert_eq!(stand.written("queue", "auto_start"), Some(true.into()));
+
+    stand.press("Убирать мусор после эпика")?;
+    let (copies, branches) = (stand.written("clean", "copies"), stand.written("clean", "branches"));
+    assert_eq!(copies, branches);
+    assert!(copies.is_some(), "оба ключа записаны");
+    stand.undo()?;
+    assert_eq!((stand.written("clean", "copies"), stand.written("clean", "branches")), (None, None));
+
+    stand.press("Не давать Mac уснуть")?;
+    assert_eq!(stand.written("queue", "awake"), Some(false.into()));
+    Ok(())
+}
+
+#[test]
+fn the_morning_digest_time_is_changed_in_place_and_a_wrong_one_is_said() -> Result<()> {
+    let mut stand = open_time("digest", "{}", "{}")?;
+    stand.press("Присылать итоги утром")?;
+    assert_eq!(stand.hours("digest_at").as_deref(), Some("08:30"));
+
+    let write = |stand: &mut Stand, text: &str| -> Result<()> {
+        stand.reach("Присылать итоги утром: время")?;
+        stand.reader.keys("cmd-a")?;
+        stand.reader.type_text(text)?;
+        stand.reader.press("enter")
+    };
+    write(&mut stand, "07:15")?;
+    assert_eq!(stand.hours("digest_at").as_deref(), Some("07:15"), "{:?}", stand.names()?);
+    write(&mut stand, "в семь")?;
+    assert_eq!(stand.hours("digest_at").as_deref(), Some("07:15"));
+    assert!(stand.shows("Время пишут как 08:30.")?);
+    Ok(())
+}
+
+#[test]
+fn how_often_the_code_is_searched_is_kept_on_the_board() -> Result<()> {
+    let mut stand = open_time("every", "{}", "{}")?;
+    assert!(stand.shows("Искать плохие места. Сама не будет")?, "{:?}", stand.names()?);
+
+    stand.press("Искать плохие места")?;
+    assert!(stand.shows("Раз в 3 эпика, до 5 задач")?);
+    stand.press("Искать плохие места: больше")?;
+    assert_eq!(stand.place.seen().map_err(anyhow::Error::msg)?.every, [4, 0]);
+
+    stand.undo()?;
+    assert_eq!(stand.place.seen().map_err(anyhow::Error::msg)?.every, [3, 0]);
+    assert!(stand.shows("Раз в 3 эпика")?);
+    Ok(())
+}
+
+#[test]
+fn what_the_project_decided_is_shown_and_not_switched() -> Result<()> {
+    let mut stand = open_time("project", r#"{"queue": {"plugged": true}}"#, "{}")?;
+    assert!(stand.shows("задано в проекте")?, "{:?}", stand.names()?);
+
+    stand.press("Без розетки новых не начинать").ok();
+    assert_eq!(stand.written("queue", "plugged"), None);
     Ok(())
 }

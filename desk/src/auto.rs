@@ -12,6 +12,7 @@ use bdvr::kinds::{Answer, Kind, Rules};
 use bdvr::settings::{self, Layer, Origin};
 use bdvr::whatif::{self, History};
 use bdvr::work;
+use bdvr::{arch, tidy};
 
 use crate::act;
 use crate::settings::No;
@@ -40,6 +41,8 @@ pub struct Seen {
     pub history: Option<Arc<History>>,
     /// Файлы настроек проекта и человека: пределы «Что чинит сама».
     pub layers: Vec<Layer>,
+    /// Через сколько эпиков уборка и напоминание об архитектуре (доска); 0 — никогда.
+    pub every: [u32; 2],
 }
 
 pub(crate) fn words(why: anyhow::Error) -> String {
@@ -93,6 +96,10 @@ fn read(home: &Path, project: &Path) -> Result<Seen> {
             .map(Arc::new),
         None => None,
     };
+    let every = match &board {
+        Some(board) => [tidy::scheduled(board)?, arch::scheduled(board)?],
+        None => [0, 0],
+    };
     Ok(Seen {
         picked,
         chosen,
@@ -105,6 +112,7 @@ fn read(home: &Path, project: &Path) -> Result<Seen> {
         release: flow.release,
         history,
         layers: files,
+        every,
     })
 }
 

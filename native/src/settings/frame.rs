@@ -5,9 +5,7 @@ use std::rc::Rc;
 
 use bdvr_desk::settings::{Check, Facts, Files, List};
 use gpui::prelude::*;
-use gpui::{
-    Bounds, Context, Div, Entity, FocusHandle, FontWeight, Pixels, Role, Subscription, Task, Window, div, px,
-};
+use gpui::{Bounds, Context, Div, Entity, FocusHandle, FontWeight, Pixels, Role, Subscription, Task, Window, div, px};
 
 use super::edit::{Hope, Said};
 use super::lists::Adding;

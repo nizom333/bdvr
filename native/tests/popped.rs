@@ -380,7 +380,7 @@ fn the_path_show_does_not_start_in_a_window_that_cannot_end_it() -> Result<()> {
     let window = only(&mut desk)?;
     desk.update(|cx| {
         bdvr_native::commands::install(cx);
-        window.update(cx, |_, window, _| window.activate_window())
+        window.update(cx, |_, window, cx| bdvr_native::parts::raise(window, cx))
     })?;
     desk.settle()?;
     desk.update(|cx| cx.dispatch_action(&bdvr_native::commands::Run("tour")));

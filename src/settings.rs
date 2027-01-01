@@ -1470,19 +1470,25 @@ pub fn weakens(layers: &[Layer], origin: Origin, entry: &Entry, value: Option<Va
         seen.retain(|l| l.origin != Origin::Project);
     }
     let was = resolve(entry, &seen).0;
-    let at = seen.iter().position(|l| l.origin == origin).unwrap_or_else(|| {
+    let new = resolve(entry, &rewritten(&seen, origin, entry, value)).0;
+    let stronger = entry.strength(&new).zip(entry.strength(&was)).is_some_and(|(new, was)| new >= was);
+    new != was && !stronger
+}
+
+/// Источники, какими они станут после записи в `origin`; без `value` ключ убран.
+pub fn rewritten(layers: &[Layer], origin: Origin, entry: &Entry, value: Option<Value>) -> Vec<Layer> {
+    let mut all = layers.to_vec();
+    let at = all.iter().position(|l| l.origin == origin).unwrap_or_else(|| {
         // Файл проекта старше файла человека.
-        let at = if origin == Origin::Project { 0 } else { seen.len() };
-        seen.insert(at, Layer { origin, values: BTreeMap::new(), accounts: Vec::new(), kinds: Vec::new() });
+        let at = if origin == Origin::Project { 0 } else { all.len() };
+        all.insert(at, Layer { origin, values: BTreeMap::new(), accounts: Vec::new(), kinds: Vec::new() });
         at
     });
     match value {
-        Some(value) => seen[at].values.insert(entry.key, value),
-        None => seen[at].values.remove(entry.key),
+        Some(value) => all[at].values.insert(entry.key, value),
+        None => all[at].values.remove(entry.key),
     };
-    let new = resolve(entry, &seen).0;
-    let stronger = entry.strength(&new).zip(entry.strength(&was)).is_some_and(|(new, was)| new >= was);
-    new != was && !stronger
+    all
 }
 
 /// Разделы файла; не тот вид — словами, что не так.

@@ -32,6 +32,8 @@ pub trait Automation: Send + Sync {
     fn call(&self, accept: bool, always: bool) -> Result<Option<Uncalled>, String>;
     /// Ждать ли перед основной веткой.
     fn hold(&self, on: bool) -> Result<Held, String>;
+    /// Записывает настройку в файл человека; `true` — идущая очередь возьмёт её после `resume`.
+    fn set(&self, key: &'static str, value: Option<Value>, sure: bool) -> Result<bool, No>;
     /// Решения с прошлого вечера и отклонённые предложения.
     fn log(&self) -> Result<Log, String>;
     /// Делает возврат решения; `answer` — новый ответ агенту.
@@ -60,6 +62,11 @@ impl Automation for Place {
 
     fn call(&self, accept: bool, always: bool) -> Result<Option<Uncalled>, String> {
         auto::call(&self.home, &self.project, accept, always)
+    }
+
+    fn set(&self, key: &'static str, value: Option<Value>, sure: bool) -> Result<bool, No> {
+        files::set(&self.home, &self.project, key, value, false, sure)?;
+        Ok(auto::running(&self.home, &self.project))
     }
 
     fn log(&self) -> Result<Log, String> {

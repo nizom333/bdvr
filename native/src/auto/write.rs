@@ -2,6 +2,7 @@
 use std::sync::Arc;
 
 use bdvr::kinds::Rules;
+use bdvr::settings::{self, Origin, Value};
 use bdvr_desk::settings::No;
 use gpui::{AppContext as _, Context};
 
@@ -9,6 +10,13 @@ use super::{Auto, words};
 use crate::commands::undo::{self, Do, Step};
 use crate::settings::When;
 use crate::state::{Automation, Held};
+
+/// Что ждёт согласия: под каким именем отменять и что записать.
+#[derive(Clone)]
+pub(super) enum Consent {
+    Rules(String, Option<Rules>),
+    Set(String, &'static str, Value),
+}
 
 impl Auto {
     /// Запись в фоне; после последней всё читается заново, и показанное сходится с настоящим.
@@ -80,10 +88,43 @@ impl Auto {
                     this.told = kept;
                     this.done(title, Do::Rules(was), Do::Rules(chosen), cx);
                 }
-                Err(No::Weakens) => this.consent = Some((title, chosen)),
+                Err(No::Weakens) => this.consent = Some(Consent::Rules(title, chosen)),
                 Err(No::Refused(why)) => this.error = Some(why),
             },
         );
+    }
+
+    /// Записывает предел или выключатель в файл человека. `sure` — ослабить проверки согласились.
+    pub(super) fn set(&mut self, key: &'static str, title: String, value: Value, sure: bool, cx: &mut Context<Self>) {
+        let Some(seen) = &mut self.seen else { return };
+        let Ok(entry) = settings::find(key) else { return };
+        let was = settings::written(&seen.layers, Origin::Person, entry);
+        // Показываем сразу; отказ вернёт чтение после записи.
+        seen.layers = settings::rewritten(&seen.layers, Origin::Person, entry, Some(value.clone()));
+        let sent = value.clone();
+        self.write(
+            cx,
+            move |source| source.set(key, Some(sent), sure),
+            move |this, done, cx| match done {
+                Ok(running) => {
+                    if running {
+                        this.told = vec![crate::settings::words::when(When::Resume).into()];
+                    }
+                    let set = |value| Do::Set { key, value, project: false };
+                    this.done(title, set(was), set(Some(value)), cx);
+                }
+                Err(No::Weakens) => this.consent = Some(Consent::Set(title, key, value)),
+                Err(No::Refused(why)) => this.error = Some(why),
+            },
+        );
+    }
+
+    /// Человек согласился ослабить проверки.
+    pub(super) fn agree(&mut self, asked: Consent, cx: &mut Context<Self>) {
+        match asked {
+            Consent::Rules(title, chosen) => self.put(title, chosen, true, cx),
+            Consent::Set(title, key, value) => self.set(key, title, value, true, cx),
+        }
     }
 
     pub(super) fn call(&mut self, level: usize, cx: &mut Context<Self>) {

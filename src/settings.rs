@@ -72,6 +72,8 @@ pub enum Kind {
     Stops,
     /// Часы недели (`hours::Week`). Только в файле человека: он на все проекты один.
     Hours,
+    /// Время суток «ЧЧ:ММ». Только в файле человека.
+    Time,
     /// Сколько вопрос агента ждёт человека: `wait`, `now` или минуты. Больше — строже.
     Answer,
 }
@@ -367,7 +369,7 @@ impl Entry {
     /// Задаётся только в файле человека: файл проекта не должен запускать за него программы и платные
     /// сессии, уводить на другой аккаунт, менять клавиши и вид его окна.
     pub fn personal(&self) -> bool {
-        matches!(self.kind, Kind::Key | Kind::Account | Kind::Program | Kind::Hours)
+        matches!(self.kind, Kind::Key | Kind::Account | Kind::Program | Kind::Hours | Kind::Time)
             || self.key == RETRO_EVERY
             || self.section == Section::Window
     }
@@ -590,6 +592,34 @@ pub const TABLE: &[Entry] = &[
         kind: Kind::Hours,
         default: Value::Unset,
         only_stronger: false,
+    },
+    Entry {
+        key: hours::HOLD_QUESTIONS,
+        section: Section::Queue,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: true,
+    },
+    Entry {
+        key: hours::DIGEST_AT,
+        section: Section::Queue,
+        kind: Kind::Time,
+        default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
+        key: hours::AWAKE,
+        section: Section::Queue,
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        only_stronger: true,
+    },
+    Entry {
+        key: hours::PLUGGED,
+        section: Section::Queue,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: true,
     },
     Entry {
         key: RETRO_EVERY,
@@ -1255,6 +1285,7 @@ impl Entry {
             Kind::Key => return keys::parse(self.key, text),
             Kind::Stops => stops(text),
             Kind::Hours => week(text),
+            Kind::Time => time(text),
             Kind::Answer => Answer::parse(text).map(answer),
         };
         value.filter(|v| self.allows(v)).ok_or_else(|| words::bad_value(self.key, text, self.kind))
@@ -1276,6 +1307,7 @@ impl Entry {
             Kind::Key => json.as_str().and_then(|t| keys::parse(self.key, t).ok()),
             Kind::Stops => json.as_str().and_then(stops),
             Kind::Hours => json.as_str().and_then(week),
+            Kind::Time => json.as_str().and_then(time),
             Kind::Answer => answer_of(json).map(answer),
         };
         value.filter(|v| self.allows(v))
@@ -1288,7 +1320,12 @@ impl Entry {
             (_, Value::Bool(b)) => {
                 let off = matches!(
                     self.key,
-                    "queue.accept_changes" | "queue.land_groups" | "queue.stronger" | hours::AUTO_START
+                    "queue.accept_changes"
+                        | "queue.land_groups"
+                        | "queue.stronger"
+                        | hours::AUTO_START
+                        | hours::HOLD_QUESTIONS
+                        | hours::AWAKE
                 ) || self.section == Section::Clean;
                 Some((*b != off).into())
             }
@@ -1318,7 +1355,7 @@ impl Entry {
             (Kind::Program, Value::Text(t)) => t.starts_with('/') || t.starts_with("~/"),
             // Негодные имена сюда не доходят: их отсеял разбор.
             (
-                Kind::Names | Kind::Folders | Kind::Account | Kind::Stops | Kind::Hours | Kind::Answer,
+                Kind::Names | Kind::Folders | Kind::Account | Kind::Stops | Kind::Hours | Kind::Time | Kind::Answer,
                 Value::Text(_),
             ) => true,
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
@@ -1352,6 +1389,11 @@ fn stops(text: &str) -> Option<Value> {
 /// Часы недели в одной записи, как бы их ни набрали.
 fn week(text: &str) -> Option<Value> {
     text.parse::<Week>().ok().map(|week| Value::Text(Cow::Owned(week.to_string())))
+}
+
+/// Время в одной записи: «8:30» — это «08:30».
+fn time(text: &str) -> Option<Value> {
+    hours::clock(text).map(|at| Value::Text(Cow::Owned(at.strftime("%H:%M").to_string())))
 }
 
 fn answer(answer: Answer) -> Value {

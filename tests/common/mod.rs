@@ -131,6 +131,11 @@ pub const SYSCTL: &str = r#"#!/bin/sh
 printf '{ 1.00 1.00 1.00 }\n1\n'
 "#;
 
+/// Питание из `power`; без файла — от розетки.
+const PMSET: &str = r#"#!/bin/sh
+cat "$STAND/power" 2>/dev/null || echo "Now drawing from 'AC Power'"
+"#;
+
 /// Настоящих уведомлений в тестах нет: каждый аргумент — строкой в called.
 pub const OSASCRIPT: &str = r#"#!/bin/sh
 printf '%s\n' "$@" >> "$STAND/called"
@@ -423,9 +428,15 @@ impl Stand {
         fs::write(root.join(skill).join("SKILL.md"), include_str!("../../skills/bdvr-implement/SKILL.md")).unwrap();
         // bdvr не зовёт старый bdv ни за чем: вызов оставит след.
         let bdv = "#!/bin/sh\necho \"$*\" >> \"$STAND/bdv-called\"\nexit 1\n";
-        for (name, body) in
-            [("bd", BD), ("claude", CLAUDE), ("bdv", bdv), ("df", DF), ("sysctl", SYSCTL), ("osascript", OSASCRIPT)]
-        {
+        for (name, body) in [
+            ("bd", BD),
+            ("claude", CLAUDE),
+            ("bdv", bdv),
+            ("df", DF),
+            ("sysctl", SYSCTL),
+            ("osascript", OSASCRIPT),
+            ("pmset", PMSET),
+        ] {
             symlink(script(name, body), root.join("bin").join(name)).unwrap();
         }
         let tasks = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},

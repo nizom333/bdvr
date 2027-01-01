@@ -60,6 +60,8 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         now,
         hours: Week::ALWAYS,
         zone: TimeZone::UTC,
+        unplugged: false,
+        gone: false,
         parallel,
         ahead: false,
         ask: false,
@@ -2850,6 +2852,47 @@ fn a_time_set_outside_the_hours_waits_for_them() {
     assert_eq!(e.queue().begin, Some(day));
     assert_eq!(e.step(&at("2027-01-02T23:00:00Z".parse().unwrap())), launch("a"));
     assert_eq!(e.queue().begin, None);
+}
+
+/// Без розетки новая задача не берётся, начатая идёт; розетку вернули — берётся в той же очереди.
+#[test]
+fn without_a_socket_a_queue_takes_nothing_new() {
+    let f = wide(&[("a", "open"), ("b", "open")]);
+    let at = |secs, unplugged| View { unplugged, ..view(&f, t(secs), 2) };
+    let mut e = engine();
+    assert_eq!(e.step(&at(0, true)), Decision::Wait);
+    assert_eq!(e.startable(&at(0, true)), Vec::<String>::new());
+    assert!(jobs(&e).is_empty() && e.queue().pause.is_none());
+    assert_eq!(e.step(&at(10, false)), launch("a"));
+    e.launched("a", "qa".into(), t(10));
+    e.sessions(busy(&["qa"]), t(20));
+    assert_eq!(e.step(&at(20, true)), Decision::Wait);
+    assert_eq!(jobs(&e), ["a"], "начатое доводят");
+
+    let done = pair("closed", "closed");
+    assert_eq!(engine().step(&View { unplugged: true, ..view(&done, t(0), 1) }), Decision::Finished);
+}
+
+/// Пока человека нет, первыми идут задачи, что до него дойдут сами; остальные — после них, а не никогда.
+#[test]
+fn while_the_person_is_gone_tasks_without_stops_go_first() {
+    let gone = |f: &Forest| engine().step(&View { gone: true, ..view(f, t(0), 1) });
+    let f = stepped(&["a", "b"], &["a"]);
+    assert_eq!(gone(&f), launch("b"));
+    assert_eq!(engine().step(&view(&f, t(0), 1)), plan("a"), "при человеке порядок обычный");
+    assert_eq!(gone(&stepped(&["a"], &["a"])), plan("a"), "других нет — идёт и эта");
+
+    // Вид, чью приёмку ведёт человек, остановит её так же.
+    let mut ruled = engine();
+    let mut rules = Rules::default();
+    rules.set(Kind::Bug, Rule { accept: true, ..Rule::default() });
+    ruled.call_rules(rules);
+    let task = |id: &str, kind: &str, n| {
+        json!({"id": id, "title": id, "status": "open", "issue_type": kind, "acceptance_criteria": "готово",
+               "labels": ["group:rel"], "created_at": t(n)})
+    };
+    let f = Forest::new(serde_json::from_value(json!([task("a", "bug", 0), task("b", "task", 1)])).unwrap());
+    assert_eq!(ruled.step(&View { gone: true, ..view(&f, t(0), 1) }), launch("b"));
 }
 
 /// Группа, где названные задачи идут «По шагам».

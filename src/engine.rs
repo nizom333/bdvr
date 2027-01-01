@@ -292,6 +292,15 @@ impl Why {
         )
     }
 
+    /// Вопрос, который подождёт, пока человек вернётся; остальное — беда.
+    pub fn asks(&self) -> bool {
+        match self {
+            Self::Question { .. } | Self::Dialog | Self::Plan { .. } | Self::NoCriteria | Self::HasSession => true,
+            Self::Check { .. } => self.consent(),
+            _ => false,
+        }
+    }
+
     /// Сессия живёт, пока задача отложена; остальные останавливают, чтобы не держать память.
     pub fn open(&self) -> bool {
         matches!(self, Self::Dialog | Self::Silent)
@@ -729,6 +738,10 @@ pub struct View<'a> {
     /// Часы, в которые берут новые задачи, и пояс, по которому их считать.
     pub hours: Week,
     pub zone: TimeZone,
+    /// Компьютер работает от батареи, а человек просил новых задач на ней не начинать.
+    pub unplugged: bool,
+    /// Человека нет на месте, а вопросы велено копить до него.
+    pub gone: bool,
     pub parallel: usize,
     /// `queue.ahead`: сданная задача, пока её проверяют и вливают, места не занимает.
     pub ahead: bool,
@@ -794,6 +807,11 @@ impl View<'_> {
     /// До какого времени новых задач не брать; `None` — сейчас часы очереди.
     pub fn shut(&self) -> Option<Timestamp> {
         self.hours.closed_until(self.now, &self.zone)
+    }
+
+    /// Новых задач сейчас не брать, а начатое доводить: не те часы или нет розетки.
+    fn closed(&self) -> bool {
+        self.unplugged || self.shut().is_some()
     }
 }
 
@@ -1624,8 +1642,8 @@ impl Engine {
         }
         let set = self.left(&set);
         // Только когда есть что не брать: иначе очередь, дошедшая до конца, встала бы из-за денег.
-        // И не вне часов: к их началу могут настать новые сутки со своим пределом.
-        let may = v.shut().is_none() && self.untaken(&set, v.forest);
+        // И не вне часов или без розетки: к их началу могут настать новые сутки со своим пределом.
+        let may = !v.closed() && self.untaken(&set, v.forest);
         if let Some(why) = self.over(v).filter(|_| may) {
             return self.stop_at(why);
         }
@@ -2224,7 +2242,7 @@ impl Engine {
 
     /// Готовые задачи, которые очередь начала бы прямо сейчас, потяни компьютер ещё одну сессию.
     pub fn startable(&self, v: &View) -> Vec<String> {
-        if self.queue.pause.is_some() || v.shut().is_some() || !self.room(v) {
+        if self.queue.pause.is_some() || v.closed() || !self.room(v) {
             return Vec::new();
         }
         let set = v.forest.set(&self.queue.target).map(|s| self.left(&s)).unwrap_or_default();
@@ -2305,13 +2323,30 @@ impl Engine {
         })
     }
 
+    /// Какую из свободных взять. Пока человека нет, вперёд идут те, что дойдут до конца без него.
+    fn choose(&self, apart: &Set, v: &View) -> Option<String> {
+        let free = self.free(apart, v);
+        let alone = if v.gone { free.without(|id| self.calls_person(id, v)) } else { Set::default() };
+        alone.next().or_else(|| free.next()).map(str::to_owned)
+    }
+
+    /// Известно ли заранее, что задача остановится и позовёт человека.
+    fn calls_person(&self, issue: &str, v: &View) -> bool {
+        let q = &self.queue;
+        let Some(is) = v.forest.get(issue) else { return false };
+        rate::mine(is)
+            || kinds::calls(is, q.always, &q.rules)
+            || v.idle.contains(issue)
+            || !q.bare.contains(issue) && unclear(v, issue)
+    }
+
     /// Берёт следующую задачу, если есть место.
     fn take(&mut self, set: &Set, v: &View) -> Decision {
         if self.queue.begin.is_some_and(|at| v.now < at) {
             return self.settled();
         }
         // Время пришло: по снятому сроку видно, что очередь начала сама.
-        let shut = v.shut().is_some();
+        let shut = v.closed();
         if !shut {
             self.queue.begin = None;
         }
@@ -2323,7 +2358,7 @@ impl Engine {
             return self.settled();
         }
         let apart = self.apart(set, v);
-        let Some(next) = self.free(&apart, v).next().map(str::to_owned) else {
+        let Some(next) = self.choose(&apart, v) else {
             // Слияние задач идёт секунды; оборванное назовёт `bdvr status`.
             let merging = set.0.iter().any(|r| v.forest.get(&r.id).is_some_and(Issue::held));
             let parked = q.parked.iter().any(|p| p.why.waits());

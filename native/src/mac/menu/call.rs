@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use bdvr_desk::briefs::{Brief, Wait, What};
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use super::{Deed, Tray, choices, key, words};
 
@@ -54,7 +55,14 @@ impl Tray {
                 answers: if ask.answers { choices(ask).into_iter().map(|c| c.name).collect() } else { Vec::new() },
             })
         };
-        self.waits().filter(|(b, _)| !b.quiet).filter_map(call).collect()
+        let (now, zone) = (Timestamp::now(), TimeZone::system());
+        // О вопросах ночи очередь утром зовёт один раз обо всех; вышла — скажем мы, но тоже не раньше утра.
+        let kept = |brief: &Brief, wait: &Wait| {
+            let What::Task(ask) = &wait.what else { return false };
+            let gone = |at| brief.habits.holds(at, &zone);
+            wait.asks && (gone(now) || brief.running && ask.since.is_some_and(gone))
+        };
+        self.waits().filter(|(b, w)| !b.quiet && !kept(b, w)).filter_map(call).collect()
     }
 
     /// Есть ли где-нибудь очередь: до неё звать не о чем.

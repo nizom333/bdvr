@@ -61,6 +61,36 @@ pub fn overloaded() -> Option<Strain> {
     strain
 }
 
+/// Работает ли компьютер от батареи; `None` — не узнать: `pmset` есть только у Mac. Очередь спрашивает на каждом
+/// обороте, а меряем не чаще, чем нагрузку.
+pub fn on_battery() -> Option<bool> {
+    static LAST: Mutex<Option<(Instant, Option<bool>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, battery)) = last.filter(|(at, _)| at.elapsed() < LOAD_LASTS) {
+        return battery;
+    }
+    let cmd = Cmd {
+        program: "pmset".into(),
+        args: ["-g", "batt"].map(String::from).to_vec(),
+        only: None,
+        env: Vec::new(),
+        dir: Path::new("/").to_owned(),
+        timeout: Duration::from_secs(5),
+    };
+    let battery = proc::run(&cmd).ok().and_then(|out| drawn_from_battery(&out));
+    *last = Some((Instant::now(), battery));
+    battery
+}
+
+/// Первая строка `pmset -g batt`: «Now drawing from 'AC Power'», у батареи и ИБП — их названия.
+fn drawn_from_battery(out: &str) -> Option<bool> {
+    match out.split('\'').nth(1)? {
+        "AC Power" => Some(false),
+        "Battery Power" | "UPS Power" => Some(true),
+        _ => None,
+    }
+}
+
 fn measured() -> Option<Strain> {
     let cmd = Cmd {
         program: "sysctl".into(),
@@ -87,7 +117,7 @@ fn too_much(out: &str, cpus: usize) -> Option<Strain> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Strain, available, too_much};
+    use super::{Strain, available, drawn_from_battery, too_much};
 
     #[test]
     fn reads_free_space() {
@@ -96,6 +126,15 @@ mod tests {
         assert_eq!(df("/dev/disk3s5 482797652 400000000 2048 90% /System/Volumes/Data"), Some(2 * 1024 * 1024));
         assert_eq!(df("map auto_home 0 0 10 100% /home"), Some(10 * 1024), "пробел в названии");
         assert_eq!(df(""), None);
+    }
+
+    #[test]
+    fn reads_where_the_power_comes_from() {
+        let pmset = |from: &str| drawn_from_battery(&format!("Now drawing from '{from}'\n -InternalBattery-0 80%;\n"));
+        assert_eq!(pmset("AC Power"), Some(false));
+        assert_eq!(pmset("Battery Power"), Some(true));
+        assert_eq!(pmset("UPS Power"), Some(true), "ток в розетке пропал");
+        assert_eq!((pmset("что-то ещё"), drawn_from_battery("")), (None, None));
     }
 
     #[test]

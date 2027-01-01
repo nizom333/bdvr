@@ -808,3 +808,5 @@
       Проверено `tests/hours.rs`, `engine`, `driver` и `cli` (два вызова разом начинают одну очередь); экрана расписания ещё нет, `queue.present` пока только хранится.
 - [x] Вкладка «Решила сама» в окне на GPUI (bdvr-auto.8, `native/src/auto/log.rs`, `suggest.rs`, `desk/src/decided.rs`, `src/undo.rs`): решения ночи с причиной и возвратом, предложения принять или отклонить.
       Проверено `native/tests/auto.rs`, `tests/decided.rs`, `tests/advice.rs`, тестом в `desk/src/decided.rs` и `scripts/native-look.sh AutoLog`.
+- [x] Дела по расписанию (bdvr-auto.10, `src/hours.rs`, `src/driver.rs`, `src/app/queue.rs`, `src/machine.rs`): итоги утром одним уведомлением (`queue.digest_at`), вопросы до часов человека (`queue.hold_questions`), сон Mac (`queue.awake`) и розетка (`queue.plugged`), каждое со своим ключом.
+      Проверено `tests/hours.rs`, `engine`, `driver`, `cli` и `native/tests/mac.rs`; питание на Windows не узнаётся и не мешает, экрана ещё нет.

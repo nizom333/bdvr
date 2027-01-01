@@ -4383,6 +4383,60 @@ fn a_queue_wakes_once_in_its_hours_and_takes_the_next_ready_target() {
     assert!(!board.running());
 }
 
+/// Итоги утра приходят один раз, сколько бы ни звали, и только если за ночь что-то было.
+#[test]
+fn the_morning_digest_is_told_once_and_only_when_there_is_something_to_tell() {
+    let s = Stand::new("morning");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    let now = Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system());
+    let at = now.time().strftime("%H:%M").to_string();
+    let told = || fs::read_to_string(s.root.join("called")).unwrap_or_default().matches("итоги ночи").count();
+
+    // Очередь здесь ещё не запускали: говорить не о чем, и день не отмечен.
+    assert!(s.run(&["config", "set", "queue.digest_at", &at]).status.success());
+    assert!(s.run(&["wake"]).status.success());
+    assert_eq!(told(), 0);
+
+    assert!(s.run(&["config", "unset", "queue.digest_at"]).status.success());
+    assert_eq!(s.run(&["run", "--group", "rel"]).status.code(), Some(0));
+    assert!(s.run(&["wake"]).status.success());
+    assert_eq!(told(), 0, "не просили");
+
+    assert!(s.run(&["config", "set", "queue.digest_at", &at]).status.success());
+    for _ in 0..2 {
+        assert!(s.run(&["wake"]).status.success());
+    }
+    assert_eq!(told(), 1);
+    let called = fs::read_to_string(s.root.join("called")).unwrap();
+    // Вторую задачу завела сессия первой.
+    assert!(called.contains("project: итоги ночи — сделано задач: 2"), "{called}");
+
+    // Пустая ночь: день отмечают, а человека не зовут.
+    let quiet = Stand::new("morning_quiet");
+    let board = Board::open(&quiet.root.join("home/.config/bdvr"), &quiet.root.join("project")).unwrap();
+    board.put(bdvr::how::KEY, &bdvr::how::How::default()).unwrap();
+    assert!(quiet.run(&["config", "set", "queue.digest_at", &at]).status.success());
+    assert!(quiet.run(&["wake"]).status.success());
+    assert!(board.note::<jiff::civil::Date>(bdvr::hours::MORNING).unwrap().is_some());
+    assert!(!quiet.root.join("called").exists());
+}
+
+/// Без розетки идущая очередь задач не берёт, а с ней берёт без перезапуска.
+#[test]
+fn a_queue_on_battery_waits_for_the_socket() {
+    let s = Stand::new("battery");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    let power = |from: &str| s.file("power", &format!("Now drawing from '{from}'\n"));
+    power("Battery Power");
+    assert!(s.run(&["config", "set", "queue.plugged", "да"]).status.success());
+    assert!(s.run(&["run", "--group", "rel", "--detach"]).status.success());
+    s.until(&["status"], "компьютер не в розетке");
+    assert!(!text(&s.run(&["log"])).contains("сессия sshop-1"));
+    power("AC Power");
+    s.until(&["log"], "сессия sshop-1");
+    assert!(s.run(&["stop"]).status.success());
+}
+
 /// Вне часов `run` ждёт: об этом сказано в ленте и в `status`.
 #[test]
 fn a_queue_outside_its_hours_says_when_it_goes_on() {

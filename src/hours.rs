@@ -5,7 +5,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use jiff::civil::{DateTime, Weekday};
+use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde::{Deserialize, Serialize};
@@ -15,10 +15,20 @@ use crate::settings::{self, Layer, Value};
 pub const HOURS: &str = "queue.hours";
 pub const PRESENT: &str = "queue.present";
 pub const AUTO_START: &str = "queue.auto_start";
+pub const DIGEST_AT: &str = "queue.digest_at";
+pub const HOLD_QUESTIONS: &str = "queue.hold_questions";
+pub const AWAKE: &str = "queue.awake";
+pub const PLUGGED: &str = "queue.plugged";
 
 /// Запись доски: начало часов, в которые очередь уже начинала сама. По часам на стене: в другом поясе тот же
 /// вечер второй раз не настанет.
 pub const WOKEN: &str = "woken";
+
+/// Запись доски: день, итоги которого уже прислали.
+pub const MORNING: &str = "morning";
+
+/// Сколько часов после назначенного времени итоги ещё утренние: Mac проснулся позже или время задали днём.
+const MORNING_LASTS: i64 = 6;
 
 const DAYS: [[&str; 2]; 7] =
     [["mon", "пн"], ["tue", "вт"], ["wed", "ср"], ["thu", "чт"], ["fri", "пт"], ["sat", "сб"], ["sun", "вс"]];
@@ -31,6 +41,38 @@ const WEEK: i64 = 7 * 24;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Week([u32; 7]);
+
+/// Что очередь делает, глядя на часы человека и на компьютер. Каждое выключается само по себе.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Habits {
+    /// `queue.present`: когда человек на месте.
+    pub present: Week,
+    /// `queue.hold_questions`: вопросы копить, пока его нет.
+    pub hold: bool,
+    /// `queue.awake`: не давать компьютеру уснуть.
+    pub awake: bool,
+    /// `queue.plugged`: без розетки новых задач не брать.
+    pub plugged: bool,
+}
+
+impl Default for Habits {
+    fn default() -> Self {
+        Self { present: Week::ALWAYS, hold: false, awake: true, plugged: false }
+    }
+}
+
+impl Habits {
+    pub fn of(layers: &[Layer]) -> Self {
+        let on = |key: &str| settings::find(key).is_ok_and(|e| settings::resolve(e, layers).0.on());
+        Self { present: Week::of(PRESENT, layers), hold: on(HOLD_QUESTIONS), awake: on(AWAKE), plugged: on(PLUGGED) }
+    }
+
+    /// Копить ли вопрос, заданный в этот миг: человека тогда нет на месте.
+    pub fn holds(&self, at: Timestamp, zone: &TimeZone) -> bool {
+        self.hold && self.present.closed_until(at, zone).is_some()
+    }
+}
 
 impl Week {
     /// Без расписания: в любое время.
@@ -173,6 +215,28 @@ impl From<Week> for String {
     fn from(week: Week) -> Self {
         week.to_string()
     }
+}
+
+/// Время суток «ЧЧ:ММ»; `None` — написано не оно.
+pub fn clock(text: &str) -> Option<Time> {
+    let (hour, minute) = text.split_once(':')?;
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if !(1..=2).contains(&hour.len()) || minute.len() != 2 || !digits(hour) || !digits(minute) {
+        return None;
+    }
+    Time::new(hour.parse().ok()?, minute.parse().ok()?, 0, 0).ok()
+}
+
+/// Пора ли прислать утренние итоги: день, которым их отметить. `last` — день прежних.
+pub fn morning(layers: &[Layer], last: Option<Date>, now: Timestamp, zone: &TimeZone) -> Option<Date> {
+    let entry = settings::find(DIGEST_AT).ok()?;
+    let at = clock(settings::resolve(entry, layers).0.text()?)?;
+    let now = zone.to_datetime(now);
+    let today = now.date();
+    let from = today.to_datetime(at);
+    let on = from <= now && now < from.saturating_add(MORNING_LASTS.hours());
+    // Перелёт на запад: прошедший день второго раза не даёт.
+    (on && last.is_none_or(|last| last < today)).then_some(today)
 }
 
 /// Пора ли очереди начать самой: начало часов, в которые она этого ещё не делала. `last` — запись [`WOKEN`].

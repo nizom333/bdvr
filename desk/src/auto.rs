@@ -53,6 +53,11 @@ fn made(home: &Path, project: &Path) -> Result<Board> {
     Board::open(&home.join(".config/bdvr"), &work::main_folder(project))
 }
 
+/// Идёт ли очередь проекта; доску не заводит.
+pub fn running(home: &Path, project: &Path) -> bool {
+    existing(home, project).is_some_and(|board| board.running())
+}
+
 /// Остановки проекта: из файла и те, с которыми начата очередь.
 fn of_project(how: Option<&How>, files: &[Layer]) -> Rules {
     let written = settings::rules_of(files, Origin::Project);

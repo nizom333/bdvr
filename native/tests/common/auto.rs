@@ -3,11 +3,10 @@ use std::sync::Mutex;
 
 use bdvr::how::Uncalled;
 use bdvr::kinds::Rules;
-use bdvr::settings::Value;
 use bdvr::whatif::{Fix, Missed, Night, WhatIf};
 use bdvr_desk::auto::Seen;
 use bdvr_desk::settings::No;
-use bdvr_native::state::Automation;
+use bdvr_native::state::{Automation, Held};
 
 #[derive(serde::Deserialize, Default)]
 pub struct Shot {
@@ -62,9 +61,9 @@ impl Automation for Ready {
         Ok(None)
     }
 
-    fn hold(&self, on: bool) -> Result<(Option<Value>, bool), String> {
+    fn hold(&self, on: bool) -> Result<Held, String> {
         self.seen.lock().expect("снимок").hold = on;
-        Ok((None, on))
+        Ok(Held { was: None, holds: on, running: false })
     }
 
     fn forecast(&self, _: &Seen, _: &Rules, _: bool) -> Option<WhatIf> {

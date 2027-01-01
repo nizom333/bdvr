@@ -7,7 +7,8 @@ use gpui::{AppContext as _, Context};
 
 use super::{Auto, words};
 use crate::commands::undo::{self, Do, Step};
-use crate::state::Automation;
+use crate::settings::When;
+use crate::state::{Automation, Held};
 
 impl Auto {
     /// Запись в фоне; после последней всё читается заново, и показанное сходится с настоящим.
@@ -116,8 +117,12 @@ impl Auto {
             cx,
             move |source| source.hold(on),
             move |this, done, cx| match done {
-                Ok((_, now)) if now != on => this.error = Some(words::land_kept(&base)),
-                Ok((was, _)) => {
+                Ok(held) if held.holds != on => this.error = Some(words::land_kept(&base)),
+                Ok(Held { was, running, .. }) => {
+                    this.told = vec![words::LAND_EVERYWHERE.into()];
+                    if running {
+                        this.told.push(crate::settings::words::when(When::Resume).into());
+                    }
                     let land = |value| Do::Set { key: "git.land", value, project: false };
                     let value = bdvr::settings::Value::Text(if on { "ask" } else { "auto" }.into());
                     this.done(title, land(was), land(Some(value)), cx);

@@ -30,7 +30,7 @@ impl Auto {
             .hover(move |d| d.bg(c.tile2))
             .on_click(cx.listener(move |this, _, _, cx| this.hold(!hold, cx)))
             .child(bar().when(hold, |b| b.bg(c.you)));
-        let toggle = tip::hint(toggle, &self.shared.tip, vec![land.into()]);
+        let toggle = tip::hint(toggle, &self.shared.tip, vec![land.into(), words::LAND_EVERYWHERE.into()]);
         let path = piece(c, (false, false), (true, true)).flex_none().w(px(cols.path())).py(px(9.)).items_start();
         let path = path
             .relative()

@@ -26,7 +26,7 @@ mod tour;
 mod windows;
 mod writing;
 
-pub use automation::Automation;
+pub use automation::{Automation, Held};
 pub use cleaner::Cleaner;
 pub use diffs::Diffs;
 use history::History;

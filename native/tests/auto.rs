@@ -5,14 +5,14 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
+use bdvr::board::Board;
 use bdvr::how::Uncalled;
-use bdvr::kinds::{Kind, Rules};
-use bdvr::settings::Value;
+use bdvr::kinds::{Kind, Rules, Sign};
 use bdvr::whatif::{Night, WhatIf};
 use bdvr_desk::auto::Seen;
 use bdvr_desk::settings::No;
-use bdvr_native::state::{Automation, Place};
+use bdvr_native::state::{Automation, Held, Place};
 use common::reader::Reader;
 
 /// Настоящий диск; прогноз считает остановки перед слиянием, чтобы пересчёт было видно.
@@ -31,7 +31,7 @@ impl Automation for Disk {
         self.0.call(accept, always)
     }
 
-    fn hold(&self, on: bool) -> Result<(Option<Value>, bool), String> {
+    fn hold(&self, on: bool) -> Result<Held, String> {
         self.0.hold(on)
     }
 
@@ -56,11 +56,17 @@ impl Drop for Stand {
 }
 
 fn open(name: &str, project_file: &str) -> Result<Stand> {
+    open_with(name, project_file, "{}")
+}
+
+fn open_with(name: &str, project_file: &str, person_file: &str) -> Result<Stand> {
     let home = std::env::temp_dir().join(format!("bdvr-native-auto-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
     let project = home.join("shop");
     fs::create_dir_all(project.join(".bdvr"))?;
     fs::write(project.join(".bdvr/config.json"), project_file)?;
+    fs::create_dir_all(home.join(".config/bdvr"))?;
+    fs::write(home.join(".config/bdvr/config.json"), person_file)?;
     let place = Place { home: home.clone(), project };
     let mut reader = Reader::open("AutoWhen", (1440, 900))?;
     reader.automate_by(Arc::new(Disk(place.clone())), place.clone())?;
@@ -188,5 +194,42 @@ fn an_own_kind_is_made_changed_and_removed() -> Result<()> {
 
     stand.undo()?;
     assert_eq!(own(&stand).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn the_stop_before_the_branch_says_how_far_it_reaches_and_when_a_running_queue_takes_it() -> Result<()> {
+    let mut stand = open("land", "{}")?;
+    let board = Board::open(&stand.home.join(".config/bdvr"), &stand.place.project)?;
+    let _led = Board::hold(board.dir()).context("очередь идёт")?;
+
+    stand.press("Остановить перед develop: Эпик целиком")?;
+    assert!(stand.shows("во всех ваших проектах")?, "{:?}", stand.names()?);
+    assert!(stand.shows("остановите её и продолжите")?, "{:?}", stand.names()?);
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_is_not_overwritten_by_the_switch() -> Result<()> {
+    let mut stand = open_with("pr", "{}", r#"{"git": {"land": "pr"}}"#)?;
+    let person = stand.home.join(".config/bdvr/config.json");
+
+    stand.press("Не останавливать перед develop: Эпик целиком")?;
+    assert!(stand.shows("pull request")?, "{:?}", stand.names()?);
+    assert!(fs::read_to_string(&person)?.contains(r#""pr""#));
+    Ok(())
+}
+
+#[test]
+fn a_typed_path_is_stored_the_way_it_is_matched() -> Result<()> {
+    let mut stand = open("path", "{}")?;
+    stand.press("Свой вид задач")?;
+    stand.reader.type_text("Оплата")?;
+    stand.press("папка или файл")?;
+    stand.reach("Метка или путь от корня проекта")?;
+    stand.reader.type_text("src//./pay/")?;
+    stand.press("Завести")?;
+    let own = stand.place.seen().expect("прочитано").rules.own;
+    assert_eq!(own.first().map(|o| o.sign.clone()), Some(Sign::Path("src/pay".into())), "{own:?}");
     Ok(())
 }

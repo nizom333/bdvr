@@ -38,11 +38,14 @@ fn made(
         return Err(words::TAKEN);
     }
     let sign = if by_path {
+        let value = value.trim_start_matches("./");
         let inside = Path::new(value).components().all(|part| matches!(part, Component::Normal(_)));
         if value.is_empty() || !inside {
             return Err(words::BAD_PATH);
         }
-        Sign::Path(value.to_owned())
+        // Сравнивается строкой: лишние «/» и «.» не совпали бы ни с одним файлом.
+        let parts = Path::new(value).components().filter_map(|part| part.as_os_str().to_str());
+        Sign::Path(parts.collect::<Vec<_>>().join("/"))
     } else {
         if value.is_empty() {
             return Err(words::NO_LABEL);

@@ -88,6 +88,9 @@ pub fn undo_land(hold: bool, base: &str) -> String {
     format!("{EPIC}: {what} перед {base}")
 }
 
+pub const LAND_EVERYWHERE: &str = "Это ваша настройка git.land: она действует во всех ваших проектах.";
+pub const LAND_PR: &str = "Здесь готовое принимают через pull request (git.land = pr): переключатель это не меняет.";
+
 pub fn land_kept(base: &str) -> String {
     format!("проект велит ждать вас перед {base} (git.land в его настройках)")
 }

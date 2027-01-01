@@ -57,11 +57,6 @@ struct Written {
 pub(super) const EMPTY: &str = "{}\n";
 
 impl Settings {
-    /// Отказ отмены целого файла говорится здесь же.
-    pub(super) fn file_refused(&mut self, why: String) {
-        self.file.said = Some(why);
-    }
-
     fn text_here(&self) -> Option<&String> {
         self.files.as_ref()?.texts[usize::from(self.project)].as_ref()
     }
@@ -147,7 +142,7 @@ impl Settings {
     ) {
         (self.file.ask, self.file.said, self.said) = (None, None, None);
         let place = self.place.clone();
-        self.turn_of_write += 1;
+        (self.turn_of_write, self.undo_said) = (self.turn_of_write + 1, None);
         cx.spawn(async move |this, cx| {
             let at = place.clone();
             let (made, layers) = cx

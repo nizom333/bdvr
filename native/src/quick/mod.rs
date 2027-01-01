@@ -170,11 +170,13 @@ impl Quick {
         cx.notify();
     }
 
-    fn open_alike(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// «Открыть её» у похожей задачи.
+    pub fn open_alike(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(alike), Some(project)) = (self.alike.take(), self.project.clone()) else { return };
         window.remove_window();
         cx.defer(move |cx| {
             let pick = move |state: &mut State| {
+                state.see(None);
                 state.go_to(Room::Queue);
                 state.pick(alike.id);
             };

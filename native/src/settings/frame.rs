@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use bdvr_desk::settings::{Check, Facts, Files, List};
 use gpui::prelude::*;
-use gpui::{Bounds, Context, Div, Entity, FocusHandle, FontWeight, Pixels, Subscription, Task, Window, div, px};
+use gpui::{
+    Bounds, Context, Div, Entity, FocusHandle, FontWeight, Pixels, Role, Subscription, Task, Window, div, px,
+};
 
 use super::edit::{Hope, Said};
 use super::lists::Adding;
@@ -13,7 +15,7 @@ use super::rows::Drawn;
 use super::turn::Turn;
 use super::typing::Field;
 use super::{Row, Section, words};
-use crate::parts::{Input, Scroll, Segmented, Shared, Typed};
+use crate::parts::{Input, Scroll, Segmented, Shared, Typed, named};
 use crate::state::{Place, State};
 use crate::theme::{Theme, size};
 
@@ -54,6 +56,8 @@ pub struct Settings {
     pub(super) turn_of_write: u64,
     pub(super) writing: Option<Task<()>>,
     pub(super) said: Option<(&'static str, Said)>,
+    /// Почему не вышло отменить или повторить: пока не ушли дальше.
+    pub(super) undo_said: Option<String>,
     /// Строка, о которой говорят внизу; пока не выбрали — первая.
     pub(super) picked: Option<&'static str>,
     pub(super) search: Entity<Input>,
@@ -86,7 +90,7 @@ impl Settings {
         let search = cx.new(|cx| Input::new(&shared, words::FIND_NAME, cx).placeholder(words::FIND).bare());
         cx.subscribe(&search, |this: &mut Self, _, event: &Typed, cx| match event {
             Typed::Changed => {
-                (this.picked, this.said) = (None, None);
+                (this.picked, this.said, this.undo_said) = (None, None, None);
                 this.scroll.handle.set_offset(Default::default());
                 cx.notify();
             }
@@ -143,6 +147,7 @@ impl Settings {
             turn_of_write: 0,
             writing: None,
             said: None,
+            undo_said: None,
             picked: None,
             search,
             fields: HashMap::new(),
@@ -192,7 +197,7 @@ impl Settings {
             .on_pick(move |i, _, cx| {
                 this.update(cx, |this, cx| {
                     (this.project, this.said, this.naming, this.refill) = (i == 1, None, None, true);
-                    this.catching = None;
+                    (this.catching, this.undo_said) = (None, None);
                     cx.notify();
                 });
             });
@@ -223,6 +228,10 @@ impl Settings {
             false => self.section_rows(shown.at, c, window, cx),
         };
         let skipped = self.files.as_ref().and_then(|f| f.skipped.first()).map(|what| words::skipped(what));
+        let refused = self.undo_said.clone().map(|why| {
+            let line = named(div().id("undo-said"), Role::Alert, why.clone()).child(why);
+            div().flex_none().px(px(10.)).pt(px(4.)).text_color(c.youtx).child(line)
+        });
         let foot = self.told_about(cx).and_then(|row| self.foot(row, c));
         let list = div()
             .relative()
@@ -238,6 +247,7 @@ impl Settings {
             .min_w_0()
             .child(div().flex_none().px(px(10.)).pt(px(3.)).text_color(c.dim).child(about))
             .children(skipped.map(|words| div().flex_none().px(px(10.)).pt(px(4.)).text_color(c.youtx).child(words)))
+            .children(refused)
             .child(div().flex_none().h(px(19.)))
             .child(list)
             .children(foot)

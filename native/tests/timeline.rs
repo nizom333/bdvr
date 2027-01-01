@@ -200,6 +200,21 @@ fn playing_time_goes_on_and_back_to_now_returns() -> Result<()> {
     Ok(())
 }
 
+/// Настоящее время возвращают и мимо шкалы: по уведомлению, из быстрой записи.
+#[test]
+fn played_time_stops_when_the_real_time_is_asked_from_outside() -> Result<()> {
+    let mut desk = open(WINDOW)?;
+    let (right, row) = desk.timeline(|t, _| t.buttons())?;
+    desk.click(right - 30., row)?;
+    desk.wait(520)?;
+    assert!(seeing(&mut desk)?.is_some());
+    let state = desk.shared()?.state;
+    desk.update(|cx| state.update(cx, |state, _| state.see(None)));
+    desk.wait(1000)?;
+    assert_eq!(seeing(&mut desk)?, None);
+    Ok(())
+}
+
 #[test]
 fn under_played_time_any_other_press_only_returns() -> Result<()> {
     let mut desk = open(WINDOW)?;

@@ -527,6 +527,26 @@ fn a_window_asked_for_from_outside_comes_with_the_program() -> Result<()> {
 }
 
 #[test]
+fn opening_a_told_question_brings_the_real_time_back() -> Result<()> {
+    let home = Home::new("mac-time", "{}")?;
+    let shop = home.place().project;
+    let (mut desk, _, _, _) = heard(&home, "{}", Some(true), |_| true)?;
+    know(&mut desk, vec![asking(&home, Vec::new())])?;
+    let state = desk.shared()?.state;
+    let picked = desk.picked()?.context("ничего не выбрано")?;
+    desk.update(|cx| {
+        state.update(cx, |state, _| {
+            let at = state.real_now() - jiff::SignedDuration::from_hours(1);
+            state.see(Some((at, |view, _, _| view.clone())));
+        })
+    });
+    desk.update(|cx| mac::act(Deed::Show { project: shop, issue: Some(picked) }, cx));
+    desk.settle()?;
+    assert!(desk.update(|cx| state.read(cx).seeing().is_none()));
+    Ok(())
+}
+
+#[test]
 fn a_question_behind_the_path_show_is_told_and_opening_the_task_ends_the_show() -> Result<()> {
     let home = Home::new("mac-tour", "{}")?;
     let shop = home.place().project;

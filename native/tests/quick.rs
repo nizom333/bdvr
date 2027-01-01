@@ -148,6 +148,30 @@ fn an_alike_task_is_named_and_written_only_when_asked_again() -> Result<()> {
 }
 
 #[test]
+fn an_alike_task_is_opened_in_the_real_time() -> Result<()> {
+    let shop = Shop::new("alike-open")?;
+    let (mut desk, _) = shop.desk(None)?;
+    for _ in 0..2 {
+        let line = call(&mut desk)?;
+        write(&mut desk, line, "Печать чека")?;
+        desk.key_in(line.into(), "enter")?;
+        desk.settle()?;
+    }
+    let state = desk.shared()?.state;
+    desk.update(|cx| {
+        state.update(cx, |state, _| {
+            let at = state.real_now() - jiff::SignedDuration::from_hours(1);
+            state.see(Some((at, |view, _, _| view.clone())));
+        })
+    });
+    let line = desk.update(|cx| quick::window(cx)).context("строка не открылась")?;
+    desk.update(|cx| line.update(cx, |quick, window, cx| quick.open_alike(window, cx)))?;
+    desk.settle()?;
+    assert!(desk.update(|cx| state.read(cx).seeing().is_none()));
+    Ok(())
+}
+
+#[test]
 fn escape_closes_the_line_and_leaves_the_window_as_it_was() -> Result<()> {
     let shop = Shop::new("escape")?;
     let (mut desk, _) = shop.desk(None)?;

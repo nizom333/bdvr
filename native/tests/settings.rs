@@ -1,6 +1,9 @@
 //! Окно настроек: открывается одно, пишет туда же, куда `bdvr config set`, и с теми же отказами.
 mod common;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use anyhow::{Context as _, Result, ensure};
 use bdvr_native::commands;
 use bdvr_native::parts::{Icon, Own, own};
@@ -569,6 +572,68 @@ fn undo_of_a_whole_file_does_not_weaken_the_checks() -> Result<()> {
     pane.key("cmd-shift-z")?;
     pane.settle()?;
     assert_eq!(app.person("review.enabled")?, true);
+    ensure!(says(&mut pane, "ослабит проверки")?, "{:?}", pane.names()?);
+    Ok(())
+}
+
+#[test]
+fn a_refused_undo_is_said_in_whatever_section_the_window_is_on() -> Result<()> {
+    let off = r#"{"review": {"enabled": false}}"#;
+    // Правка файла целиком, потом ушли в другой раздел.
+    let mut app = App::new("undo-said-file", off)?;
+    app.main.update(commands::install);
+    app.main.key("cmd-,")?;
+    let mut pane = app.settings()?;
+    pane.click("Файл")?;
+    pane.wait(1000)?;
+    retype(&mut pane, r#"{"review": {"enabled": true}}"#)?;
+    pane.click("Ревью")?;
+    pane.wait(1000)?;
+    pane.key("cmd-z")?;
+    pane.settle()?;
+    ensure!(says(&mut pane, "ослабит проверки")?, "{:?}", pane.names()?);
+    // Ушли дальше — прежний отказ не тянется за человеком.
+    pane.click("Окно")?;
+    pane.wait(1000)?;
+    ensure!(!says(&mut pane, "ослабит проверки")?, "{:?}", pane.names()?);
+
+    // Окно перерисовывается по отказу само: файлы при отказе прежние, перечитывание их не перерисует.
+    let mut app = App::new("undo-said-drawn", off)?;
+    app.main.update(commands::install);
+    app.main.key("cmd-,")?;
+    let mut pane = app.settings()?;
+    pane.click("Файл")?;
+    pane.wait(1000)?;
+    retype(&mut pane, r#"{"review": {"enabled": true}}"#)?;
+    let window = app.window().context("окна настроек нет")?;
+    let told = Rc::new(Cell::new(0));
+    let count = told.clone();
+    app.main.update(|cx| {
+        window.update(cx, |_, _, cx| {
+            let this = cx.entity();
+            cx.observe(&this, move |_, _, _| count.set(count.get() + 1)).detach();
+        })
+    })?;
+    pane.key("cmd-z")?;
+    pane.settle()?;
+    ensure!(told.get() > 0, "окно не узнало, что рисоваться заново");
+
+    // Строка настройки из другого раздела: названа по имени.
+    let mut app = App::new("undo-said-key", off)?;
+    app.main.update(commands::install);
+    app.main.key("cmd-,")?;
+    let mut pane = app.settings()?;
+    pane.click("Ревью")?;
+    pane.wait(1000)?;
+    pane.click("Ревью перед слиянием")?;
+    pane.wait(1000)?;
+    assert_eq!(app.person("review.enabled")?, true);
+    pane.click("Окно")?;
+    pane.wait(1000)?;
+    pane.key("cmd-z")?;
+    pane.settle()?;
+    assert_eq!(app.person("review.enabled")?, true);
+    ensure!(says(&mut pane, "Ревью перед слиянием: Это ослабит проверки")?, "{:?}", pane.names()?);
     Ok(())
 }
 

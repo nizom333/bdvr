@@ -5,7 +5,7 @@ use gpui::{App, Context, Entity, Window};
 use super::Popped;
 use crate::parts::Shared;
 use crate::session::{Asked, Session};
-use crate::state::{Place, Room};
+use crate::state::{Place, Room, State};
 
 pub(super) fn open(shared: &Shared, window: &mut Window, cx: &mut Context<Popped>) -> Entity<Session> {
     let session = cx.new(|cx| Session::windowed(shared.clone(), cx));
@@ -26,5 +26,9 @@ pub(super) fn open(shared: &Shared, window: &mut Window, cx: &mut Context<Popped
 
 /// Главное окно открывает сессию у себя; закрытое — открывается заново.
 fn popin(id: String, place: Option<Place>, cx: &mut App) {
-    super::front(place.map(|p| p.project), move |state| state.open_session(id), cx);
+    let show = move |state: &mut State| {
+        state.see(None);
+        state.open_session(id);
+    };
+    super::front(place.map(|p| p.project), show, cx);
 }

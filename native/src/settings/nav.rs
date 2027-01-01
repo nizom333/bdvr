@@ -78,6 +78,7 @@ impl Settings {
     pub(super) fn go(&mut self, at: usize, row: Option<&'static str>, cx: &mut Context<Self>) {
         self.clear_search(cx);
         (self.at, self.picked, self.said, self.naming) = (at, row, None, None);
+        self.undo_said = None;
         self.catching = None;
         self.wanted.set(row);
         self.reread_usage(cx);

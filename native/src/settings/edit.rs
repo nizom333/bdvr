@@ -118,7 +118,7 @@ impl Settings {
     fn moved(&mut self, place: Option<Place>, cx: &mut Context<Self>) {
         let Some(place) = place.filter(|p| *p != self.place) else { return };
         self.place = place;
-        (self.files, self.said, self.naming) = (None, None, None);
+        (self.files, self.said, self.naming, self.undo_said) = (None, None, None, None);
         self.hopes.clear();
         self.fields.clear();
         (self.facts, self.measure_said, self.adding, self.list_said) = Default::default();
@@ -164,11 +164,15 @@ impl Settings {
         // Прочитанное до отмены устарело.
         self.turn_of_write += 1;
         self.reread(cx);
-        match refused {
-            Some((Some(key), why)) => self.refuse(key, &why, cx),
-            Some((None, why)) => self.file_refused(why),
-            None => {}
-        }
+        // Отменить просят из любого раздела: отказ стоит над списком, а не у строки, которой может не быть на экране.
+        self.undo_said = refused.map(|(key, why)| {
+            let rows = self.sections.iter().flat_map(|s| s.groups).flat_map(|g| g.rows);
+            match rows.into_iter().find(|r| Some(r.key) == key) {
+                Some(row) => format!("{}: {why}", row.title),
+                None => why,
+            }
+        });
+        cx.notify();
     }
 
     pub(crate) fn place(&self) -> &Place {
@@ -182,7 +186,7 @@ impl Settings {
     /// Записывает в выбранный файл; без значения — убирает. `sure` — ослабить проверки согласились.
     pub(super) fn set(&mut self, row: &'static Row, value: Option<Value>, sure: bool, cx: &mut Context<Self>) {
         let key = row.key;
-        (self.picked, self.said) = (Some(key), None);
+        (self.picked, self.said, self.undo_said) = (Some(key), None, None);
         cx.notify();
         if self.seen(row).is_none_or(|now| now.locked.is_some() || now.here == value) {
             return;

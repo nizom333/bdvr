@@ -241,6 +241,8 @@ pub fn act(deed: Deed, cx: &mut App) {
             Some(project),
             |state| {
                 if let Some(issue) = issue {
+                    // Позвали к вопросу: в пущенном времени его на экране нет.
+                    state.see(None);
                     state.go_to(crate::state::Room::Queue);
                     state.pick(issue);
                 }

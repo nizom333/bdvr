@@ -90,7 +90,8 @@ impl State {
 
     /// Есть ли чей путь показывать.
     pub fn can_tour(&self) -> bool {
-        self.room == Room::Queue && self.view.as_ref().is_some_and(|v| subject(v, self.picked()).is_some())
+        // В отдельном окне задачи нет ни клавиш показа, ни его колонки: закончить показ там нечем.
+        !self.pinned && self.room == Room::Queue && self.view.as_ref().is_some_and(|v| subject(v, self.picked()).is_some())
     }
 
     /// `play` — сразу идти самому.

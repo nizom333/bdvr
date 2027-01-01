@@ -178,6 +178,11 @@ impl Timeline {
             loop {
                 cx.background_executor().timer(playback::TICK).await;
                 let going = this.update(cx, |this, cx| {
+                    // Настоящее время вернули мимо шкалы: не уводить из него снова.
+                    if this.shared.state.read(cx).seeing().is_none() {
+                        this.halt(cx);
+                        return false;
+                    }
                     let at = (this.moments(cx).1 + pace).min(far);
                     this.see(Some(at), cx);
                     if at >= far {

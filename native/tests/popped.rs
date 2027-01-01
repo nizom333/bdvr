@@ -254,10 +254,17 @@ fn back_to_the_list_shows_the_session_in_the_main_window() -> Result<()> {
     pop(&mut desk, ID, Kind::Session)?;
     let window = only(&mut desk)?;
     let session = desk.update(|cx| window.read(cx).map(|p| p.session().cloned()))?.context("не окно сессии")?;
+    let state = desk.shared()?.state;
+    desk.update(|cx| {
+        state.update(cx, |state, _| {
+            let at = state.real_now() - jiff::SignedDuration::from_hours(1);
+            state.see(Some((at, |view, _, _| view.clone())));
+        })
+    });
     desk.update(|cx| session.update(cx, |_, cx| cx.emit(bdvr_native::session::Asked::Popin)));
     desk.settle()?;
     assert!(windows(&mut desk).is_empty());
-    let state = desk.shared()?.state;
+    assert!(desk.update(|cx| state.read(cx).seeing().is_none()), "позвали к сессии: время настоящее");
     let shown = desk.update(|cx| {
         let state = state.read(cx);
         (state.room(), state.picked().map(str::to_owned))
@@ -363,4 +370,22 @@ fn a_session_chosen_to_open_apart_gets_its_own_window_and_the_main_one_stays() -
     let room = desk.shared()?.state;
     assert_eq!(desk.update(|cx| room.read(cx).room()), Room::Queue);
     close(&mut desk, apart)
+}
+
+/// Листать и закончить показ пути можно только в главном окне: в отдельном он не начинается.
+#[test]
+fn the_path_show_does_not_start_in_a_window_that_cannot_end_it() -> Result<()> {
+    let mut desk = open("exec sleep 600")?;
+    pop(&mut desk, ID, Kind::Task)?;
+    let window = only(&mut desk)?;
+    desk.update(|cx| {
+        bdvr_native::commands::install(cx);
+        window.update(cx, |_, window, _| window.activate_window())
+    })?;
+    desk.settle()?;
+    desk.update(|cx| cx.dispatch_action(&bdvr_native::commands::Run("tour")));
+    desk.settle()?;
+    let toured = desk.update(|cx| window.read(cx).map(|p| p.shared().state.read(cx).tour().is_some()))?;
+    assert!(!toured);
+    Ok(())
 }
